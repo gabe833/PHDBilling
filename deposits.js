@@ -422,12 +422,13 @@ async function dPdfRead(file){
   return pages;
 }
 const dMoney = s => { const m = String(s || "").replace(/[$\s]/g, "").match(/^-?[\d,]*\d(\.\d{1,2})?$/); return m ? Number(String(s).replace(/[$,\s]/g, "")) : null; };
-function dLabel(items, re){ return items.find(t => re.test(t.str)); }
+function dLabel(items, re){ const t = items.find(x => re.test(x.str)); return t ? Object.assign({}, t, {re}) : null; }
 // what's written on a form line: text to the right of its label, on the label's line or just above it (where it's typed)
 function dAfter(items, lab, opts){
   if(!lab) return "";
   const o = Object.assign({up:20, down:8, gap:-4, maxX:9999, not:null}, opts || {}), right = lab.x + lab.w + o.gap;
-  const m = (lab.str.match(/:\s*(.+)$/) || [])[1];
+  // text after the label in the same piece ("TOTAL DEDUCTIONS $ 300.00"), when the form keeps them together
+  const m = lab.re ? lab.str.replace(lab.re, "").replace(/^[\s:$_]+/, "").trim() : "";
   const hits = items.filter(t => t !== lab && t.x >= right && t.x < o.maxX && t.y - lab.y <= o.up && lab.y - t.y <= o.down && !(o.not && o.not.test(t.str)) && !/^_+$/.test(t.str));
   const txt = hits.sort((a, b) => b.y - a.y || a.x - b.x).map(t => t.str.replace(/_+/g, " ").trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   return (m && !/^_+$/.test(m) ? m.replace(/_+/g, " ").trim() + (txt ? " " + txt : "") : txt).trim();
@@ -445,11 +446,11 @@ function dParseNotice(pg){
   out.depositShown = amt(dAfter(it, L(/^SECURITY DEPOSIT AMOUNT/i), {up:8, down:6}).replace(/^\$\s*/, ""));
   out.totalDed = amt(dAfter(it, L(/^TOTAL DEDUCTIONS/i), {up:8, down:6}).replace(/^\$\s*/, ""));
   out.balance = amt(dAfter(it, L(/^BALANCE TO TENANT/i), {up:8, down:6}).replace(/^\$\s*/, ""));
-  const notes = dAfter(it, L(/^Notes:/i), {up:8, down:4}) + " " + (L(/^Notes:/i) || {str:""}).str;
+  const notes = dAfter(it, L(/^Notes:/i), {up:8, down:4});
   const cr = notes.match(/\$\s*([\d,]+\.\d\d)\s*credit/i), base = notes.match(/added to\s*\$\s*([\d,]+\.\d\d)/i);
   out.credit = cr ? dMoney(cr[1]) : 0;
   out.deposit = base ? dMoney(base[1]) : out.depositShown != null ? out.depositShown - (out.credit || 0) : null;
-  out.notes = notes.replace(/^Notes:\s*/i, "").trim();
+  out.notes = notes.trim();
   // deductions: each amount between "LESS:" and "TOTAL DEDUCTIONS", with the words on its line
   const top = (L(/^LESS:/i) || {}).y, bot = (L(/^TOTAL DEDUCTIONS/i) || {}).y;
   out.deductions = [];
@@ -465,10 +466,10 @@ function dParseNotice(pg){
 function dParseAch(pg){
   const it = pg.items, L = re => dLabel(it, re), out = {kind:"ach", warn:[]};
   const notLab = /^(Name:|Business Name|Name as it Appears|Bank Name|Checking Account|Savings Account|Routing Number|Account Number)/i;
-  const nameLab = it.find(t => /^Name:/i.test(t.str));
+  const nameLab = dLabel(it, /^Name:/i);
   out.name = dAfter(it, nameLab, {not:notLab, up:20, down:4});
   out.business = dAfter(it, L(/^Business Name/i), {not:notLab, up:20, down:6}).replace(/^N\/?A$/i, "");
-  out.holder = dAfter(it, L(/^Name as it Appears/i), {not:notLab, up:20, down:6});
+  out.holder = dAfter(it, L(/^Name as it Appears on (the )?Bank Account/i), {not:notLab, up:20, down:6});
   out.bank = dAfter(it, L(/^Bank Name/i), {not:notLab, up:20, down:4});
   const digitsNear = re => { const lab = L(re); if(!lab) return ""; const v = dAfter(it, lab, {not:notLab, up:20, down:4}); return v.replace(/\D/g, ""); };
   out.routing = digitsNear(/^Routing Number/i); out.account = digitsNear(/^Account Number/i);
@@ -477,9 +478,11 @@ function dParseAch(pg){
   // checking or savings: the ticked radio on the "Checking Account: Yes" or "Savings Account: Yes" line
   out.type = "";
   const ck = L(/^Checking Account/i), sv = L(/^Savings Account/i), on = pg.annots.filter(a => (a.radio || a.check) && a.rect && a.value != null && a.value !== "Off" && a.value !== false && (a.on == null || String(a.value) === String(a.on)));
+  // each word on a line with its rough position (a line can come out as one piece of text)
+  const words = row => it.filter(t => Math.abs(t.y - row.y) <= 8).flatMap(t => { const out2 = [], re = /[A-Za-z]+/g; let mm; while((mm = re.exec(t.str))) out2.push({w:mm[0], x:t.x + t.w * (mm.index + mm[0].length) / Math.max(1, t.str.length)}); return out2; });
   const yesOn = row => row && on.some(a => { const cy = (a.rect[1] + a.rect[3]) / 2, cx = (a.rect[0] + a.rect[2]) / 2; if(Math.abs(cy - row.y - 4) > 14) return false;
-    const left = it.filter(t => Math.abs(t.y - row.y) <= 8 && t.x + t.w <= cx + 4 && /^(Yes|No|Business|Personal)\b/i.test(t.str.replace(/[_:]/g, "").trim())).sort((a2, b2) => (b2.x + b2.w) - (a2.x + a2.w))[0];
-    return left && /^Yes/i.test(left.str.replace(/_/g, "").trim()); });
+    const left = words(row).filter(w => /^(Yes|No|Business|Personal)$/i.test(w.w) && w.x <= cx + 2).sort((p, q) => q.x - p.x)[0];
+    return left && /^Yes$/i.test(left.w); });
   const c1 = yesOn(ck), s1 = yesOn(sv);
   if(c1 && !s1) out.type = "checking"; else if(s1 && !c1) out.type = "savings";
   if(!out.type) out.warn.push("Couldn't tell checking or savings from the form — pick it");
