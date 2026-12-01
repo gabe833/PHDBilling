@@ -900,7 +900,11 @@ function mdPlan(){
         // a MagicDoor bill the sync put in this month that MagicDoor counts in another month: take it back out
         if(it.source === "MagicDoor" && PMCore.mdStmt(S.md, m.property.id, mm)){
           const paidMap = PMCore.mdBillMonths(S.md, m.property.id), want = (paidMap && paidMap.get(it.mdLine)) || String(f.b.date || "").slice(0, 7);
-          if(want && want !== mm){ const other = pmRow(want, p.id);
+          // an unpaid bill MagicDoor carries from statement to statement is on this month's statement too: it was charged here
+          // (a later statement listing it again doesn't make it that month's — 1372 Orange Grove's Lowe's bills, Dec 1)
+          const stHere = PMCore.mdStmt(S.md, m.property.id, mm), vk = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5);
+          const listedHere = want > mm && stHere && (stHere.bills || []).some(x => x.unpaid && cents(x.a) === cents(it.amount) && (!x.v || vk(x.v) === vk(f.b.vendor)));
+          if(want && want !== mm && !listedHere){ const other = pmRow(want, p.id);
             if(other && other !== rr && !rr.paidOut && !other.locked && !other.detailOnly && !((pmState().meta[want] || {}).closed)) out.moves.push({p, from:rr, to:other, it, li:f.li});
             else out.misplaced.push({p, row:rr, it, want});
             return; }
@@ -925,7 +929,10 @@ function mdPlan(){
         if(there){
           // on another month here: MagicDoor's owner statement paid it this month, so it moves (only between open months)
           // (never out of a month whose payout already went out: the owner has been charged for it there)
-          if(li.paidIn === mm && there.row !== rr && openRow(there.row) && !there.row.paidOut && there.it.source === "MagicDoor") out.moves.push({p, from:there.row, to:rr, it:there.it, li});
+          // …unless it's an unpaid bill on that month's own statement too (MagicDoor lists it again until it's paid)
+          const stThere = PMCore.mdStmt(S.md, m.property.id, there.row.month), vk2 = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5);
+          const listedThere = there.row.month < mm && stThere && (stThere.bills || []).some(x => x.unpaid && cents(x.a) === cents(there.it.amount) && (!x.v || vk2(x.v) === vk2(li.vendor)));
+          if(li.paidIn === mm && there.row !== rr && openRow(there.row) && !there.row.paidOut && there.it.source === "MagicDoor" && !listedThere) out.moves.push({p, from:there.row, to:rr, it:there.it, li});
           return;
         }
         const pm = SK[li.id] ? null : mdProjectMatch(p, li, (mdLineById(li.id) || {}).b, usedTx);
