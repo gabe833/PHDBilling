@@ -17992,7 +17992,7 @@ function pmLateRentCarry(){
       const g = L.months[m], pays = (g && Array.isArray(g.pays)) ? g.pays : null;
       const paid = has(r.ownerPayout) ? cents(r.ownerPayout) : r.paidOut && has(r.paidOut.amount) ? cents(r.paidOut.amount) : null;
       const day = r.paidOut && r.paidOut.date ? String(r.paidOut.date).slice(0, 10) : "";
-      const mine = (r.adjustments || []).find(a => a[KEY] === "out");
+      const mine = (r.adjustments || []).find(a => a[KEY] === "out" && !a.manual);   // one a person set (rent paid after the 15th goes with next month) is theirs
       // the formula without our own adjustment, against what the owner was actually paid
       const base = Object.assign({}, r, {adjustments:(r.adjustments || []).filter(a => a[KEY] !== "out" && a[KEY] !== "catchup" && a[KEY] !== "unpaid"), ownerPayout:null});
       const calcC = PMCore.calc(base, p, todayISO()).calcC;
@@ -18060,19 +18060,19 @@ function pmLateRentCarry(){
       const next = monthAdd(m, 1), nk = next + "|" + p.id, nr = P2.rows[nk];
       const want = carryC ? {amount:-carryC / 100, note:`Rent collected on or after the ${fdateS(day)} payout — paid with ${monthLabel(next)}`, [KEY]:"out", auto:true} : null;
       const inC = carryC || shownC;
-      if(!want && !mine && !inC && !(nr && (nr.adjustments || []).some(a => a[KEY] === "in:" + m))) return;
+      if(!want && !mine && !inC && !(nr && (nr.adjustments || []).some(a => a[KEY] === "in:" + m && !a.manual))) return;
       if(!want && !mine) { /* nothing to take off this month */ }
       else if(want && mine && cents(mine.amount) === -carryC) { /* already right */ }
       else {
-        r.adjustments = (r.adjustments || []).filter(a => a[KEY] !== "out"); if(want) r.adjustments.push(want);
+        r.adjustments = (r.adjustments || []).filter(a => a[KEY] !== "out" || a.manual); if(want) r.adjustments.push(want);
         pmTouch(r); changed++;
       }
       // next month: the same amount added back, once its row exists (and it isn't closed)
       if(nr && !(P2.meta[next] || {}).closed){
-        const have = (nr.adjustments || []).find(a => a[KEY] === "in:" + m);
+        const have = (nr.adjustments || []).find(a => a[KEY] === "in:" + m && !a.manual);
         const add = inC ? {amount:inC / 100, note:`${monthLabel(m)} rent collected after ${monthLabel(m)}'s payout${day ? ` (${fdateS(day)})` : ""}`, [KEY]:"in:" + m, auto:true} : null;
         if(!(have && add && cents(have.amount) === inC && have.note === add.note) && (have || add)){
-          nr.adjustments = (nr.adjustments || []).filter(a => a[KEY] !== "in:" + m); if(add) nr.adjustments.push(add);
+          nr.adjustments = (nr.adjustments || []).filter(a => a[KEY] !== "in:" + m || a.manual); if(add) nr.adjustments.push(add);
           pmTouch(nr); changed++;
         }
       }
