@@ -4860,7 +4860,19 @@ const feeRuleText = r => PMCore.feeRuleText(r);
 const itemFeeC = (it, prop) => PMCore.itemFee(it, prop);
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };
 /* one row's numbers, all in cents — the math lives in PMCore so the email digest uses the same rules */
-function pmCalc(row, prop){ return PMCore.calc(row, prop, todayISO()); }
+function pmCalc(row, prop){
+  const c = PMCore.calc(row, prop, todayISO());
+  // a difference explained on Reconcile (with a note, against these same numbers) isn't a warning on Month close either
+  try{
+    const rv = row && row.month && prop && typeof rcReviews === "function" ? rcReviews(row.month)[prop.id] : null;
+    if(rv && rv.sig && c.flags && c.flags.some(f => f.level === "warn")){
+      const sig = String(rv.sig).split("|"), md = PMCore.has(row.mdNet) ? String(cents(row.mdNet)) : "";
+      if(sig[0] === String(c.dueC) && sig[1] === String(c.recv) && sig[2] === String(c.calcC) && sig[3] === md)
+        c.flags = c.flags.map(f => f.level === "warn" ? Object.assign({}, f, {level:"info", text:`Explained on Reconcile${rv.note ? ": " + rv.note : ""} (${f.text})`, explained:true}) : f);
+    }
+  }catch(e){}
+  return c;
+}
 function pmSettings(){ return Object.assign({}, PMCore.DEFAULTS, S.pmSettings || {}); }
 function pmAlertState(){ if(!S.pmAlerts || typeof S.pmAlerts !== "object") S.pmAlerts = {}; return S.pmAlerts; }
 function pmAlerts(){
