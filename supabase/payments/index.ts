@@ -1161,12 +1161,34 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       if (y.depC > 0) parts.push({ kind: "deposit", nv: y.nv, pm: y.pm, amt: y.depC, from: depFrom, ref: base, key: "nkDepRefund", desc: `Security deposit returned · ${pname} · ${who}${keptC && !net ? ` (deposit less ${(keptC / 100).toFixed(2)} kept)` : ""}` });
       if (y.crC > 0) parts.push({ kind: "credit", nv: y.nv, pm: y.pm, amt: y.crC, from: crFrom, ref: base + "-CR", key: "nkTenantCredit", desc: `Credit to tenant at move-out · ${pname} · ${who}${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""} (billed to the owner)${net ? ` — less ${(keptC / 100).toFixed(2)} kept from the deposit` : ""}` });
     });
+    // bills already made for this deposit (an earlier try, any day): unpaid ones with the right tenant and amount are reused,
+    // the rest of the unpaid ones are extra copies and get deleted so nothing is paid twice
+    const pre = `DEP-${alnum(pname).slice(0, 10)}-`.toUpperCase(), vids = new Set(payees.map((y) => y.nv.id));
+    let prior: Obj[] = [];
+    try { prior = (await readAll("search_bills", { query: pre, invoiceDateAfter: new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10) }, 10)).filter((b) => refOf(b).startsWith(pre) && vids.has(S(b.vendorId || (b.vendor || {}).id))); } catch { prior = []; }
+    const unpaid = prior.filter((b) => S(b.paidStatus).toUpperCase() === "UNPAID"), moving = prior.filter((b) => S(b.paidStatus).toUpperCase() !== "UNPAID");
+    if (moving.length) throw new Error(`Nickel already shows ${moving.map(refOf).join(", ")} as paid or on its way for this deposit — check Nickel before sending again`);
+    const used = new Set<string>();
     for (const x of parts) {
-      let found: Obj | null = null;
-      try { found = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === x.nv.id) || null; } catch { /* make one */ }
-      if (found && S(found.paidStatus).toUpperCase() !== "UNPAID") throw new Error(`Nickel already shows ${x.ref} as paid or on its way`);
-      if (found && cAmt(found) !== x.amt) throw new Error(`Nickel has ${x.ref} for a different amount — fix or delete it there first`);
-      if (found) { x.billId = S(found.id); continue; }
+      const cr = x.kind === "credit", hit = unpaid.find((b) => !used.has(S(b.id)) && S(b.vendorId || (b.vendor || {}).id) === x.nv.id && cAmt(b) === x.amt && refOf(b).endsWith("-CR") === cr);
+      if (hit) { used.add(S(hit.id)); x.billId = S(hit.id); x.ref = refOf(hit); }
+    }
+    const extra = unpaid.filter((b) => !used.has(S(b.id)));
+    if (extra.length) {
+      const d1 = await tool("delete_bill", { billId: S(extra[0].id) }, ask(`Delete ${extra.length} extra unpaid refund bill${extra.length > 1 ? "s" : ""} in Nickel from earlier tries (${extra.map((b) => `${refOf(b)} ${money(cAmt(b))}`).join(", ")}) — nothing was paid on them`));
+      if (!d1.ok) return refused(d1, "Deleting the extra bills");
+      for (const b of extra.slice(1)) { const d = await tool("delete_bill", { billId: S(b.id) }, autoYes); if (!d.ok) throw new Error(`Couldn't delete ${refOf(b)} in Nickel — delete it there, then send again`); }
+    }
+    // refs not taken by a bill being kept
+    const taken = new Set([...used].map((id) => refOf(unpaid.find((b) => S(b.id) === id) || {})));
+    for (const x of parts) { if (x.billId) continue; let ref = x.ref, n = 2; while (taken.has(ref.toUpperCase())) ref = x.ref.replace(/(-CR)?$/, `-R${n++}$1`); x.ref = ref; taken.add(ref.toUpperCase()); }
+    for (const x of parts) {
+      if (x.billId) continue;
+      // last check on the exact number, in case the search above missed it
+      let same: Obj | null = null; try { same = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => S(b.vendorId || (b.vendor || {}).id) === x.nv.id) || null; } catch { /* make one */ }
+      if (same && S(same.paidStatus).toUpperCase() !== "UNPAID") throw new Error(`Nickel already shows ${x.ref} as paid or on its way`);
+      if (same && cAmt(same) === x.amt) { x.billId = S(same.id); continue; }
+      if (same) throw new Error(`Nickel has ${x.ref} for a different amount — delete it in Nickel, then send again`);
       // a combined payment is coded only when every part of it has a QuickBooks account (a partial set of lines wouldn't add up)
       const lines = x.kind === "refund"
         ? (x.depC && S(acct.nkDepRefund) === "none" ? null : await qbLines([{ key: "nkDepRefund", amountCents: x.depC, description: "Security deposit returned" }, { key: "nkTenantCredit", amountCents: x.crC, description: "Credit to tenant at move-out (billed to the owner)" }]))
