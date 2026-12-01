@@ -8533,7 +8533,7 @@ function stmtEmailSheet(m, pid){
   const sig = conn.signature || "";
   sh.innerHTML = `<div class="sheet-h"><div><h3>${grp ? `Owner statements · ${xs.length} properties, one email` : `Owner statement · ${esc(x.p.name)}`}</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${grp ? esc(stmtJoin(xs.map(y => y.p.name))) + " · " : ""}${monthLabel(m)} · from ${esc(conn.mailbox || "pm@phdproperties.realestate")}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
     <div class="sheet-b">
-      ${rec ? `<div class="pm-banner" style="background:var(--panel-2)">${rec.state === "sent" ? `Sent ${esc(fdateS(String(rec.sentAt || rec.at).slice(0, 10)))} to ${esc(rec.to)}.` : `A draft is waiting in Gmail (made ${esc(fdateS(String(rec.at).slice(0, 10)))}). Sending from here makes a fresh email with what's below.`}</div>` : ""}
+      ${rec ? `<div class="pm-banner" style="background:var(--panel-2)">${rec.state === "sent" ? `Sent ${esc(fdateS(String(rec.sentAt || rec.at).slice(0, 10)))} to ${esc(rec.to)}${rec.fromConsole ? " from here, with the PDFs below." : ` from pm@'s Gmail, not from here — so the console can't tell whether the statement PDF${xs.length > 1 ? "s were" : " was"} attached. To be sure the owner has ${xs.length > 1 ? "them" : "it"}, send from here.`}` : `A draft is waiting in Gmail (made ${esc(fdateS(String(rec.at).slice(0, 10)))}). Sending from here makes a fresh email with what's below.`}</div>` : ""}
       ${x.why ? `<div class="pm-banner">${esc(x.why)}</div>` : ""}
       <div class="f2"><div class="fld"><span>To</span><div class="se-addrs" id="seToBox"></div><input type="hidden" id="seTo" value="${esc(c.to)}"></div><div class="fld"><span>Cc</span><div class="se-addrs" id="seCcBox"></div><input type="hidden" id="seCc" value="${esc(c.cc)}"></div></div>
       <label class="ps-chk" style="margin:0 0 10px"><input type="checkbox" id="seUpd" ${/^Updated/i.test(c.subject) ? "checked" : ""}> This replaces a statement already sent — mark it as an update</label>
@@ -8541,7 +8541,7 @@ function stmtEmailSheet(m, pid){
       <label class="fld"><span>Message</span><textarea id="seBody" rows="13">${esc(c.body)}</textarea><span class="help">{breakdown} becomes the month's summary table: rent, what came out, and what's paid to the owner.</span></label>
       <div class="bm-prev-h"><b>Preview</b><span class="muted">what the owner will see</span></div>
       <div class="bm-prev" id="sePrev"></div>
-      ${xs.map(y => `<div class="se-att">${icon("file")} <a href="#" data-sepdf="${y.p.id}">${esc(stmtFileName(y.p, m))}</a><span class="muted">attached</span></div>`).join("")}
+      ${xs.map(y => `<div class="se-att">${icon("file")} <a href="#" data-sepdf="${y.p.id}">${esc(stmtFileName(y.p, m))}</a><span class="muted">attached when you send or save from here</span></div>`).join("")}
       ${stmtMdFiles(x.row).length ? `<label class="se-att"><input type="checkbox" id="seAttach" ${stmtAttachOn() ? "checked" : ""}> Also attach ${stmtMdFiles(x.row).length} vendor invoice${stmtMdFiles(x.row).length === 1 ? "" : "s"} from MagicDoor</label>` : ""}
       ${stmtLinesBlock(x.row)}
       ${grp ? "" : `<label class="ps-chk"><input type="checkbox" id="seTpl"> Use this subject and message for every owner statement from now on</label>`}

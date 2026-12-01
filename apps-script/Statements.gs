@@ -20,7 +20,8 @@
    Updating an existing install: paste the new version, then Deploy → Manage
    deployments → edit (pencil) → Version: New version → Deploy. The URL stays.
    ===================================================================== */
-const SCRIPT_VERSION = 3;   // v3: sentList (statements sent from Gmail); a sent message in the thread counts as sent even with a newer draft there; v2: the email body comes as HTML from the console (the statement breakdown table); several statements in one email; ping says why there's no signature
+const SCRIPT_VERSION = 4;   // v4: sentList finds "Owner Statements" emails (several properties in one) too
+//   // v3: sentList (statements sent from Gmail); a sent message in the thread counts as sent even with a newer draft there; v2: the email body comes as HTML from the console (the statement breakdown table); several statements in one email; ping says why there's no signature
 const CFG = {
   FROM_NAME: 'PHD Property Management',   // the name owners see next to pm@'s address
   LABEL: 'AutoDraft/Owner Statements',     // every statement draft gets this Gmail label (it stays on after sending)
@@ -163,7 +164,8 @@ function status_(items){
 // console can mark them sent: [{threadId, subject, to, at}]
 function sentList_(after, query){
   const d = /^\d{4}-\d{2}-\d{2}$/.test(String(after || '')) ? String(after).replace(/-/g, '/') : '';
-  const q = 'in:sent subject:"Owner Statement"' + (d ? ' after:' + d : '') + (query ? ' ' + String(query).slice(0, 200) : '');
+  // "Owner Statement" and "Owner Statements" (one email for several properties) — Gmail matches whole words
+  const q = 'in:sent {subject:"Owner Statement" subject:"Owner Statements"}' + (d ? ' after:' + d : '') + (query ? ' ' + String(query).slice(0, 200) : '');
   const out = [];
   GmailApp.search(q, 0, 300).forEach(th => th.getMessages().forEach(m => {
     if(m.isDraft() || m.isInTrash()) return;
