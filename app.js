@@ -10039,6 +10039,9 @@ function paySetupInto(v){
         <label class="fld"><span>Owner payouts</span><select data-a="nkOwnerDist">${opt(NKL.expense, a.nkOwnerDist)}</select></label>
         <label class="fld"><span>Staff pay (hours, work, base pay)</span><select data-a="nkPayHours">${opt(NKL.expense, a.nkPayHours)}</select></label>
         <label class="fld"><span>Commissions &amp; bonuses</span><select data-a="nkPayCommission">${opt(NKL.expense, a.nkPayCommission)}</select></label>
+        <label class="fld"><span>Credits PHD pays a tenant (billed to the owner)</span><select data-a="nkTenantCredit">${opt(NKL.expense, a.nkTenantCredit)}</select></label>
+        <label class="fld"><span>Security deposit refunds</span><select data-a="nkDepRefund"><option value="none" ${!a.nkDepRefund || a.nkDepRefund === "none" ? "selected" : ""}>Keep out of QuickBooks (booked from the deposits bank feed)</option>${(NKL.expense || []).map(x => `<option value="${esc(x.id)}" ${String(a.nkDepRefund) === String(x.id) ? "selected" : ""}>${esc(x.name)}${x.type ? " · " + esc(x.type) : ""}</option>`).join("")}</select>
+          <span class="help">A refund comes out of the deposits liability, and Nickel can only code a bill to an expense account.</span></label>
         <label class="fld"><span>Owner invoices: reimbursed bills</span><select data-a="nkReimb">${opt(NKL.revenue, a.nkReimb)}</select></label>
         <label class="fld"><span>Owner invoices: admin fee</span><select data-a="nkFee">${opt(NKL.revenue, a.nkFee)}</select></label>
         <div class="sectl">Projects</div>

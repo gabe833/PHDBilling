@@ -54,6 +54,8 @@ const petC = r => C(r.pet);
 const returnedC = r => r.refund && r.refund.amount != null && r.refund.amount !== "" ? C(r.refund.amount) : r.stage === "settled" ? Math.max(0, C(r.amount) - petC(r) - keptC(r)) : 0;
 const dueBackC = r => Math.max(0, C(r.amount) - petC(r) - keptC(r));
 const owesC = r => Math.max(0, keptC(r) - (C(r.amount) - petC(r)));
+// a credit PHD gives the tenant at move-out (paid from operating, billed to the owner) — on top of the deposit back
+const creditC = r => C(r.credit && r.credit.amount);
 function heldC(r){
   const paidPet = r.petPaid ? petC(r) : 0;
   if(r.stage === "settled") return Math.max(0, C(r.amount) - returnedC(r) - keptC(r) - paidPet);
@@ -266,6 +268,8 @@ function dRecordSheet(docId, rid, preset){
     sh.querySelectorAll("[data-dd]").forEach(el => { const x = r.deductions[+el.dataset.dd]; if(!x) return; x.kind = el.querySelector("[data-k]").value; x.label = el.querySelector("[data-l]").value.trim(); x.amount = el.querySelector("[data-a]").value === "" ? null : Number(el.querySelector("[data-a]").value); });
     ["date", "how", "ref"].forEach(k => { const el = sh.querySelector(`[data-rf="${k}"]`); if(el) r.refund[k] = el.value.trim(); });
     const ra = sh.querySelector('[data-rf="amount"]'); if(ra) r.refund.amount = ra.value === "" ? null : Number(ra.value);
+    const ca = sh.querySelector("#drCrA"), cw = sh.querySelector("#drCrW");
+    if(ca){ const v = ca.value === "" ? null : Number(ca.value); r.credit = Object.assign({}, r.credit || {}, {amount:v, why:cw ? cw.value.trim() : ""}); if(!(v > 0) && !(r.credit && r.credit.sent)) delete r.credit; }
   };
   const draw = () => {
     const p = pid ? pmProp(pid) : null, md = p ? mdDep(p.id) : null, s = rState(r), done = r.stage === "settled";
@@ -293,7 +297,11 @@ function dRecordSheet(docId, rid, preset){
           <div class="dp-add"><button class="btn sm ghost" id="drAddD" type="button">Add a deduction</button>
             ${findings.length ? `<button class="btn sm ghost" id="drInsp" type="button">Add ${findings.length} finding${findings.length === 1 ? "" : "s"} from the ${esc(fdateS(insp.date))} move-out inspection</button>` : ""}
             ${md && md.endedBal > 0 ? `<button class="btn sm ghost" id="drBal" type="button">Add ${usd(md.endedBal)} unpaid (MagicDoor)</button>` : ""}</div></div>
-        <div class="dp-sum"><div><span>Deposit${petC(r) ? " less pet fee" : ""}</span><b class="num">${usd(C(r.amount) - petC(r))}</b></div><div><span>Kept</span><b class="num">−${usd(keptC(r))}</b></div><div class="${owesC(r) ? "bad" : ""}"><span>${owesC(r) ? "Tenant still owes" : "Back to the tenant"}</span><b class="num">${usd(owesC(r) || dueBackC(r))}</b></div></div>
+        <div class="dp-sub">Credit from PHD <span class="muted" style="font-weight:400">· paid from PM Operating, billed to the owner</span></div>
+        <div class="f2"><label class="fld"><span>Amount</span><input type="number" step="0.01" id="drCrA" placeholder="0.00" value="${r.credit && r.credit.amount != null ? esc(r.credit.amount) : ""}" ${r.credit && r.credit.sent ? "disabled" : ""}></label>
+          <label class="fld"><span>What it's for</span><input type="text" id="drCrW" placeholder="e.g. agreed credit for the move-out" value="${esc((r.credit || {}).why || "")}" ${r.credit && r.credit.sent ? "disabled" : ""}></label></div>
+        ${creditC(r) ? `<p class="help" style="margin-top:-4px">${r.credit.billed ? `Billed to the owner on ${esc(monthLabel(r.credit.billed))} (a repair line, no admin fee).` : "Saving adds it to the owner's statement as a repair line (no admin fee), so PHD gets it back."}${r.credit.sent ? ` Sent ${esc(fdateS(r.credit.sent))}${r.credit.ref ? " · " + esc(r.credit.ref) : ""}.` : ""}</p>` : ""}
+        <div class="dp-sum" ${creditC(r) ? 'style="grid-template-columns:repeat(4,1fr)"' : ""}><div><span>Deposit${petC(r) ? " less pet fee" : ""}</span><b class="num">${usd(C(r.amount) - petC(r))}</b></div><div><span>Kept</span><b class="num">−${usd(keptC(r))}</b></div>${creditC(r) ? `<div><span>Credit from PHD</span><b class="num">+${usd(creditC(r))}</b></div>` : ""}<div class="${owesC(r) ? "bad" : ""}"><span>${owesC(r) ? "Tenant still owes" : "Back to the tenant"}</span><b class="num">${usd(owesC(r) ? Math.max(0, owesC(r) - creditC(r)) : dueBackC(r) + creditC(r))}</b></div></div>
         <div class="dp-sub">Refund</div>
         <div class="f2"><label class="fld"><span>How</span><select data-rf="how"><option value="">—</option>${Object.entries(HOW).map(([k, l]) => `<option value="${k}" ${r.refund.how === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
           <label class="fld"><span>Date sent</span><input type="date" data-rf="date" value="${esc(r.refund.date || "")}"></label></div>
@@ -301,6 +309,7 @@ function dRecordSheet(docId, rid, preset){
           <label class="fld"><span>Check # / reference</span><input type="text" data-rf="ref" value="${esc(r.refund.ref || "")}"></label></div>
         <div class="f2">${f("noticeSent", "Itemized notice sent", "date")}${f("keptMoved", "Kept part moved to operating", "date")}</div>
         ${r.returnedNote ? `<p class="help">Earlier note: ${esc(r.returnedNote)}</p>` : ""}
+        ${!isNew && !done ? `<div id="drNk" class="of-nk" style="margin:10px 0"></div>` : ""}
         <div class="dp-act"><button class="btn sm" id="drPdf" type="button">Itemized notice (PDF)</button>${done ? "" : `<button class="btn sm primary" id="drSettle" type="button">Mark settled</button>`}</div>
       </section>` : ""}
       <section class="dp-sec"><div class="f2">${sel("check", "Checked against the books", CHECK)}${petC(r) ? f("petPaid", "Pet fee paid to the owner", "date") : "<span></span>"}</div>
@@ -319,6 +328,8 @@ function dRecordSheet(docId, rid, preset){
     if(g("#drMove")) g("#drMove").onclick = () => { read(); const w = prompt(`Move-out date for ${r.names || "the tenants"} (YYYY-MM-DD)`, today()); if(!w) return; if(!/^\d{4}-\d{2}-\d{2}$/.test(w)) return toast("Use YYYY-MM-DD");
       r.stage = "moveout"; r.moveOut = w; r._log = (r._log || []).concat([`Move-out started (${w})`]); dirty = true; draw(); };
     if(g("#drIn")) g("#drIn").onclick = () => { read(); r.stage = "held"; r._log = (r._log || []).concat(["Moved in"]); dirty = true; draw(); };
+    [g("#drCrA")].filter(Boolean).forEach(el => el.addEventListener("change", () => { read(); dirty = true; draw(); }));
+    if(g("#drNk")) dNkPanel(g("#drNk"), pid, r, () => dirty, () => { closeSheet(); dRecordSheet(pid, r.id); });
     if(g("#drAddD")) g("#drAddD").onclick = () => { read(); r.deductions.push({id:uid(), kind:"cleaning", label:"", amount:null}); dirty = true; draw(); };
     sh.querySelectorAll("[data-ddx]").forEach(a => a.onclick = e => { e.preventDefault(); read(); r.deductions.splice(+a.dataset.ddx, 1); dirty = true; draw(); });
     if(g("#drInsp")) g("#drInsp").onclick = () => { read(); const insp = Object.values(S.insp || {}).filter(x => x && x.pid === pid && x.kind === "move_out").sort((a, b) => String(b.date).localeCompare(a.date))[0];
@@ -332,6 +343,7 @@ function dRecordSheet(docId, rid, preset){
       if(r.deductions.some(x => !(C(x.amount) > 0))) return toast("Every deduction needs an amount (remove the empty ones)");
       const back = r.refund.amount != null && r.refund.amount !== "" ? C(r.refund.amount) : dueBackC(r);
       if(back > 0 && (!r.refund.how || !r.refund.date)) return toast("Say how and when the refund went back");
+      if(creditC(r) && !r.credit.sent && !confirm(`The ${usd(creditC(r))} credit from PHD isn't recorded as sent. Settle anyway?`)) return;
       if(!confirm(`Mark settled?\n\nDeposit ${usd(C(r.amount))}${petC(r) ? ` (incl. ${usd(petC(r))} pet fee for the owner)` : ""} · kept ${usd(keptC(r))} · ${owesC(r) ? `tenant still owes ${usd(owesC(r))}` : `back to the tenant ${usd(back)}`}.\n\nThis records it; it doesn't send any money.`)) return;
       r.stage = "settled"; r.settledOn = r.refund.date || today(); r.settledBy = me();
       r.returnedNote = `${back ? `Returned ${usd(back)}` : "Nothing returned"}${keptC(r) ? `, kept ${usd(keptC(r))}` : ""}${r.refund.how ? ` · ${HOW[r.refund.how]}` : ""}${r.refund.ref ? " #" + r.refund.ref : ""} · ${fdateS(r.settledOn)}`;
@@ -347,6 +359,7 @@ function dRecordSheet(docId, rid, preset){
     if(!old) ch.push(`Added: ${r.names || "—"} ${usd(C(r.amount))}`);
     else { [["names", "tenants"], ["amount", "deposit"], ["pet", "pet fee"], ["account", "account"], ["stage", "stage"], ["moveOut", "moved out"], ["check", "check"], ["keptMoved", "kept moved"], ["petPaid", "pet fee paid"]].forEach(([k, l]) => { if(String(old[k] ?? "") !== String(r[k] ?? "")) ch.push(`${l}: ${r[k] ?? "—"}`); });
       if(keptC(old) !== keptC(r)) ch.push(`kept ${usd(keptC(r))}`); if(JSON.stringify(old.refund || {}) !== JSON.stringify(r.refund || {})) ch.push("refund details"); }
+    if(pid) { const msg = dBillCredit(pid, r); if(msg) ch.push(msg); }
     (r._log || []).forEach(x => hist(r, x)); delete r._log; if(ch.length) hist(r, ch.join(" · "));
     if(target !== OTHER) delete r.place;
     if(docId && docId !== target){ saveRecs(docId, recs.filter(x => x.id !== r.id)); recs = recsOf(target).slice(); }
@@ -356,6 +369,82 @@ function dRecordSheet(docId, rid, preset){
     dirty = false; closeSheet(); toast("Saved", true);
   };
   draw(); openPanel();
+}
+/* The credit is billed to the owner as a repair line on the rental's month (no admin fee): PHD pays it out of operating,
+   and the month's repairs transfer brings it back. It goes on the current month, or the next one if that's paid out. */
+function dBillCredit(pid, r){
+  const amt = creditC(r), rows = pmState().rows, on = Object.values(rows).find(x => !x.deleted && x.propertyId === pid && (x.repairItems || []).some(i => i.depCredit === r.id));
+  const it = on && on.repairItems.find(i => i.depCredit === r.id);
+  if(it && (on.paidOut || on.locked)) return "";                                   // already on a paid statement: leave it
+  if(!amt){ if(it){ on.repairItems = on.repairItems.filter(i => i !== it); if(r.credit) delete r.credit.billed; return "credit taken off the owner's statement"; } return ""; }
+  const memo = `Credit to tenant at move-out${r.names ? " (" + r.names + ")" : ""}${r.credit.why ? " — " + r.credit.why : ""} · paid by PHD`;
+  if(it){ if(Number(it.amount) === Number(r.credit.amount) && it.memo === memo) return ""; it.amount = Number(r.credit.amount); it.memo = memo; return `credit on the owner's statement now ${usd(amt)}`; }
+  let m = todayISO().slice(0, 7); for(let i = 0; i < 3; i++){ const x = rows[pmKey(m, pid)]; if(!(x && (x.paidOut || x.locked))) break; m = PMCore.isoOf(PMCore.dayNum(m + "-28") + 7).slice(0, 7); }
+  const row = pmEnsureRow(m, pid); row.repairItems = row.repairItems || [];
+  row.repairItems.push({id:uid(), date:todayISO(), vendor:r.names || "Tenant", memo, amount:Number(r.credit.amount), feeMode:"none", depCredit:r.id, source:"Deposit credit"});
+  r.credit.billed = m; return `credit ${usd(amt)} billed to the owner on ${monthLabel(m)}`;
+}
+/* Send the deposit (from the deposits account) and the credit (from operating) to the tenant in Nickel.
+   The tenant's bank goes into Nickel by Nickel's own form (or by hand in Nickel) — never through the console. */
+let DNK = {};
+async function dNkPanel(box, pid, r, isDirty, reopen){
+  const backC = dueBackC(r), crC = creditC(r), tot = backC + crC, ns = r.nkSend;
+  if(!(tot > 0)) { box.remove(); return; }
+  if(ns && ns.sent){ box.innerHTML = `<div class="of-nk-h"><b>Sent in Nickel</b><span class="muted">${esc(ns.payee)} · ${esc(fdateS(String(ns.at).slice(0, 10)))}</span></div>${(ns.parts || []).map(x => `<div class="muted" style="font-size:12.5px">${x.kind === "deposit" ? "Deposit" : "Credit"} ${usd(x.amountC)} · ${esc(x.ref)} · from ${esc(x.from)}</div>`).join("")}`; return; }
+  if(typeof nickelOn !== "function" || !(nickelOn() || (typeof payOnline === "function" && payOnline()))){ box.innerHTML = `<p class="help" style="margin:0">Nickel isn't connected here — send it yourself, then fill in How and Date sent.</p>`; return; }
+  box.innerHTML = `<p class="muted" style="margin:0">Loading Nickel…</p>`;
+  let plan = null; try{ if(!nickelOn()) await payStatus(); plan = await payCall("nk.payoutPlan", {ownerIds:[]}, {noSave:true}); }catch(e){ box.innerHTML = `<p class="help" style="margin:0">Couldn't reach Nickel: ${esc(e.message || e)}</p>`; return; }
+  const st = DNK[r.id] = DNK[r.id] || {};
+  const words = String(r.names || "").toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2);
+  if(st.vid == null){ const hit = ofNkVendors().find(v => words.length && words.filter(w => String(v.name).toLowerCase().includes(w)).length >= Math.min(2, words.length)); st.vid = hit ? hit.id : ""; }
+  const depOpts = plan.payFrom.filter(m => /deposit/i.test(m.label)), crOpts = plan.payFrom.filter(m => !/deposit|rental income/i.test(m.label));
+  if(!st.depFrom) st.depFrom = (depOpts.find(m => /8191/.test(m.label)) || depOpts[0] || {}).id || "";
+  if(!st.crFrom) st.crFrom = (crOpts.find(m => /pm operating/i.test(m.label) && /nickel/i.test(m.label)) || crOpts.find(m => /pm operating/i.test(m.label)) || crOpts[0] || {}).id || "";
+  const draw = () => {
+    const v = ofNkVendors().find(x => x.id === st.vid), pays = (v && v.payout) || [];
+    if(v && !pays.some(m => m.id === st.pmid)) st.pmid = pays[0] ? pays[0].id : "";
+    const opt = (list, cur) => list.map(m => `<option value="${esc(m.id)}" ${m.id === cur ? "selected" : ""}>${esc(m.label)}</option>`).join("");
+    const ready = v && st.pmid && (!backC || st.depFrom) && (!crC || st.crFrom);
+    box.innerHTML = `<div class="of-nk-h"><b>Send in Nickel</b><span class="muted">${backC ? `deposit ${usd(backC)} from the deposits account` : ""}${backC && crC ? " + " : ""}${crC ? `credit ${usd(crC)} from operating` : ""}</span></div>
+      <div class="f2"><label class="fld"><span>Tenant in Nickel</span><select id="dnV"><option value="">Pick the payee…</option>${ofNkVendors().slice().sort((a, b) => String(a.name).localeCompare(b.name)).map(x => `<option value="${esc(x.id)}" ${x.id === st.vid ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+        ${v ? `<label class="fld"><span>Their bank</span><select id="dnM">${pays.length ? opt(pays.map(m => ({id:m.id, label:m.label})), st.pmid) : `<option value="">No bank account in Nickel yet</option>`}</select></label>` : `<span></span>`}</div>
+      ${!v ? `<div class="f2"><label class="fld"><span>Name for Nickel</span><input id="dnN" value="${esc(st.name ?? r.names ?? "")}"></label><label class="fld"><span>Their email</span><input id="dnE" type="email" value="${esc(st.email || "")}"></label></div>
+        <button class="btn sm" id="dnAdd" type="button">Add them to Nickel</button>`
+      : !pays.length ? `<p class="help">Get their bank into Nickel: email them Nickel's form, or add the ACH details Jhoan sent in Nickel yourself (Vendors → ${esc(v.name)} → Payout methods). Bank numbers never go through the console.</p>
+        <div class="f2"><label class="fld"><span>Their email</span><input id="dnE" type="email" value="${esc(st.email || (v.emails || [])[0] || "")}"></label><span></span></div>
+        <button class="btn sm" id="dnAsk" type="button">Email Nickel's bank form</button> <button class="btn sm ghost" id="dnChk" type="button">Check Nickel again</button>` : ""}
+      <div class="f2">${backC ? `<label class="fld"><span>Deposit from</span><select id="dnDF">${opt(depOpts, st.depFrom) || `<option value="">No deposits account in Nickel</option>`}</select></label>` : "<span></span>"}
+        ${crC ? `<label class="fld"><span>Credit from</span><select id="dnCF">${opt(crOpts, st.crFrom)}</select></label>` : "<span></span>"}</div>
+      <label class="fld" style="max-width:240px"><span>Arrive on <span class="muted" style="font-weight:400">· optional</span></span><input type="date" id="dnW" value="${esc(st.when || "")}" min="${todayISO()}"></label>
+      ${ns && !ns.sent ? `<p style="color:var(--red);font-size:12.5px;margin:4px 0">Last try: ${esc((ns.parts || []).filter(x => !x.sent).map(x => `${x.kind}: ${x.err}`).join(" · "))}</p>` : ""}
+      ${plan.canPay ? `<button class="btn primary sm" id="dnGo" type="button" ${ready ? "" : "disabled"}>Send ${usd(tot)} to ${esc(v ? v.name : "the tenant")}</button>` : `<p class="help">You're not on the payments list — ${esc((plan.payers || []).join(", ") || "someone who is")} can send it.</p>`}
+      <p class="help" style="margin-top:6px">Nickel shows its own confirmation first. When it's on its way the refund is recorded here (How: Nickel, date, amount) — then send the itemized notice and Mark settled.</p>`;
+    const g = id => box.querySelector(id);
+    g("#dnV").onchange = e => { st.vid = e.target.value; st.pmid = ""; draw(); };
+    if(g("#dnM")) g("#dnM").onchange = e => { st.pmid = e.target.value; };
+    if(g("#dnN")) g("#dnN").oninput = e => { st.name = e.target.value; };
+    if(g("#dnE")) g("#dnE").oninput = e => { st.email = e.target.value.trim(); };
+    if(g("#dnDF")) g("#dnDF").onchange = e => { st.depFrom = e.target.value; };
+    if(g("#dnCF")) g("#dnCF").onchange = e => { st.crFrom = e.target.value; };
+    g("#dnW").onchange = e => { st.when = e.target.value; };
+    if(g("#dnAdd")) g("#dnAdd").onclick = async () => { const name = String(st.name ?? r.names ?? "").trim(); if(name.length < 2) return toast("Add their name");
+      try{ const res = await nkRun("payee.create", {name, email:st.email || ""}, "Add payee"); if(res && res.nickelId){ S.nk = S.nk || {}; S.nk.nickelVendors = (S.nk.nickelVendors || []).filter(x => x.id !== res.nickelId).concat([{id:res.nickelId, name, emails:st.email ? [st.email] : [], payout:[]}]); st.vid = res.nickelId; toast(`${name} added to Nickel`, true); draw(); } }catch(e){ toast(String(e.message || e)); } };
+    if(g("#dnAsk")) g("#dnAsk").onclick = async () => { try{ const res = await nkRun("payee.ask", {nickelVendorId:st.vid, emails:st.email ? [st.email] : []}, "Bank form"); if(res && res.ok) toast("Nickel emailed them the form — press Check Nickel again once they've filled it in", true); }catch(e){ toast(String(e.message || e)); } };
+    if(g("#dnChk")) g("#dnChk").onclick = async () => { try{ await payCall("nickel.refresh"); await payStatus(true); }catch(e){} draw(); };
+    const go = g("#dnGo"); if(go) go.onclick = async () => {
+      if(isDirty()) return toast("Save the deposit first, then send");
+      const lab = id => (plan.payFrom.find(m => m.id === id) || {}).label || "";
+      if(!confirm(`Send ${usd(tot)} to ${v.name}${st.when ? ", arriving " + fdateS(st.when) : ""}?\n\n${backC ? `Deposit back · ${usd(backC)} · from ${lab(st.depFrom)}\n` : ""}${crC ? `Credit from PHD · ${usd(crC)} · from ${lab(st.crFrom)} (billed to the owner)` : ""}`)) return;
+      go.disabled = true; go.textContent = "Sending…";
+      let res; try{ res = await nkRun("deposit.send", {pid, rid:r.id, depC:backC, creditC:crC, nickelVendorId:st.vid, payoutMethodId:st.pmid, depFrom:st.depFrom, creditFrom:st.crFrom, arrivalDate:st.when || ""}, "Deposit refund"); }
+      catch(e){ toast(String(e.message || e)); go.disabled = false; go.textContent = `Send ${usd(tot)}`; return; }
+      if(!res || !res.ok){ go.disabled = false; go.textContent = `Send ${usd(tot)}`; return; }
+      const why = (res.results || []).filter(x => !x.ok).map(x => `${x.kind}: ${x.why}`).join(" · ");
+      toast(res.already ? "Already sent" : res.failed ? `${res.sent} sent, ${res.failed} not — ${why}` : `Sent — the refund is recorded on the deposit`, !res.failed);
+      await cloudFetchDoc("pm_deposit", pid).catch(() => {}); reopen();
+    };
+  };
+  draw();
 }
 // a rental's deposits (the alerts and the rental page open this)
 function dPropSheet(pid){
@@ -383,7 +472,8 @@ function dNotice(p, r){
     <div class="box"><b>Tenant${/\/|,| and /.test(r.names || "") ? "s" : ""}:</b> ${esc(r.names || "")}<br><b>Rental:</b> ${esc(p.address || p.name)}<br><b>Moved out:</b> ${r.moveOut ? esc(fdateS(r.moveOut)) : "—"}${r.forwarding ? `<br><b>Forwarding address:</b> ${esc(r.forwarding)}` : ""}${o ? `<br><b>Owner:</b> ${esc(ownerLabel(o))}` : ""}</div>
     <table><tr><td>Security deposit held</td><td class="r">${usd(C(r.amount) - petC(r))}</td></tr>
       ${(r.deductions || []).map(x => `<tr><td>Less: ${esc(DED[x.kind] || "Other")}${x.label ? " — " + esc(x.label) : ""}</td><td class="r">−${usd(C(x.amount))}</td></tr>`).join("")}
-      <tr class="t"><td>${owesC(r) ? "Balance the tenant still owes" : "Amount returned to the tenant"}</td><td class="r">${usd(owesC(r) || back)}</td></tr></table>
+      ${creditC(r) ? `<tr><td>Plus: credit from PHD Properties${r.credit.why ? " — " + esc(r.credit.why) : ""}</td><td class="r">+${usd(creditC(r))}</td></tr>` : ""}
+      <tr class="t"><td>${owesC(r) && owesC(r) > creditC(r) ? "Balance the tenant still owes" : "Amount paid to the tenant"}</td><td class="r">${usd(owesC(r) ? Math.max(0, owesC(r) - creditC(r)) : back + creditC(r))}</td></tr></table>
     ${petC(r) ? `<p class="m" style="margin-top:8px">A non-refundable pet fee of ${usd(petC(r))} was paid with the deposit and isn't included above.</p>` : ""}
     ${!owesC(r) && back ? `<p style="margin-top:14px">${r.refund && r.refund.how ? `Returned by ${esc(HOW[r.refund.how] || r.refund.how)}${r.refund.ref ? `, reference ${esc(r.refund.ref)}` : ""}${r.refund.date ? `, on ${esc(fdateS(r.refund.date))}` : ""}.` : "The amount above will be returned to the tenant."}</p>` : ""}
     ${owesC(r) ? `<p style="margin-top:14px">The deductions are more than the deposit. Please pay the balance above to PHD Properties.</p>` : ""}

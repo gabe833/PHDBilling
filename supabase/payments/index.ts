@@ -414,11 +414,13 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
   // created with "lines" (a QuickBooks account per line); a bill made without them stays in Nickel only and can never be
   // linked afterwards (Nickel support, Nov 20). So while Nickel is connected to QuickBooks, a bill is coded or not made.
   let qbOn: boolean | null = null;
-  const QB_LABEL: Obj = { nkExpense: "rental vendor bills", nkProjBillExp: "project vendor bills", nkOwnerDist: "owner payouts", nkPayHours: "staff pay (hours, work, base pay)", nkPayCommission: "commissions and bonuses" };
+  const QB_LABEL: Obj = { nkExpense: "rental vendor bills", nkProjBillExp: "project vendor bills", nkOwnerDist: "owner payouts", nkPayHours: "staff pay (hours, work, base pay)", nkPayCommission: "commissions and bonuses", nkDepRefund: "security deposit refunds", nkTenantCredit: "credits PHD pays a tenant (billed to the owner)" };
   const qbLines = async (parts: { key: string; amountCents: number; description: string }[]): Promise<Obj | null> => {
     if (qbOn === null) qbOn = (await qbStatus()).connected;
     if (!qbOn) return null;
-    const cats = parts.filter((x) => x.amountCents > 0).map((x) => {
+    // "none" = chosen on purpose to stay out of QuickBooks (a deposit refund comes out of the deposits liability, which
+    // Nickel can't code a bill to — the bookkeeper books it from the bank feed)
+    const cats = parts.filter((x) => x.amountCents > 0 && S(acct[x.key]) !== "none").map((x) => {
       const id = S(acct[x.key]); if (!id) throw new Error(`Pick the QuickBooks account for ${QB_LABEL[x.key] || x.key} first (Payments setup → QuickBooks). Without it Nickel keeps the bill out of QuickBooks.`);
       return { id, amountCents: x.amountCents, description: S(x.description).slice(0, 200) };
     });
@@ -1045,6 +1047,97 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     if (!r.ok) return refused(r, "The request");
     await saveMap((m) => { m.customers[o.id] = { ...(m.customers[o.id] || {}), autopayAsked: new Date().toISOString() }; });
     return { ok: true };
+  }
+
+  /* ---- a payee that isn't one of the console's vendors (a tenant getting a deposit back) ---- */
+  if (op === "payee.create") {
+    const name = S(body.name).trim().slice(0, 120); if (name.length < 2) throw new Error("Add the payee's name");
+    const email = S(body.email).trim();
+    const have = ((map.nickelVendors || []) as Obj[]).find((x) => S(x.name).trim().toLowerCase() === name.toLowerCase()); if (have) return { ok: true, already: true, nickelId: S(have.id) };
+    const args: Obj = { name }; if (isEmail(email)) args.emails = [email];
+    if ((await qbStatus()).connected) args.syncToQbo = true;
+    const r = await tool("create_vendor", args, ask(`Add ${name} to Nickel as a payee`));
+    if (!r.ok) return refused(r, "Adding the payee");
+    const nid = newId(r.data, "vendorId");
+    await saveMap((m) => { (m.nickelVendors = m.nickelVendors || []).push({ id: nid, name, emails: args.emails || [], payout: [] }); });
+    return { ok: true, nickelId: nid };
+  }
+  if (op === "payee.ask") {     // email a payee Nickel's form to add their own bank account (no bank numbers pass through the console)
+    const nid = S(body.nickelVendorId), nv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === nid); if (!nv) throw new Error("Pick the payee in Nickel");
+    const to = ((body.emails || []) as unknown[]).map((e) => S(e).trim()).filter(isEmail).slice(0, 3); if (!to.length) (nv.emails || []).filter(isEmail).slice(0, 1).forEach((e: string) => to.push(e));
+    if (!to.length) throw new Error("Add the payee's email");
+    const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nid, emails: to }] }, ask(`Email ${S(nv.name)} Nickel's bank-details form`));
+    if (!r.ok) return refused(r, "The request");
+    return { ok: true };
+  }
+
+  /* ---- security deposit back to a tenant, from the console (Deposits → a deposit at move-out) ----
+     Up to two bills, then paid in Nickel after Nickel's own confirmation:
+       DEP-<rental>-<yymmdd>     the deposit less what's kept — paid from the deposits (escrow) account only
+       DEP-<rental>-<yymmdd>-CR  a credit PHD gives the tenant — paid from an operating account (never tenant money);
+                                 the console bills it to the owner on the rental's month
+     Amounts are worked out again here from the saved record, so what's sent is what the record says. */
+  if (op === "deposit.send") {
+    if (!(await payers()).includes(by)) throw new Error("You're not on the payments list, so you can't send money.");
+    const pid = S(body.pid), rid = S(body.rid), doc = await docData("pm_deposit", pid);
+    const r = doc && ((doc.records || []) as Obj[]).find((x) => S(x.id) === rid); if (!r) throw new Error("Save the deposit first");
+    if (r.stage !== "moveout") throw new Error("Start the move-out on this deposit first");
+    if (r.nkSend && r.nkSend.sent) return { ok: true, already: true };
+    const keptC = ((r.deductions || []) as Obj[]).reduce((a, x) => a + cents(x.amount), 0);
+    const backC = Math.max(0, cents(r.amount) - cents(r.pet) - keptC), crC = Math.max(0, cents(r.credit && r.credit.amount));
+    if (Math.round(Number(body.depC)) !== backC || Math.round(Number(body.creditC)) !== crC) throw new Error("The amounts changed — save the deposit, then send");
+    if (!(backC + crC > 0)) throw new Error("Nothing to send back");
+    const nv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === S(body.nickelVendorId)); if (!nv) throw new Error("Pick the tenant's payee in Nickel");
+    const pm = ((nv.payout || []) as Obj[]).find((m) => m.id === S(body.payoutMethodId)) || (nv.payout || [])[0]; if (!pm) throw new Error(`${S(nv.name)} has no bank account in Nickel yet — email them Nickel's form`);
+    const pf = await payFrom(), lab = (id: string) => S((pf.find((m) => m.id === id) || {}).label);
+    const depFrom = S(body.depFrom), crFrom = S(body.creditFrom);
+    if (backC > 0 && !/deposit/i.test(lab(depFrom))) throw new Error("The deposit goes back from the deposits account");
+    if (crC > 0 && (!lab(crFrom) || /deposit|rental income/i.test(lab(crFrom)))) throw new Error("The credit comes from an operating account, not tenant money");
+    const prop = await docData("pm_property", pid), pname = S(prop && prop.name) || "Rental", who = S(r.names).slice(0, 60);
+    const arrival = /^\d{4}-\d{2}-\d{2}$/.test(S(body.arrivalDate)) && S(body.arrivalDate) > today() ? S(body.arrivalDate) : "";
+    const base = `DEP-${alnum(pname).slice(0, 10)}-${today().replace(/-/g, "").slice(2)}`;
+    const parts: Obj[] = [];
+    if (backC > 0) parts.push({ kind: "deposit", amt: backC, from: depFrom, ref: base, key: "nkDepRefund", desc: `Security deposit returned · ${pname} · ${who}${keptC ? ` (deposit less ${(keptC / 100).toFixed(2)} kept)` : ""}` });
+    if (crC > 0) parts.push({ kind: "credit", amt: crC, from: crFrom, ref: base + "-CR", key: "nkTenantCredit", desc: `Credit to tenant at move-out · ${pname} · ${who}${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""} (billed to the owner)` });
+    for (const x of parts) {
+      let found: Obj | null = null;
+      try { found = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === nv.id) || null; } catch { /* make one */ }
+      if (found && S(found.paidStatus).toUpperCase() !== "UNPAID") throw new Error(`Nickel already shows ${x.ref} as paid or on its way`);
+      if (found && cAmt(found) !== x.amt) throw new Error(`Nickel has ${x.ref} for a different amount — fix or delete it there first`);
+      if (found) { x.billId = S(found.id); continue; }
+      const lines = await qbLines([{ key: x.key, amountCents: x.amt, description: x.desc }]);
+      const c = await tool("create_bill", { vendorId: nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: S(x.desc).slice(0, 200), ...(lines ? { lines } : {}) }, autoYes);
+      if (!c.ok) throw new Error(S(c.error && c.error.message) || "Nickel didn't add the bill");
+      x.billId = newId(c.data, "billId");
+      if (!x.billId) { try { const f = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === nv.id); x.billId = f ? S(f.id) : ""; } catch { /* below */ } }
+      if (!x.billId) throw new Error("Nickel added the bill but didn't say its id — pay it in Nickel");
+    }
+    const rows = (b: Obj[]) => b.map((x) => { const row: Obj = { billId: x.billId, vendorId: nv.id, merchantPaymentMethodId: x.from, vendorPayoutMethodId: pm.id }; if (arrival) row.arrivalDate = arrival; return row; });
+    const check = async (x: Obj, res: string) => {
+      let st: Obj = {}; try { st = (await read("get_bill", { billId: x.billId })) || {}; } catch { /* keep going */ }
+      x.moving = ((st.amountScheduled || {}).amountInCents || 0) + ((st.amountPaid || {}).amountInCents || 0) > 0 || Number(st.amountScheduled) > 0 || S(st.paidStatus).toUpperCase() !== "UNPAID";
+      x.err = (res.match(new RegExp(`"billId":"${x.billId}"[^{}]*?"(?:error|message|reason)":"([^"]{3,200})"`)) || [])[1] || "";
+    };
+    const tot = parts.reduce((a, x) => a + x.amt, 0);
+    let pr: Obj | null = await tool("pay_bill", { bills: rows(parts) }, ask(`Send ${S(nv.name)} ${money(tot)} — ${parts.map((x) => `${x.kind === "deposit" ? "deposit" : "credit"} ${money(x.amt)} from ${lab(x.from)}`).join(", ")}`));
+    if (!pr.ok && parts.length > 1 && /plan|upgrade|batch|not (?:available|enabled|allowed)|subscription/i.test(S(pr.error && pr.error.message))) pr = null;
+    if (pr && !pr.ok) { const ref = refused(pr, "The payment"); parts.forEach((x) => { x.err = S(ref.error); }); if (ref.declined || ref.approvalUrl) return ref; }
+    else if (pr) { const res = JSON.stringify(pr.data || {}); for (const x of parts) await check(x, res); }
+    else for (const x of parts) {
+      const r1 = await tool("pay_bill", { bills: rows([x]) }, ask(`Send ${S(nv.name)} the ${x.kind} · ${money(x.amt)}`));
+      if (!r1.ok) { const ref = refused(r1, "The payment"); x.err = S(ref.error); if (ref.declined || ref.timedOut) break; continue; }
+      await check(x, JSON.stringify(r1.data || {}));
+    }
+    const now = new Date().toISOString(), allGone = parts.every((x) => x.moving);
+    await updateDoc("pm_deposit", pid, (d) => { const rec = ((d.records || []) as Obj[]).find((y) => S(y.id) === rid); if (!rec) return false;
+      rec.nkSend = { at: now, by, payee: S(nv.name), delivery: S(pm.type) === "CHECK" ? "Check" : "ACH", sent: allGone, ...(arrival ? { arrives: arrival } : {}),
+        parts: parts.map((x) => ({ kind: x.kind, ref: x.ref, billId: x.billId, amountC: x.amt, from: lab(x.from), sent: !!x.moving, err: x.moving ? "" : (x.err || "Nickel didn't start this payment") })) };
+      const dep = parts.find((x) => x.kind === "deposit"), cr = parts.find((x) => x.kind === "credit");
+      if (dep && dep.moving) rec.refund = { ...(rec.refund || {}), how: "nickel", date: arrival || today(), amount: dep.amt / 100, ref: dep.ref };
+      if (cr && cr.moving) rec.credit = { ...(rec.credit || {}), sent: arrival || today(), ref: cr.ref };
+      rec.history = ((rec.history || []) as Obj[]).concat([{ at: now, by, what: `Sent in Nickel to ${S(nv.name)}: ${parts.map((x) => `${x.kind} ${money(x.amt)} from ${lab(x.from)}${x.moving ? "" : " (didn't go)"}`).join(", ")}` }]).slice(-80);
+    });
+    return { ok: true, sent: parts.filter((x) => x.moving).length, failed: parts.filter((x) => !x.moving).length, results: parts.map((x) => ({ kind: x.kind, ok: !!x.moving, why: x.moving ? "" : (x.err || "Nickel didn't start this payment"), ref: x.ref })) };
   }
 
   if (op === "vendor.update") {
