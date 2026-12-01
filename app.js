@@ -14794,7 +14794,7 @@ function brandOf(el){
   if(/mail\.google|^mailto:/.test(h)) return "gmail";
   if(/nickel/.test(h)) return "nickel";
   if(/nickel/i.test(t) || /^create in quickbooks/i.test(t) || el.id === "vnAsk" || el.dataset.rc != null) return "nickel";
-  if(el.id === "poSend") return "nickel";
+  if(el.id === "poSend" || el.id === "dnGo" || /by bank transfer/i.test(t)) return "nickel";
   if(/^(email|send|remind|save (as|\d+ as) gmail|save .*draft)/i.test(t)) return "gmail";
   if(/^pay(\b| \d)/i.test(t) && typeof nickelOn === "function" && nickelOn()) return "nickel";
   return null;
