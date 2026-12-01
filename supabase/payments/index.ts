@@ -287,6 +287,8 @@ function refused(r: Obj, what: string) {
 /* ====================================================================
    MATCHING console vendors/owners with Nickel (read-only)
    ==================================================================== */
+// ABA routing number check digit: 3·(d1+d4+d7) + 7·(d2+d5+d8) + (d3+d6+d9) must be a multiple of 10
+const abaOk = (r: string) => /^\d{9}$/.test(r) && r !== "000000000" && [3, 7, 1, 3, 7, 1, 3, 7, 1].reduce((a, w, i) => a + w * Number(r[i]), 0) % 10 === 0;
 const payoutLabel = (m: Obj) => S(m.type).toUpperCase() === "ACH" ? `Bank${m.bankName ? " · " + m.bankName : ""}${m.accountNumberLastFour ? " ····" + m.accountNumberLastFour : ""}`
   : `Check to ${[m.street, m.city].filter(Boolean).join(", ") || "address on file"}`;
 function vendorRecord(nv: Obj, extra: Obj = {}) {
@@ -1062,6 +1064,43 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     await saveMap((m) => { (m.nickelVendors = m.nickelVendors || []).push({ id: nid, name, emails: args.emails || [], payout: [] }); });
     return { ok: true, nickelId: nid };
   }
+  /* ---- a tenant's ACH form (deposit refunds): the payee in Nickel and its bank, in one go ----
+     The routing and account numbers come from the ACH authorization form the tenant signed (read in the browser) and
+     go straight to Nickel. Nothing here keeps them: the console only ever sees Nickel's "Bank · <name> ····1234". */
+  if (op === "payee.ach") {
+    const name = S(body.name).trim().replace(/\s+/g, " ").slice(0, 120), holder = S(body.holder).trim().replace(/\s+/g, " ").slice(0, 120);
+    const routing = S(body.routing).replace(/\D/g, ""), account = S(body.account).replace(/\D/g, ""), type = S(body.accountType);
+    if (name.length < 2) throw new Error("Add the payee's name");
+    if (!abaOk(routing)) throw new Error("That routing number isn't valid — check it against the form");
+    if (!/^\d{4,17}$/.test(account)) throw new Error("That account number doesn't look right — check it against the form");
+    if (account === routing) throw new Error("The account number is the same as the routing number — check the form");
+    if (!["checking", "savings"].includes(type)) throw new Error("Pick checking or savings");
+    const email = S(body.email).trim(), last4 = account.slice(-4);
+    let nv = S(body.nickelVendorId) ? ((map.nickelVendors || []) as Obj[]).find((x) => x.id === S(body.nickelVendorId)) : null;
+    if (!nv) nv = ((map.nickelVendors || []) as Obj[]).find((x) => S(x.name).trim().toLowerCase() === name.toLowerCase()) || null;
+    let nid = nv ? S(nv.id) : "";
+    if (!nid) {
+      const args: Obj = { name }; if (isEmail(email)) args.emails = [email];
+      if ((await qbStatus()).connected) args.syncToQbo = true;
+      const r = await tool("create_vendor", args, ask(`Add ${name} to Nickel as a payee`));
+      if (!r.ok) return refused(r, "Adding the payee");
+      nid = newId(r.data, "vendorId"); if (!nid) throw new Error("Nickel added the payee but didn't say its id — check Nickel");
+    }
+    // already has this exact bank? keep it (Nickel shows only the last four, so match those plus the bank's routing)
+    const cur = (await read("get_vendor", { vendorId: nid })) || {};
+    const have = ((cur.vendorPayoutMethods || []) as Obj[]).find((m) => S(m.type).toUpperCase() === "ACH" && S(m.accountNumberLastFour) === last4 && (!m.routingNumber || S(m.routingNumber) === routing));
+    if (!have) {
+      const old = ((cur.vendorPayoutMethods || []) as Obj[]).find((m) => S(m.type).toUpperCase() === "ACH");
+      const args: Obj = { vendorId: nid, routingNumber: routing, accountNumber: account, accountType: type }; if (holder) args.accountHolderName = holder;
+      const r = await tool("update_vendor_ach", args, ask(`Add ${name}'s bank to Nickel: ${type} ····${last4}, routing ${routing}${holder && holder !== name ? `, account holder ${holder}` : ""}${old ? ` (replaces ${payoutLabel(old)})` : ""}`));
+      if (!r.ok) return refused(r, "Adding the bank account");
+    }
+    const fresh = (await read("get_vendor", { vendorId: nid })) || {}, rec = vendorRecord({ ...fresh, id: nid, name: S(fresh.name) || name });
+    await saveMap((m) => { m.nickelVendors = ((m.nickelVendors || []) as Obj[]).filter((x) => x.id !== nid).concat([{ ...rec }]); });
+    const pm = (rec.payout as Obj[]).find((m) => m.type === "ACH" && m.label.endsWith("····" + last4)) || (rec.payout as Obj[]).find((m) => m.type === "ACH");
+    if (!pm) throw new Error("Nickel didn't show the bank account afterwards — check the payee in Nickel");
+    return { ok: true, nickelId: nid, payoutMethodId: S(pm.id), label: S(pm.label), vendor: rec };
+  }
   if (op === "payee.ask") {     // email a payee Nickel's form to add their own bank account (no bank numbers pass through the console)
     const nid = S(body.nickelVendorId), nv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === nid); if (!nv) throw new Error("Pick the payee in Nickel");
     const to = ((body.emails || []) as unknown[]).map((e) => S(e).trim()).filter(isEmail).slice(0, 3); if (!to.length) (nv.emails || []).filter(isEmail).slice(0, 1).forEach((e: string) => to.push(e));
@@ -1087,57 +1126,70 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const backC = Math.max(0, cents(r.amount) - cents(r.pet) - keptC), crC = Math.max(0, cents(r.credit && r.credit.amount));
     if (Math.round(Number(body.depC)) !== backC || Math.round(Number(body.creditC)) !== crC) throw new Error("The amounts changed — save the deposit, then send");
     if (!(backC + crC > 0)) throw new Error("Nothing to send back");
-    const nv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === S(body.nickelVendorId)); if (!nv) throw new Error("Pick the tenant's payee in Nickel");
-    const pm = ((nv.payout || []) as Obj[]).find((m) => m.id === S(body.payoutMethodId)) || (nv.payout || [])[0]; if (!pm) throw new Error(`${S(nv.name)} has no bank account in Nickel yet — email them Nickel's form`);
+    // who gets what: one or more tenants (each by bank transfer — deposits never go by paper check)
+    const nvs: Obj[] = map.nickelVendors || [];
+    const want = ((body.payees as Obj[]) || (body.nickelVendorId ? [{ nickelVendorId: body.nickelVendorId, payoutMethodId: body.payoutMethodId, depC: body.depC, creditC: body.creditC }] : [])).slice(0, 4);
+    if (!want.length) throw new Error("Pick who gets the money");
+    const payees = want.map((w) => {
+      const nv = nvs.find((x) => x.id === S(w.nickelVendorId)); if (!nv) throw new Error("Pick each tenant's payee in Nickel");
+      const pm = ((nv.payout || []) as Obj[]).find((m) => m.id === S(w.payoutMethodId)) || ((nv.payout || []) as Obj[]).find((m) => S(m.type).toUpperCase() === "ACH");
+      if (!pm) throw new Error(`${S(nv.name)} has no bank account in Nickel yet — add it from their ACH form`);
+      if (S(pm.type).toUpperCase() !== "ACH") throw new Error(`${S(nv.name)}'s Nickel payout is a paper check — deposits go back by bank transfer only. Add their bank from the ACH form.`);
+      return { nv, pm, depC: Math.max(0, Math.round(Number(w.depC) || 0)), crC: Math.max(0, Math.round(Number(w.creditC) || 0)) };
+    });
+    if (payees.reduce((a, x) => a + x.depC, 0) !== backC || payees.reduce((a, x) => a + x.crC, 0) !== crC) throw new Error("The split between the tenants doesn't add up to the deposit and credit — fix it and send again");
+    if (new Set(payees.map((x) => x.nv.id)).size !== payees.length) throw new Error("The same payee is picked twice");
     const pf = await payFrom(), lab = (id: string) => S((pf.find((m) => m.id === id) || {}).label);
     const depFrom = S(body.depFrom), crFrom = S(body.creditFrom);
     if (backC > 0 && !/deposit/i.test(lab(depFrom))) throw new Error("The deposit goes back from the deposits account");
     if (crC > 0 && (!lab(crFrom) || /deposit|rental income/i.test(lab(crFrom)))) throw new Error("The credit comes from an operating account, not tenant money");
-    const prop = await docData("pm_property", pid), pname = S(prop && prop.name) || "Rental", who = S(r.names).slice(0, 60);
+    const prop = await docData("pm_property", pid), pname = S(prop && prop.name) || "Rental";
     const arrival = /^\d{4}-\d{2}-\d{2}$/.test(S(body.arrivalDate)) && S(body.arrivalDate) > today() ? S(body.arrivalDate) : "";
-    const base = `DEP-${alnum(pname).slice(0, 10)}-${today().replace(/-/g, "").slice(2)}`;
-    const parts: Obj[] = [];
-    if (backC > 0) parts.push({ kind: "deposit", amt: backC, from: depFrom, ref: base, key: "nkDepRefund", desc: `Security deposit returned · ${pname} · ${who}${keptC ? ` (deposit less ${(keptC / 100).toFixed(2)} kept)` : ""}` });
-    if (crC > 0) parts.push({ kind: "credit", amt: crC, from: crFrom, ref: base + "-CR", key: "nkTenantCredit", desc: `Credit to tenant at move-out · ${pname} · ${who}${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""} (billed to the owner)` });
+    const day = today().replace(/-/g, "").slice(2), parts: Obj[] = [];
+    payees.forEach((y, i) => {
+      const tag = payees.length > 1 ? `-${i + 1}` : "", base = `DEP-${alnum(pname).slice(0, 10)}-${day}${tag}`, who = S(y.nv.name).slice(0, 60);
+      if (y.depC > 0) parts.push({ kind: "deposit", nv: y.nv, pm: y.pm, amt: y.depC, from: depFrom, ref: base, key: "nkDepRefund", desc: `Security deposit returned · ${pname} · ${who}${keptC ? ` (deposit less ${(keptC / 100).toFixed(2)} kept)` : ""}` });
+      if (y.crC > 0) parts.push({ kind: "credit", nv: y.nv, pm: y.pm, amt: y.crC, from: crFrom, ref: base + "-CR", key: "nkTenantCredit", desc: `Credit to tenant at move-out · ${pname} · ${who}${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""} (billed to the owner)` });
+    });
     for (const x of parts) {
       let found: Obj | null = null;
-      try { found = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === nv.id) || null; } catch { /* make one */ }
+      try { found = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === x.nv.id) || null; } catch { /* make one */ }
       if (found && S(found.paidStatus).toUpperCase() !== "UNPAID") throw new Error(`Nickel already shows ${x.ref} as paid or on its way`);
       if (found && cAmt(found) !== x.amt) throw new Error(`Nickel has ${x.ref} for a different amount — fix or delete it there first`);
       if (found) { x.billId = S(found.id); continue; }
       const lines = await qbLines([{ key: x.key, amountCents: x.amt, description: x.desc }]);
-      const c = await tool("create_bill", { vendorId: nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: S(x.desc).slice(0, 200), ...(lines ? { lines } : {}) }, autoYes);
+      const c = await tool("create_bill", { vendorId: x.nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: S(x.desc).slice(0, 200), ...(lines ? { lines } : {}) }, autoYes);
       if (!c.ok) throw new Error(S(c.error && c.error.message) || "Nickel didn't add the bill");
       x.billId = newId(c.data, "billId");
-      if (!x.billId) { try { const f = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === nv.id); x.billId = f ? S(f.id) : ""; } catch { /* below */ } }
+      if (!x.billId) { try { const f = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === x.nv.id); x.billId = f ? S(f.id) : ""; } catch { /* below */ } }
       if (!x.billId) throw new Error("Nickel added the bill but didn't say its id — pay it in Nickel");
     }
-    const rows = (b: Obj[]) => b.map((x) => { const row: Obj = { billId: x.billId, vendorId: nv.id, merchantPaymentMethodId: x.from, vendorPayoutMethodId: pm.id }; if (arrival) row.arrivalDate = arrival; return row; });
+    const rows = (b: Obj[]) => b.map((x) => { const row: Obj = { billId: x.billId, vendorId: x.nv.id, merchantPaymentMethodId: x.from, vendorPayoutMethodId: x.pm.id }; if (arrival) row.arrivalDate = arrival; return row; });
     const check = async (x: Obj, res: string) => {
       let st: Obj = {}; try { st = (await read("get_bill", { billId: x.billId })) || {}; } catch { /* keep going */ }
       x.moving = ((st.amountScheduled || {}).amountInCents || 0) + ((st.amountPaid || {}).amountInCents || 0) > 0 || Number(st.amountScheduled) > 0 || S(st.paidStatus).toUpperCase() !== "UNPAID";
       x.err = (res.match(new RegExp(`"billId":"${x.billId}"[^{}]*?"(?:error|message|reason)":"([^"]{3,200})"`)) || [])[1] || "";
     };
     const tot = parts.reduce((a, x) => a + x.amt, 0);
-    let pr: Obj | null = await tool("pay_bill", { bills: rows(parts) }, ask(`Send ${S(nv.name)} ${money(tot)} — ${parts.map((x) => `${x.kind === "deposit" ? "deposit" : "credit"} ${money(x.amt)} from ${lab(x.from)}`).join(", ")}`));
+    let pr: Obj | null = await tool("pay_bill", { bills: rows(parts) }, ask(`Send ${money(tot)} by bank transfer — ${parts.map((x) => `${S(x.nv.name)} ${x.kind === "deposit" ? "deposit" : "credit"} ${money(x.amt)} to ${S(x.pm.label)} from ${lab(x.from)}`).join("; ")}`));
     if (!pr.ok && parts.length > 1 && /plan|upgrade|batch|not (?:available|enabled|allowed)|subscription/i.test(S(pr.error && pr.error.message))) pr = null;
     if (pr && !pr.ok) { const ref = refused(pr, "The payment"); parts.forEach((x) => { x.err = S(ref.error); }); if (ref.declined || ref.approvalUrl) return ref; }
     else if (pr) { const res = JSON.stringify(pr.data || {}); for (const x of parts) await check(x, res); }
     else for (const x of parts) {
-      const r1 = await tool("pay_bill", { bills: rows([x]) }, ask(`Send ${S(nv.name)} the ${x.kind} · ${money(x.amt)}`));
+      const r1 = await tool("pay_bill", { bills: rows([x]) }, ask(`Send ${S(x.nv.name)} the ${x.kind} · ${money(x.amt)} to ${S(x.pm.label)}`));
       if (!r1.ok) { const ref = refused(r1, "The payment"); x.err = S(ref.error); if (ref.declined || ref.timedOut) break; continue; }
       await check(x, JSON.stringify(r1.data || {}));
     }
     const now = new Date().toISOString(), allGone = parts.every((x) => x.moving);
     await updateDoc("pm_deposit", pid, (d) => { const rec = ((d.records || []) as Obj[]).find((y) => S(y.id) === rid); if (!rec) return false;
-      rec.nkSend = { at: now, by, payee: S(nv.name), delivery: S(pm.type) === "CHECK" ? "Check" : "ACH", sent: allGone, ...(arrival ? { arrives: arrival } : {}),
-        parts: parts.map((x) => ({ kind: x.kind, ref: x.ref, billId: x.billId, amountC: x.amt, from: lab(x.from), sent: !!x.moving, err: x.moving ? "" : (x.err || "Nickel didn't start this payment") })) };
-      const dep = parts.find((x) => x.kind === "deposit"), cr = parts.find((x) => x.kind === "credit");
-      if (dep && dep.moving) rec.refund = { ...(rec.refund || {}), how: "nickel", date: arrival || today(), amount: dep.amt / 100, ref: dep.ref };
-      if (cr && cr.moving) rec.credit = { ...(rec.credit || {}), sent: arrival || today(), ref: cr.ref };
-      rec.history = ((rec.history || []) as Obj[]).concat([{ at: now, by, what: `Sent in Nickel to ${S(nv.name)}: ${parts.map((x) => `${x.kind} ${money(x.amt)} from ${lab(x.from)}${x.moving ? "" : " (didn't go)"}`).join(", ")}` }]).slice(-80);
+      rec.nkSend = { at: now, by, payee: [...new Set(parts.map((x) => S(x.nv.name)))].join(" & "), delivery: "ACH", sent: allGone, ...(arrival ? { arrives: arrival } : {}),
+        parts: parts.map((x) => ({ kind: x.kind, payee: S(x.nv.name), to: S(x.pm.label), ref: x.ref, billId: x.billId, amountC: x.amt, from: lab(x.from), sent: !!x.moving, err: x.moving ? "" : (x.err || "Nickel didn't start this payment") })) };
+      const dep = parts.filter((x) => x.kind === "deposit"), cr = parts.filter((x) => x.kind === "credit");
+      if (dep.length && dep.every((x) => x.moving)) rec.refund = { ...(rec.refund || {}), how: "nickel", date: arrival || today(), amount: dep.reduce((a, x) => a + x.amt, 0) / 100, ref: dep.map((x) => x.ref).join(", ") };
+      if (cr.length && cr.every((x) => x.moving)) rec.credit = { ...(rec.credit || {}), sent: arrival || today(), ref: cr.map((x) => x.ref).join(", ") };
+      rec.history = ((rec.history || []) as Obj[]).concat([{ at: now, by, what: `Sent in Nickel: ${parts.map((x) => `${S(x.nv.name)} ${x.kind} ${money(x.amt)} from ${lab(x.from)}${x.moving ? "" : " (didn't go)"}`).join(", ")}` }]).slice(-80);
     });
-    return { ok: true, sent: parts.filter((x) => x.moving).length, failed: parts.filter((x) => !x.moving).length, results: parts.map((x) => ({ kind: x.kind, ok: !!x.moving, why: x.moving ? "" : (x.err || "Nickel didn't start this payment"), ref: x.ref })) };
+    return { ok: true, sent: parts.filter((x) => x.moving).length, failed: parts.filter((x) => !x.moving).length, results: parts.map((x) => ({ kind: x.kind, payee: S(x.nv.name), ok: !!x.moving, why: x.moving ? "" : (x.err || "Nickel didn't start this payment"), ref: x.ref })) };
   }
 
   if (op === "vendor.update") {

@@ -329,7 +329,19 @@ function dRecordSheet(docId, rid, preset){
       r.stage = "moveout"; r.moveOut = w; r._log = (r._log || []).concat([`Move-out started (${w})`]); dirty = true; draw(); };
     if(g("#drIn")) g("#drIn").onclick = () => { read(); r.stage = "held"; r._log = (r._log || []).concat(["Moved in"]); dirty = true; draw(); };
     [g("#drCrA")].filter(Boolean).forEach(el => el.addEventListener("change", () => { read(); dirty = true; draw(); }));
-    if(g("#drNk")) dNkPanel(g("#drNk"), pid, r, () => dirty, () => { closeSheet(); dRecordSheet(pid, r.id); });
+    if(g("#drNk")) dNkPanel(g("#drNk"), pid, r, () => dirty, () => { closeSheet(); dRecordSheet(pid, r.id); }, d => {
+      // fill the deposit in from the SD notice (nothing saved until Save)
+      read();
+      const pp = pid ? pmProp(pid) : null, np = String(d.property || "").toLowerCase().replace(/[^a-z0-9]/g, ""), pn = pp ? String(pp.name).toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+      if(pp && np && !np.startsWith(pn.slice(0, 8)) && !confirm(`The notice is for "${d.property}", but this deposit is ${pp.name}. Fill it in anyway?`)) return;
+      if(d.names) r.names = d.names; if(d.moveOut) r.moveOut = d.moveOut; if(d.deposit != null) r.amount = d.deposit;
+      r.credit = d.credit ? Object.assign({}, r.credit || {}, {amount:d.credit, why:(r.credit || {}).why || d.notes || "Credit from PHD"}) : r.credit;
+      r.deductions = d.deductions.map(x => ({id:uid(), kind:/clean/i.test(x.label) ? "cleaning" : /rent/i.test(x.label) ? "rent" : /key|lock/i.test(x.label) ? "keys" : /pet/i.test(x.label) ? "pet" : /util|water|power|electric/i.test(x.label) ? "utilities" : /fee/i.test(x.label) ? "fees" : /damage|repair|paint|wall|carpet/i.test(x.label) ? "damage" : "other", label:x.label, amount:x.amount, src:"SD notice"}));
+      r.forwarding = r.forwarding || "ACH";
+      dirty = true; draw();
+      const back = dueBackC(r) + creditC(r);
+      toast(d.balance != null && Math.round(d.balance * 100) !== back ? `Filled in — but the notice says ${usd(Math.round(d.balance * 100))} to the tenants and this works out ${usd(back)}. Check it, then Save.` : "Filled in from the notice — check it, then Save", !(d.balance != null && Math.round(d.balance * 100) !== back));
+    });
     if(g("#drAddD")) g("#drAddD").onclick = () => { read(); r.deductions.push({id:uid(), kind:"cleaning", label:"", amount:null}); dirty = true; draw(); };
     sh.querySelectorAll("[data-ddx]").forEach(a => a.onclick = e => { e.preventDefault(); read(); r.deductions.splice(+a.dataset.ddx, 1); dirty = true; draw(); });
     if(g("#drInsp")) g("#drInsp").onclick = () => { read(); const insp = Object.values(S.insp || {}).filter(x => x && x.pid === pid && x.kind === "move_out").sort((a, b) => String(b.date).localeCompare(a.date))[0];
@@ -387,64 +399,239 @@ function dBillCredit(pid, r){
 /* Send the deposit (from the deposits account) and the credit (from operating) to the tenant in Nickel.
    The tenant's bank goes into Nickel by Nickel's own form (or by hand in Nickel) — never through the console. */
 let DNK = {};
-async function dNkPanel(box, pid, r, isDirty, reopen){
+/* ---------- reading the office's SD paperwork (in the browser only) ----------
+   · SC "Notice of Security Deposit Disbursement" → tenants, move-out, deposit, credit, deductions, balance
+   · PHD "ACH/Direct Deposit Authorization Form" (one per tenant) → name, account holder, bank, checking/savings,
+     routing and account number. The numbers are checked (routing check digit, account length), shown next to the
+     form's own image to compare, sent once to Nickel, and never saved in the console. */
+async function dPdfRead(file){
+  const pdfjs = await import("./vendor/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = "./vendor/pdf.worker.min.mjs";
+  const doc = await pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;
+  const pages = [];
+  for(let i = 1; i <= Math.min(doc.numPages, 4); i++){
+    const pg = await doc.getPage(i), tc = await pg.getTextContent(), vp = pg.getViewport({scale:1});
+    const items = tc.items.filter(t => String(t.str).trim()).map(t => ({str:String(t.str).replace(/\s+/g, " ").trim(), x:t.transform[4], y:t.transform[5], w:t.width || 0}));
+    let annots = []; try{ annots = (await pg.getAnnotations()).map(a => ({type:a.fieldType, radio:!!a.radioButton, check:!!a.checkBox, name:a.fieldName || "", value:a.fieldValue, on:a.buttonValue != null ? a.buttonValue : a.exportValue, rect:a.rect, str:typeof a.fieldValue === "string" ? a.fieldValue : ""})); }catch(e){}
+    // form fields filled in (text widgets) count as text too
+    annots.filter(a => a.type === "Tx" && a.str && a.rect).forEach(a => items.push({str:String(a.str).replace(/\s+/g, " ").trim(), x:a.rect[0], y:a.rect[1] + 2, w:a.rect[2] - a.rect[0], field:true}));
+    const sc = Math.min(2, 900 / vp.width), v2 = pg.getViewport({scale:sc}), cv = document.createElement("canvas"); cv.width = v2.width; cv.height = v2.height;
+    await pg.render({canvasContext:cv.getContext("2d"), viewport:v2}).promise;
+    pages.push({items, annots, img:cv.toDataURL("image/jpeg", .85), text:items.slice().sort((a, b) => b.y - a.y || a.x - b.x).map(t => t.str).join(" ")});
+  }
+  return pages;
+}
+const dMoney = s => { const m = String(s || "").replace(/[$\s]/g, "").match(/^-?[\d,]*\d(\.\d{1,2})?$/); return m ? Number(String(s).replace(/[$,\s]/g, "")) : null; };
+function dLabel(items, re){ return items.find(t => re.test(t.str)); }
+// what's written on a form line: text to the right of its label, on the label's line or just above it (where it's typed)
+function dAfter(items, lab, opts){
+  if(!lab) return "";
+  const o = Object.assign({up:20, down:8, gap:-4, maxX:9999, not:null}, opts || {}), right = lab.x + lab.w + o.gap;
+  const m = (lab.str.match(/:\s*(.+)$/) || [])[1];
+  const hits = items.filter(t => t !== lab && t.x >= right && t.x < o.maxX && t.y - lab.y <= o.up && lab.y - t.y <= o.down && !(o.not && o.not.test(t.str)) && !/^_+$/.test(t.str));
+  const txt = hits.sort((a, b) => b.y - a.y || a.x - b.x).map(t => t.str.replace(/_+/g, " ").trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  return (m && !/^_+$/.test(m) ? m.replace(/_+/g, " ").trim() + (txt ? " " + txt : "") : txt).trim();
+}
+const ABA = r => /^\d{9}$/.test(r) && r !== "000000000" && [3, 7, 1, 3, 7, 1, 3, 7, 1].reduce((a, w, i) => a + w * Number(r[i]), 0) % 10 === 0;
+function dParseNotice(pg){
+  const it = pg.items, L = re => dLabel(it, re), out = {kind:"notice", warn:[]};
+  const lab = ["TO:", "FROM:", "PROPERTY:", "RENTAL DATES:", "VACANCY DATE:", "FORWARD ADDRESS:", "Notes:", "SECURITY DEPOSIT AMOUNT", "TOTAL DEDUCTIONS", "BALANCE TO TENANT", "Attached is check"].map(s => s.toLowerCase());
+  const notLab = new RegExp("^(" + ["TO:", "FROM:", "PROPERTY:", "RENTAL DATES:", "VACANCY DATE:", "FORWARD ADDRESS:", "DATE:"].map(s => s.replace(/[:.]/g, "\\$&")).join("|") + ")", "i");
+  out.names = dAfter(it, L(/^TO:/i), {not:notLab, up:8});
+  out.property = dAfter(it, L(/^PROPERTY:/i), {not:notLab, up:8});
+  const vac = dAfter(it, L(/^VACANCY DATE:/i), {not:notLab, up:8}), vd = new Date(vac + " 12:00");
+  out.moveOut = isNaN(vd) ? "" : vd.toISOString().slice(0, 10);
+  const amt = s => dMoney(String(s).replace(/^\$\s*/, "").split(/\s/)[0]);
+  out.depositShown = amt(dAfter(it, L(/^SECURITY DEPOSIT AMOUNT/i), {up:8, down:6}).replace(/^\$\s*/, ""));
+  out.totalDed = amt(dAfter(it, L(/^TOTAL DEDUCTIONS/i), {up:8, down:6}).replace(/^\$\s*/, ""));
+  out.balance = amt(dAfter(it, L(/^BALANCE TO TENANT/i), {up:8, down:6}).replace(/^\$\s*/, ""));
+  const notes = dAfter(it, L(/^Notes:/i), {up:8, down:4}) + " " + (L(/^Notes:/i) || {str:""}).str;
+  const cr = notes.match(/\$\s*([\d,]+\.\d\d)\s*credit/i), base = notes.match(/added to\s*\$\s*([\d,]+\.\d\d)/i);
+  out.credit = cr ? dMoney(cr[1]) : 0;
+  out.deposit = base ? dMoney(base[1]) : out.depositShown != null ? out.depositShown - (out.credit || 0) : null;
+  out.notes = notes.replace(/^Notes:\s*/i, "").trim();
+  // deductions: each amount between "LESS:" and "TOTAL DEDUCTIONS", with the words on its line
+  const top = (L(/^LESS:/i) || {}).y, bot = (L(/^TOTAL DEDUCTIONS/i) || {}).y;
+  out.deductions = [];
+  if(top != null && bot != null) it.filter(t => t.y < top && t.y > bot && dMoney(t.str) != null && dMoney(t.str) > 0).forEach(m => {
+    const words = it.filter(t => Math.abs(t.y - m.y) <= 6 && t.x > m.x + 10 && dMoney(t.str) == null && !/^\$$/.test(t.str)).sort((a, b) => a.x - b.x).map(t => t.str).join(" ").trim();
+    out.deductions.push({amount:dMoney(m.str), label:words}); });
+  const dedSum = out.deductions.reduce((a, x) => a + x.amount, 0);
+  if(out.totalDed != null && Math.abs(dedSum - out.totalDed) > .005) out.warn.push(`The deductions read add up to ${usd(Math.round(dedSum * 100))}, the form says ${usd(Math.round(out.totalDed * 100))}`);
+  if(out.balance != null && out.deposit != null && Math.abs(out.deposit + (out.credit || 0) - (out.totalDed ?? dedSum) - out.balance) > .005) out.warn.push(`Deposit + credit − deductions doesn't equal the form's balance (${usd(Math.round(out.balance * 100))})`);
+  if(/\bcheck\s*#\s*\d/i.test(pg.text)) out.warn.push("The notice mentions a check number — deposits go back by bank transfer only");
+  return out;
+}
+function dParseAch(pg){
+  const it = pg.items, L = re => dLabel(it, re), out = {kind:"ach", warn:[]};
+  const notLab = /^(Name:|Business Name|Name as it Appears|Bank Name|Checking Account|Savings Account|Routing Number|Account Number)/i;
+  const nameLab = it.find(t => /^Name:/i.test(t.str));
+  out.name = dAfter(it, nameLab, {not:notLab, up:20, down:4});
+  out.business = dAfter(it, L(/^Business Name/i), {not:notLab, up:20, down:6}).replace(/^N\/?A$/i, "");
+  out.holder = dAfter(it, L(/^Name as it Appears/i), {not:notLab, up:20, down:6});
+  out.bank = dAfter(it, L(/^Bank Name/i), {not:notLab, up:20, down:4});
+  const digitsNear = re => { const lab = L(re); if(!lab) return ""; const v = dAfter(it, lab, {not:notLab, up:20, down:4}); return v.replace(/\D/g, ""); };
+  out.routing = digitsNear(/^Routing Number/i); out.account = digitsNear(/^Account Number/i);
+  // fallback: the one 9-digit number in the form that passes the routing check
+  if(!ABA(out.routing)){ const c = [...new Set((pg.text.match(/\b\d{9}\b/g) || []))].filter(ABA); if(c.length === 1) out.routing = c[0]; }
+  // checking or savings: the ticked radio on the "Checking Account: Yes" or "Savings Account: Yes" line
+  out.type = "";
+  const ck = L(/^Checking Account/i), sv = L(/^Savings Account/i), on = pg.annots.filter(a => (a.radio || a.check) && a.rect && a.value != null && a.value !== "Off" && a.value !== false && (a.on == null || String(a.value) === String(a.on)));
+  const yesOn = row => row && on.some(a => { const cy = (a.rect[1] + a.rect[3]) / 2, cx = (a.rect[0] + a.rect[2]) / 2; if(Math.abs(cy - row.y - 4) > 14) return false;
+    const left = it.filter(t => Math.abs(t.y - row.y) <= 8 && t.x + t.w <= cx + 4 && /^(Yes|No|Business|Personal)\b/i.test(t.str.replace(/[_:]/g, "").trim())).sort((a2, b2) => (b2.x + b2.w) - (a2.x + a2.w))[0];
+    return left && /^Yes/i.test(left.str.replace(/_/g, "").trim()); });
+  const c1 = yesOn(ck), s1 = yesOn(sv);
+  if(c1 && !s1) out.type = "checking"; else if(s1 && !c1) out.type = "savings";
+  if(!out.type) out.warn.push("Couldn't tell checking or savings from the form — pick it");
+  if(!ABA(out.routing)) out.warn.push("No valid routing number found — type it from the form");
+  if(!/^\d{4,17}$/.test(out.account)) out.warn.push("No account number found — type it from the form");
+  return out;
+}
+async function dReadFiles(files){
+  const out = [];
+  for(const f of files){
+    if(!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)){ out.push({kind:"skip", file:f.name, why:"Only the PDFs can be read — download them from Authentisign"}); continue; }
+    let pages; try{ pages = await dPdfRead(f); }catch(e){ out.push({kind:"skip", file:f.name, why:"Couldn't open this PDF"}); continue; }
+    pages.forEach(pg => {
+      const t = pg.text;
+      if(/SECURITY DEPOSIT DISBURSEMENT/i.test(t)) out.push(Object.assign(dParseNotice(pg), {file:f.name, img:pg.img}));
+      else if(/Direct Deposit Authorization|ACH\s*\/\s*Direct Deposit/i.test(t)) out.push(Object.assign(dParseAch(pg), {file:f.name, img:pg.img}));
+    });
+    if(!pages.some(pg => /SECURITY DEPOSIT DISBURSEMENT|Direct Deposit Authorization/i.test(pg.text))) out.push({kind:"skip", file:f.name, why:"Not an SD notice or an ACH form"});
+  }
+  return out;
+}
+/* Send the deposit (from the deposits account) and the credit (from operating) to the tenants in Nickel.
+   Bank transfer only — a payee whose Nickel payout is a paper check can't be picked. */
+async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
   const backC = dueBackC(r), crC = creditC(r), tot = backC + crC, ns = r.nkSend;
-  if(!(tot > 0)) { box.remove(); return; }
-  if(ns && ns.sent){ box.innerHTML = `<div class="of-nk-h"><b>Sent in Nickel</b><span class="muted">${esc(ns.payee)} · ${esc(fdateS(String(ns.at).slice(0, 10)))}</span></div>${(ns.parts || []).map(x => `<div class="muted" style="font-size:12.5px">${x.kind === "deposit" ? "Deposit" : "Credit"} ${usd(x.amountC)} · ${esc(x.ref)} · from ${esc(x.from)}</div>`).join("")}`; return; }
+  if(ns && ns.sent){ box.innerHTML = `<div class="of-nk-h"><b>Sent in Nickel</b><span class="muted">${esc(fdateS(String(ns.at).slice(0, 10)))}</span></div>${(ns.parts || []).map(x => `<div class="muted" style="font-size:12.5px">${esc(x.payee || ns.payee)} · ${x.kind === "deposit" ? "deposit" : "credit"} ${usd(x.amountC)} → ${esc(x.to || "bank")} · ${esc(x.ref)} · from ${esc(x.from)}</div>`).join("")}`; return; }
   if(typeof nickelOn !== "function" || !(nickelOn() || (typeof payOnline === "function" && payOnline()))){ box.innerHTML = `<p class="help" style="margin:0">Nickel isn't connected here — send it yourself, then fill in How and Date sent.</p>`; return; }
   box.innerHTML = `<p class="muted" style="margin:0">Loading Nickel…</p>`;
   let plan = null; try{ if(!nickelOn()) await payStatus(); plan = await payCall("nk.payoutPlan", {ownerIds:[]}, {noSave:true}); }catch(e){ box.innerHTML = `<p class="help" style="margin:0">Couldn't reach Nickel: ${esc(e.message || e)}</p>`; return; }
-  const st = DNK[r.id] = DNK[r.id] || {};
-  const words = String(r.names || "").toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2);
-  if(st.vid == null){ const hit = ofNkVendors().find(v => words.length && words.filter(w => String(v.name).toLowerCase().includes(w)).length >= Math.min(2, words.length)); st.vid = hit ? hit.id : ""; }
+  const st = DNK[r.id] = DNK[r.id] || {payees:[], docs:[]};
+  const achOf = v => ((v && v.payout) || []).filter(m => String(m.type || "").toUpperCase() === "ACH" || /^Bank/.test(m.label));
   const depOpts = plan.payFrom.filter(m => /deposit/i.test(m.label)), crOpts = plan.payFrom.filter(m => !/deposit|rental income/i.test(m.label));
   if(!st.depFrom) st.depFrom = (depOpts.find(m => /8191/.test(m.label)) || depOpts[0] || {}).id || "";
   if(!st.crFrom) st.crFrom = (crOpts.find(m => /pm operating/i.test(m.label) && /nickel/i.test(m.label)) || crOpts.find(m => /pm operating/i.test(m.label)) || crOpts[0] || {}).id || "";
+  const even = () => { const n = st.payees.length || 1, each = Math.floor(tot / n); st.payees.forEach((p, i) => { p.amtC = each + (i === 0 ? tot - each * n : 0); }); };
+  if(!st.payees.length){ st.payees.push({vid:"", pmid:"", amtC:tot}); }
+  // the amounts follow the deposit until someone changes the split by hand
+  if(!st.splitTouched || st.payees.reduce((a, p) => a + (p.amtC || 0), 0) !== tot && st.lastTot !== tot) even();
+  st.lastTot = tot;
   const draw = () => {
-    const v = ofNkVendors().find(x => x.id === st.vid), pays = (v && v.payout) || [];
-    if(v && !pays.some(m => m.id === st.pmid)) st.pmid = pays[0] ? pays[0].id : "";
+    const sum = st.payees.reduce((a, p) => a + (p.amtC || 0), 0);
+    const okRows = st.payees.every(p => { const v = ofNkVendors().find(x => x.id === p.vid); return v && achOf(v).some(m => m.id === p.pmid) && p.amtC > 0; });
+    const ready = tot > 0 && okRows && sum === tot && (!backC || st.depFrom) && (!crC || st.crFrom) && new Set(st.payees.map(p => p.vid)).size === st.payees.length;
     const opt = (list, cur) => list.map(m => `<option value="${esc(m.id)}" ${m.id === cur ? "selected" : ""}>${esc(m.label)}</option>`).join("");
-    const ready = v && st.pmid && (!backC || st.depFrom) && (!crC || st.crFrom);
-    box.innerHTML = `<div class="of-nk-h"><b>Send in Nickel</b><span class="muted">${backC ? `deposit ${usd(backC)} from the deposits account` : ""}${backC && crC ? " + " : ""}${crC ? `credit ${usd(crC)} from operating` : ""}</span></div>
-      <div class="f2"><label class="fld"><span>Tenant in Nickel</span><select id="dnV"><option value="">Pick the payee…</option>${ofNkVendors().slice().sort((a, b) => String(a.name).localeCompare(b.name)).map(x => `<option value="${esc(x.id)}" ${x.id === st.vid ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
-        ${v ? `<label class="fld"><span>Their bank</span><select id="dnM">${pays.length ? opt(pays.map(m => ({id:m.id, label:m.label})), st.pmid) : `<option value="">No bank account in Nickel yet</option>`}</select></label>` : `<span></span>`}</div>
-      ${!v ? `<div class="f2"><label class="fld"><span>Name for Nickel</span><input id="dnN" value="${esc(st.name ?? r.names ?? "")}"></label><label class="fld"><span>Their email</span><input id="dnE" type="email" value="${esc(st.email || "")}"></label></div>
-        <button class="btn sm" id="dnAdd" type="button">Add them to Nickel</button>`
-      : !pays.length ? `<p class="help">Get their bank into Nickel: email them Nickel's form, or add the ACH details Jhoan sent in Nickel yourself (Vendors → ${esc(v.name)} → Payout methods). Bank numbers never go through the console.</p>
-        <div class="f2"><label class="fld"><span>Their email</span><input id="dnE" type="email" value="${esc(st.email || (v.emails || [])[0] || "")}"></label><span></span></div>
-        <button class="btn sm" id="dnAsk" type="button">Email Nickel's bank form</button> <button class="btn sm ghost" id="dnChk" type="button">Check Nickel again</button>` : ""}
+    box.innerHTML = `<div class="of-nk-h"><b>Send in Nickel</b><span class="muted">bank transfer only${tot ? ` · ${backC ? `deposit ${usd(backC)} from the deposits account` : ""}${backC && crC ? " + " : ""}${crC ? `credit ${usd(crC)} from operating` : ""}` : ""}</span></div>
+      <div class="dn-drop" id="dnDrop" tabindex="0"><b>Drop the SD notice and the tenants' ACH forms here</b><span class="muted">PDFs from Authentisign · or <a href="#" id="dnPick">choose files</a></span><input type="file" id="dnFile" accept="application/pdf,.pdf" multiple hidden></div>
+      <div id="dnDocs">${st.docs.map((d, i) => dDocCard(d, i)).join("")}</div>
+      ${tot > 0 ? `<div class="dp-sub" style="margin-top:10px">Who gets it</div>
+      ${st.payees.map((p, i) => { const v = ofNkVendors().find(x => x.id === p.vid), banks = achOf(v), checkOnly = v && !banks.length && (v.payout || []).length;
+        return `<div class="dn-pay"><select data-pv="${i}"><option value="">Pick the tenant in Nickel…</option>${ofNkVendors().slice().sort((a, b) => String(a.name).localeCompare(b.name)).map(x => `<option value="${esc(x.id)}" ${x.id === p.vid ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+          ${v ? (banks.length ? `<select data-pm="${i}">${opt(banks, p.pmid)}</select>` : `<span class="dn-bad">${checkOnly ? "Only a paper check on file — add their bank from the ACH form" : "No bank account in Nickel — drop their ACH form above"}</span>`) : "<span></span>"}
+          <input type="number" step="0.01" data-pa="${i}" value="${(p.amtC / 100).toFixed(2)}">${st.payees.length > 1 ? `<a href="#" data-px="${i}" class="muted">✕</a>` : "<span></span>"}</div>`; }).join("")}
+      <div class="dn-tot ${sum === tot ? "" : "bad"}"><a href="#" id="dnAddP">+ another tenant</a>${st.payees.length > 1 ? ` · <a href="#" id="dnEven">split evenly</a>` : ""}<span style="flex:1"></span>${usd(sum)} of ${usd(tot)}${sum === tot ? "" : ` — ${sum > tot ? "over" : "short"} by ${usd(Math.abs(tot - sum))}`}</div>
       <div class="f2">${backC ? `<label class="fld"><span>Deposit from</span><select id="dnDF">${opt(depOpts, st.depFrom) || `<option value="">No deposits account in Nickel</option>`}</select></label>` : "<span></span>"}
         ${crC ? `<label class="fld"><span>Credit from</span><select id="dnCF">${opt(crOpts, st.crFrom)}</select></label>` : "<span></span>"}</div>
       <label class="fld" style="max-width:240px"><span>Arrive on <span class="muted" style="font-weight:400">· optional</span></span><input type="date" id="dnW" value="${esc(st.when || "")}" min="${todayISO()}"></label>
-      ${ns && !ns.sent ? `<p style="color:var(--red);font-size:12.5px;margin:4px 0">Last try: ${esc((ns.parts || []).filter(x => !x.sent).map(x => `${x.kind}: ${x.err}`).join(" · "))}</p>` : ""}
-      ${plan.canPay ? `<button class="btn primary sm" id="dnGo" type="button" ${ready ? "" : "disabled"}>Send ${usd(tot)} to ${esc(v ? v.name : "the tenant")}</button>` : `<p class="help">You're not on the payments list — ${esc((plan.payers || []).join(", ") || "someone who is")} can send it.</p>`}
-      <p class="help" style="margin-top:6px">Nickel shows its own confirmation first. When it's on its way the refund is recorded here (How: Nickel, date, amount) — then send the itemized notice and Mark settled.</p>`;
-    const g = id => box.querySelector(id);
-    g("#dnV").onchange = e => { st.vid = e.target.value; st.pmid = ""; draw(); };
-    if(g("#dnM")) g("#dnM").onchange = e => { st.pmid = e.target.value; };
-    if(g("#dnN")) g("#dnN").oninput = e => { st.name = e.target.value; };
-    if(g("#dnE")) g("#dnE").oninput = e => { st.email = e.target.value.trim(); };
+      ${ns && !ns.sent ? `<p style="color:var(--red);font-size:12.5px;margin:4px 0">Last try: ${esc((ns.parts || []).filter(x => !x.sent).map(x => `${x.payee || ""} ${x.kind}: ${x.err}`).join(" · "))}</p>` : ""}
+      ${plan.canPay ? `<button class="btn primary sm" id="dnGo" type="button" ${ready ? "" : "disabled"}>Send ${usd(tot)} by bank transfer</button>` : `<p class="help">You're not on the payments list — ${esc((plan.payers || []).join(", ") || "someone who is")} can send it.</p>`}
+      <p class="help" style="margin-top:6px">Nickel shows its own confirmation first. When it's on its way the refund is recorded on this deposit — then send the notice and Mark settled.</p>` : `<p class="help">Nothing to send back yet — drop the SD notice, or fill in the deposit above.</p>`}`;
+    wireP();
+  };
+  const g = id => box.querySelector(id);
+  const wireP = () => {
+    const drop = g("#dnDrop"), fi = g("#dnFile");
+    g("#dnPick").onclick = e => { e.preventDefault(); fi.click(); };
+    fi.onchange = () => take([...fi.files]);
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add("on"); }; drop.ondragleave = () => drop.classList.remove("on");
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove("on"); take([...(e.dataTransfer.files || [])]); };
+    box.querySelectorAll("[data-pv]").forEach(s => s.onchange = () => { const p = st.payees[+s.dataset.pv], v = ofNkVendors().find(x => x.id === s.value); p.vid = s.value; p.pmid = (achOf(v)[0] || {}).id || ""; draw(); });
+    box.querySelectorAll("[data-pm]").forEach(s => s.onchange = () => { st.payees[+s.dataset.pm].pmid = s.value; });
+    box.querySelectorAll("[data-pa]").forEach(s => s.onchange = () => { st.payees[+s.dataset.pa].amtC = Math.round(Number(s.value || 0) * 100); st.splitTouched = true; draw(); });
+    box.querySelectorAll("[data-px]").forEach(a => a.onclick = e => { e.preventDefault(); st.payees.splice(+a.dataset.px, 1); even(); draw(); });
+    if(g("#dnAddP")) g("#dnAddP").onclick = e => { e.preventDefault(); st.payees.push({vid:"", pmid:"", amtC:0}); even(); draw(); };
+    if(g("#dnEven")) g("#dnEven").onclick = e => { e.preventDefault(); even(); draw(); };
     if(g("#dnDF")) g("#dnDF").onchange = e => { st.depFrom = e.target.value; };
     if(g("#dnCF")) g("#dnCF").onchange = e => { st.crFrom = e.target.value; };
-    g("#dnW").onchange = e => { st.when = e.target.value; };
-    if(g("#dnAdd")) g("#dnAdd").onclick = async () => { const name = String(st.name ?? r.names ?? "").trim(); if(name.length < 2) return toast("Add their name");
-      try{ const res = await nkRun("payee.create", {name, email:st.email || ""}, "Add payee"); if(res && res.nickelId){ S.nk = S.nk || {}; S.nk.nickelVendors = (S.nk.nickelVendors || []).filter(x => x.id !== res.nickelId).concat([{id:res.nickelId, name, emails:st.email ? [st.email] : [], payout:[]}]); st.vid = res.nickelId; toast(`${name} added to Nickel`, true); draw(); } }catch(e){ toast(String(e.message || e)); } };
-    if(g("#dnAsk")) g("#dnAsk").onclick = async () => { try{ const res = await nkRun("payee.ask", {nickelVendorId:st.vid, emails:st.email ? [st.email] : []}, "Bank form"); if(res && res.ok) toast("Nickel emailed them the form — press Check Nickel again once they've filled it in", true); }catch(e){ toast(String(e.message || e)); } };
-    if(g("#dnChk")) g("#dnChk").onclick = async () => { try{ await payCall("nickel.refresh"); await payStatus(true); }catch(e){} draw(); };
-    const go = g("#dnGo"); if(go) go.onclick = async () => {
-      if(isDirty()) return toast("Save the deposit first, then send");
-      const lab = id => (plan.payFrom.find(m => m.id === id) || {}).label || "";
-      if(!confirm(`Send ${usd(tot)} to ${v.name}${st.when ? ", arriving " + fdateS(st.when) : ""}?\n\n${backC ? `Deposit back · ${usd(backC)} · from ${lab(st.depFrom)}\n` : ""}${crC ? `Credit from PHD · ${usd(crC)} · from ${lab(st.crFrom)} (billed to the owner)` : ""}`)) return;
-      go.disabled = true; go.textContent = "Sending…";
-      let res; try{ res = await nkRun("deposit.send", {pid, rid:r.id, depC:backC, creditC:crC, nickelVendorId:st.vid, payoutMethodId:st.pmid, depFrom:st.depFrom, creditFrom:st.crFrom, arrivalDate:st.when || ""}, "Deposit refund"); }
-      catch(e){ toast(String(e.message || e)); go.disabled = false; go.textContent = `Send ${usd(tot)}`; return; }
-      if(!res || !res.ok){ go.disabled = false; go.textContent = `Send ${usd(tot)}`; return; }
-      const why = (res.results || []).filter(x => !x.ok).map(x => `${x.kind}: ${x.why}`).join(" · ");
-      toast(res.already ? "Already sent" : res.failed ? `${res.sent} sent, ${res.failed} not — ${why}` : `Sent — the refund is recorded on the deposit`, !res.failed);
-      await cloudFetchDoc("pm_deposit", pid).catch(() => {}); reopen();
-    };
+    if(g("#dnW")) g("#dnW").onchange = e => { st.when = e.target.value; };
+    wireDocs();
+    const go = g("#dnGo"); if(go) go.onclick = send;
+  };
+  const take = async files => {
+    if(!files.length) return;
+    g("#dnDocs").innerHTML = `<p class="muted">Reading ${files.length} file${files.length === 1 ? "" : "s"}…</p>`;
+    let got; try{ got = await dReadFiles(files); }catch(e){ toast("Couldn't read those files"); got = []; }
+    got.forEach(d => { if(d.kind === "ach") d.email = ""; st.docs.push(d); });
+    draw();
+  };
+  // one card per document read: what was found, next to the form itself
+  const wireDocs = () => {
+    box.querySelectorAll("[data-dimg]").forEach(a => a.onclick = e => { e.preventDefault(); const d = st.docs[+a.dataset.dimg]; const w = window.open("", "_blank"); if(w){ w.document.write(`<title>${esc(d.file)}</title><img src="${d.img}" style="max-width:100%">`); w.document.close(); } });
+    box.querySelectorAll("[data-dx]").forEach(a => a.onclick = e => { e.preventDefault(); st.docs.splice(+a.dataset.dx, 1); draw(); });
+    box.querySelectorAll("[data-napply]").forEach(b => b.onclick = () => { const d = st.docs[+b.dataset.napply]; applyNotice(d); });
+    box.querySelectorAll("[data-af]").forEach(el => el.oninput = el.onchange = () => { const d = st.docs[+el.dataset.ai]; d[el.dataset.af] = el.type === "checkbox" ? el.checked : el.value; if(["routing", "account"].includes(el.dataset.af)) d[el.dataset.af] = el.value.replace(/\D/g, "");
+      const card = el.closest(".dn-doc"), ok = card && card.querySelector("[data-aadd]"); if(ok) ok.disabled = !achReady(d);
+      const rv = card && card.querySelector(".dn-rv"); if(rv) rv.innerHTML = achChecks(d); });
+    box.querySelectorAll("[data-aadd]").forEach(b => b.onclick = async () => { const i = +b.dataset.aadd, d = st.docs[i];
+      if(!achReady(d)) return toast("Check every field against the form first");
+      if(!confirm(`Add to Nickel?\n\n${d.name}\nAccount holder: ${d.holder || d.name}\n${d.bank || "Bank"} · ${d.type} · routing ${d.routing} · account ending ${d.account.slice(-4)}`)) return;
+      b.disabled = true; b.textContent = "Adding…";
+      let res; try{ res = await nkRun("payee.ach", {name:d.name.trim(), holder:(d.holder || "").trim(), email:(d.email || "").trim(), routing:d.routing, account:d.account, accountType:d.type}, "Tenant bank"); }
+      catch(e){ toast(String(e.message || e)); b.disabled = false; b.textContent = "Add to Nickel"; return; }
+      if(!res || !res.ok){ b.disabled = false; b.textContent = "Add to Nickel"; return; }
+      // the numbers are dropped from the page now that Nickel has them
+      d.account = ""; d.routing = ""; d.added = {id:res.nickelId, pmid:res.payoutMethodId, label:res.label};
+      S.nk = S.nk || {}; S.nk.nickelVendors = (S.nk.nickelVendors || []).filter(x => x.id !== res.nickelId).concat([res.vendor]);
+      const blank = st.payees.find(p => !p.vid); if(blank){ blank.vid = res.nickelId; blank.pmid = res.payoutMethodId; } else if(!st.payees.some(p => p.vid === res.nickelId)) st.payees.push({vid:res.nickelId, pmid:res.payoutMethodId, amtC:0});
+      if(!st.splitTouched) even();
+      toast(`${d.name} is in Nickel with ${res.label}`, true); draw(); });
+  };
+  const send = async () => {
+    if(isDirty()) return toast("Save the deposit first, then send");
+    const lab = id => (plan.payFrom.find(m => m.id === id) || {}).label || "";
+    let depLeft = backC; const payees = st.payees.map(p => { const d = Math.min(depLeft, p.amtC); depLeft -= d; return {nickelVendorId:p.vid, payoutMethodId:p.pmid, depC:d, creditC:p.amtC - d}; });
+    const nm = id => (ofNkVendors().find(x => x.id === id) || {}).name || "";
+    const bk = p => ((ofNkVendors().find(x => x.id === p.nickelVendorId) || {}).payout || []).find(m => m.id === p.payoutMethodId) || {};
+    if(!confirm(`Send ${usd(tot)} by bank transfer${st.when ? ", arriving " + fdateS(st.when) : ""}?\n\n${payees.map(p => `${nm(p.nickelVendorId)} → ${bk(p).label || "bank"}: ${usd(p.depC + p.creditC)}${p.depC ? `\n   deposit ${usd(p.depC)} from ${lab(st.depFrom)}` : ""}${p.creditC ? `\n   credit ${usd(p.creditC)} from ${lab(st.crFrom)}` : ""}`).join("\n")}`)) return;
+    const go = g("#dnGo"); go.disabled = true; go.textContent = "Sending…";
+    let res; try{ res = await nkRun("deposit.send", {pid, rid:r.id, depC:backC, creditC:crC, payees, depFrom:st.depFrom, creditFrom:st.crFrom, arrivalDate:st.when || ""}, "Deposit refund"); }
+    catch(e){ toast(String(e.message || e)); go.disabled = false; go.textContent = `Send ${usd(tot)} by bank transfer`; return; }
+    if(!res || !res.ok){ go.disabled = false; go.textContent = `Send ${usd(tot)} by bank transfer`; return; }
+    const why = (res.results || []).filter(x => !x.ok).map(x => `${x.payee} ${x.kind}: ${x.why}`).join(" · ");
+    toast(res.already ? "Already sent" : res.failed ? `${res.sent} sent, ${res.failed} not — ${why}` : "Sent — the refund is recorded on the deposit", !res.failed);
+    delete DNK[r.id]; await cloudFetchDoc("pm_deposit", pid).catch(() => {}); reopen();
   };
   draw();
+}
+const achReady = d => !d.added && d.name && d.name.trim().length > 1 && ABA(d.routing || "") && /^\d{4,17}$/.test(d.account || "") && d.account !== d.routing && (d.type === "checking" || d.type === "savings") && d.checked;
+const achChecks = d => [
+  ABA(d.routing || "") ? `<span class="tag green">Routing number checks out</span>` : `<span class="tag red">Routing number isn't valid</span>`,
+  /^\d{4,17}$/.test(d.account || "") ? `<span class="tag green">Account ${String(d.account).length} digits</span>` : `<span class="tag red">Account number missing</span>`,
+  d.type ? "" : `<span class="tag gold">Pick checking or savings</span>`].join(" ");
+function dDocCard(d, i){
+  const img = d.img ? `<a href="#" data-dimg="${i}" title="Open the form"><img src="${d.img}" alt="" class="dn-img"></a>` : "";
+  const x = `<a href="#" data-dx="${i}" class="muted" style="margin-left:auto">✕</a>`;
+  if(d.kind === "skip") return `<div class="dn-doc"><div class="dn-dh"><b>${esc(d.file)}</b>${x}</div><p class="help" style="margin:0">${esc(d.why)}</p></div>`;
+  if(d.kind === "notice") return `<div class="dn-doc">${img}<div class="dn-body"><div class="dn-dh"><b>SD notice</b><span class="muted">${esc(d.file)}</span>${x}</div>
+    <div class="dn-kv"><span>Tenants</span><b>${esc(d.names || "—")}</b><span>Property</span><b>${esc(d.property || "—")}</b><span>Moved out</span><b>${d.moveOut ? esc(fdateS(d.moveOut)) : "—"}</b>
+      <span>Deposit</span><b>${d.deposit != null ? usd(Math.round(d.deposit * 100)) : "—"}</b>${d.credit ? `<span>Credit</span><b>${usd(Math.round(d.credit * 100))}</b>` : ""}
+      <span>Kept</span><b>${d.deductions.length ? d.deductions.map(x => `${esc(x.label || "Deduction")} ${usd(Math.round(x.amount * 100))}`).join(", ") : "nothing"}</b><span>To the tenants</span><b>${d.balance != null ? usd(Math.round(d.balance * 100)) : "—"}</b></div>
+    ${d.warn.map(w => `<p class="dn-bad">${esc(w)}</p>`).join("")}
+    <button class="btn sm" data-napply="${i}" type="button">Fill in this deposit from the notice</button></div></div>`;
+  if(d.added) return `<div class="dn-doc">${img}<div class="dn-body"><div class="dn-dh"><b>${esc(d.name)}</b><span class="tag green">In Nickel · ${esc(d.added.label)}</span>${x}</div><p class="help" style="margin:0">The bank numbers were sent to Nickel and aren't kept here.</p></div></div>`;
+  const f = (k, label, extra) => `<label class="fld"><span>${label}</span><input data-ai="${i}" data-af="${k}" value="${esc(d[k] || "")}" ${extra || ""}></label>`;
+  return `<div class="dn-doc">${img}<div class="dn-body"><div class="dn-dh"><b>ACH form</b><span class="muted">${esc(d.file)}</span>${x}</div>
+    <div class="f2">${f("name", "Payee name in Nickel")}${f("holder", "Name on the bank account")}</div>
+    <div class="f2">${f("bank", "Bank")}<label class="fld"><span>Account type</span><select data-ai="${i}" data-af="type"><option value="">Pick…</option><option value="checking" ${d.type === "checking" ? "selected" : ""}>Checking</option><option value="savings" ${d.type === "savings" ? "selected" : ""}>Savings</option></select></label></div>
+    <div class="f2">${f("routing", "Routing number", 'inputmode="numeric" autocomplete="off" spellcheck="false"')}${f("account", "Account number", 'inputmode="numeric" autocomplete="off" spellcheck="false"')}</div>
+    ${f("email", "Their email (optional — Nickel emails a payment receipt)", 'type="email"')}
+    <div class="dn-rv">${achChecks(d)}</div>
+    ${d.warn.map(w => `<p class="dn-bad">${esc(w)}</p>`).join("")}
+    <label class="switchbox" style="margin:6px 0"><input type="checkbox" data-ai="${i}" data-af="checked" ${d.checked ? "checked" : ""}> I compared every number above with the form (click the picture to open it)</label>
+    <button class="btn sm primary" data-aadd="${i}" type="button" ${achReady(d) ? "" : "disabled"}>Add to Nickel</button></div></div>`;
 }
 // a rental's deposits (the alerts and the rental page open this)
 function dPropSheet(pid){
