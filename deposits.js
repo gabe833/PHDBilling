@@ -454,7 +454,7 @@ function dParseNotice(pg){
   // deductions: each amount between "LESS:" and "TOTAL DEDUCTIONS", with the words on its line
   const top = (L(/^LESS:/i) || {}).y, bot = (L(/^TOTAL DEDUCTIONS/i) || {}).y;
   out.deductions = [];
-  if(top != null && bot != null) it.filter(t => t.y < top && t.y > bot && dMoney(t.str) != null && dMoney(t.str) > 0).forEach(m => {
+  if(top != null && bot != null) it.filter(t => t.y < top - 4 && t.y > bot + 6 && dMoney(t.str) != null && dMoney(t.str) > 0).forEach(m => {
     const words = it.filter(t => Math.abs(t.y - m.y) <= 6 && t.x > m.x + 10 && dMoney(t.str) == null && !/^\$$/.test(t.str)).sort((a, b) => a.x - b.x).map(t => t.str).join(" ").trim();
     out.deductions.push({amount:dMoney(m.str), label:words}); });
   const dedSum = out.deductions.reduce((a, x) => a + x.amount, 0);
