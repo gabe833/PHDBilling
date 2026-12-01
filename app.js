@@ -7295,7 +7295,11 @@ function mdPlan(){
         // a MagicDoor bill the sync put in this month that MagicDoor counts in another month: take it back out
         if(it.source === "MagicDoor" && PMCore.mdStmt(S.md, m.property.id, mm)){
           const paidMap = PMCore.mdBillMonths(S.md, m.property.id), want = (paidMap && paidMap.get(it.mdLine)) || String(f.b.date || "").slice(0, 7);
-          if(want && want !== mm){ const other = pmRow(want, p.id);
+          // an unpaid bill MagicDoor carries from statement to statement is on this month's statement too: it was charged here
+          // (a later statement listing it again doesn't make it that month's — 1372 Orange Grove's Lowe's bills, Dec 1)
+          const stHere = PMCore.mdStmt(S.md, m.property.id, mm), vk = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5);
+          const listedHere = want > mm && stHere && (stHere.bills || []).some(x => x.unpaid && cents(x.a) === cents(it.amount) && (!x.v || vk(x.v) === vk(f.b.vendor)));
+          if(want && want !== mm && !listedHere){ const other = pmRow(want, p.id);
             if(other && other !== rr && !rr.paidOut && !other.locked && !other.detailOnly && !((pmState().meta[want] || {}).closed)) out.moves.push({p, from:rr, to:other, it, li:f.li});
             else out.misplaced.push({p, row:rr, it, want});
             return; }
