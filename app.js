@@ -7324,7 +7324,10 @@ function mdPlan(){
         if(there){
           // on another month here: MagicDoor's owner statement paid it this month, so it moves (only between open months)
           // (never out of a month whose payout already went out: the owner has been charged for it there)
-          if(li.paidIn === mm && there.row !== rr && openRow(there.row) && !there.row.paidOut && there.it.source === "MagicDoor") out.moves.push({p, from:there.row, to:rr, it:there.it, li});
+          // …unless it's an unpaid bill on that month's own statement too (MagicDoor lists it again until it's paid)
+          const stThere = PMCore.mdStmt(S.md, m.property.id, there.row.month), vk2 = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5);
+          const listedThere = there.row.month < mm && stThere && (stThere.bills || []).some(x => x.unpaid && cents(x.a) === cents(there.it.amount) && (!x.v || vk2(x.v) === vk2(li.vendor)));
+          if(li.paidIn === mm && there.row !== rr && openRow(there.row) && !there.row.paidOut && there.it.source === "MagicDoor" && !listedThere) out.moves.push({p, from:there.row, to:rr, it:there.it, li});
           return;
         }
         const pm = SK[li.id] ? null : mdProjectMatch(p, li, (mdLineById(li.id) || {}).b, usedTx);
