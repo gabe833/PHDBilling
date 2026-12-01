@@ -1140,14 +1140,21 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     if (payees.reduce((a, x) => a + x.depC, 0) !== backC || payees.reduce((a, x) => a + x.crC, 0) !== crC) throw new Error("The split between the tenants doesn't add up to the deposit and credit — fix it and send again");
     if (new Set(payees.map((x) => x.nv.id)).size !== payees.length) throw new Error("The same payee is picked twice");
     const pf = await payFrom(), lab = (id: string) => S((pf.find((m) => m.id === id) || {}).label);
-    const depFrom = S(body.depFrom), crFrom = S(body.creditFrom);
+    const depFrom = S(body.depFrom), oneEach = body.oneEach === true, crFrom = oneEach ? depFrom : S(body.creditFrom);
     if (backC > 0 && !/deposit/i.test(lab(depFrom))) throw new Error("The deposit goes back from the deposits account");
-    if (crC > 0 && (!lab(crFrom) || /deposit|rental income/i.test(lab(crFrom)))) throw new Error("The credit comes from an operating account, not tenant money");
+    // one payment per tenant: the credit is moved from operating into the deposits account first, then everything goes from there
+    if (oneEach && crC > 0 && body.creditMoved !== true) throw new Error(`Move ${money(crC)} from PM Operating into the deposits account first, then tick that you did`);
+    if (oneEach && !/deposit/i.test(lab(depFrom))) throw new Error("One payment each goes from the deposits account");
+    if (!oneEach && crC > 0 && (!lab(crFrom) || /deposit|rental income/i.test(lab(crFrom)))) throw new Error("The credit comes from an operating account, not tenant money");
     const prop = await docData("pm_property", pid), pname = S(prop && prop.name) || "Rental";
     const arrival = /^\d{4}-\d{2}-\d{2}$/.test(S(body.arrivalDate)) && S(body.arrivalDate) > today() ? S(body.arrivalDate) : "";
     const day = today().replace(/-/g, "").slice(2), parts: Obj[] = [];
     payees.forEach((y, i) => {
       const tag = payees.length > 1 ? `-${i + 1}` : "", base = `DEP-${alnum(pname).slice(0, 10)}-${day}${tag}`, who = S(y.nv.name).slice(0, 60);
+      if (oneEach) { const crD = `credit ${(y.crC / 100).toFixed(2)} billed to the owner${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""}`;
+        parts.push({ kind: "refund", nv: y.nv, pm: y.pm, amt: y.depC + y.crC, depC: y.depC, crC: y.crC, from: depFrom, ref: base,
+          desc: `Security deposit refund · ${pname} · ${who}${y.depC ? ` · deposit ${(y.depC / 100).toFixed(2)}${keptC ? ` (less ${(keptC / 100).toFixed(2)} kept)` : ""}` : ""}${y.crC ? " · " + crD : ""}` });
+        return; }
       if (y.depC > 0) parts.push({ kind: "deposit", nv: y.nv, pm: y.pm, amt: y.depC, from: depFrom, ref: base, key: "nkDepRefund", desc: `Security deposit returned · ${pname} · ${who}${keptC ? ` (deposit less ${(keptC / 100).toFixed(2)} kept)` : ""}` });
       if (y.crC > 0) parts.push({ kind: "credit", nv: y.nv, pm: y.pm, amt: y.crC, from: crFrom, ref: base + "-CR", key: "nkTenantCredit", desc: `Credit to tenant at move-out · ${pname} · ${who}${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""} (billed to the owner)` });
     });
@@ -1157,7 +1164,10 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       if (found && S(found.paidStatus).toUpperCase() !== "UNPAID") throw new Error(`Nickel already shows ${x.ref} as paid or on its way`);
       if (found && cAmt(found) !== x.amt) throw new Error(`Nickel has ${x.ref} for a different amount — fix or delete it there first`);
       if (found) { x.billId = S(found.id); continue; }
-      const lines = await qbLines([{ key: x.key, amountCents: x.amt, description: x.desc }]);
+      // a combined payment is coded only when every part of it has a QuickBooks account (a partial set of lines wouldn't add up)
+      const lines = x.kind === "refund"
+        ? (x.depC && S(acct.nkDepRefund) === "none" ? null : await qbLines([{ key: "nkDepRefund", amountCents: x.depC, description: "Security deposit returned" }, { key: "nkTenantCredit", amountCents: x.crC, description: "Credit to tenant at move-out (billed to the owner)" }]))
+        : await qbLines([{ key: x.key, amountCents: x.amt, description: x.desc }]);
       const c = await tool("create_bill", { vendorId: x.nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: S(x.desc).slice(0, 200), ...(lines ? { lines } : {}) }, autoYes);
       if (!c.ok) throw new Error(S(c.error && c.error.message) || "Nickel didn't add the bill");
       x.billId = newId(c.data, "billId");
@@ -1171,7 +1181,7 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       x.err = (res.match(new RegExp(`"billId":"${x.billId}"[^{}]*?"(?:error|message|reason)":"([^"]{3,200})"`)) || [])[1] || "";
     };
     const tot = parts.reduce((a, x) => a + x.amt, 0);
-    let pr: Obj | null = await tool("pay_bill", { bills: rows(parts) }, ask(`Send ${money(tot)} by bank transfer — ${parts.map((x) => `${S(x.nv.name)} ${x.kind === "deposit" ? "deposit" : "credit"} ${money(x.amt)} to ${S(x.pm.label)} from ${lab(x.from)}`).join("; ")}`));
+    let pr: Obj | null = await tool("pay_bill", { bills: rows(parts) }, ask(`Send ${money(tot)} by bank transfer — ${parts.map((x) => `${S(x.nv.name)} ${x.kind === "refund" ? "" : x.kind + " "}${money(x.amt)} to ${S(x.pm.label)} from ${lab(x.from)}`).join("; ")}`));
     if (!pr.ok && parts.length > 1 && /plan|upgrade|batch|not (?:available|enabled|allowed)|subscription/i.test(S(pr.error && pr.error.message))) pr = null;
     if (pr && !pr.ok) { const ref = refused(pr, "The payment"); parts.forEach((x) => { x.err = S(ref.error); }); if (ref.declined || ref.approvalUrl) return ref; }
     else if (pr) { const res = JSON.stringify(pr.data || {}); for (const x of parts) await check(x, res); }
@@ -1183,11 +1193,12 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const now = new Date().toISOString(), allGone = parts.every((x) => x.moving);
     await updateDoc("pm_deposit", pid, (d) => { const rec = ((d.records || []) as Obj[]).find((y) => S(y.id) === rid); if (!rec) return false;
       rec.nkSend = { at: now, by, payee: [...new Set(parts.map((x) => S(x.nv.name)))].join(" & "), delivery: "ACH", sent: allGone, ...(arrival ? { arrives: arrival } : {}),
-        parts: parts.map((x) => ({ kind: x.kind, payee: S(x.nv.name), to: S(x.pm.label), ref: x.ref, billId: x.billId, amountC: x.amt, from: lab(x.from), sent: !!x.moving, err: x.moving ? "" : (x.err || "Nickel didn't start this payment") })) };
-      const dep = parts.filter((x) => x.kind === "deposit"), cr = parts.filter((x) => x.kind === "credit");
-      if (dep.length && dep.every((x) => x.moving)) rec.refund = { ...(rec.refund || {}), how: "nickel", date: arrival || today(), amount: dep.reduce((a, x) => a + x.amt, 0) / 100, ref: dep.map((x) => x.ref).join(", ") };
-      if (cr.length && cr.every((x) => x.moving)) rec.credit = { ...(rec.credit || {}), sent: arrival || today(), ref: cr.map((x) => x.ref).join(", ") };
-      rec.history = ((rec.history || []) as Obj[]).concat([{ at: now, by, what: `Sent in Nickel: ${parts.map((x) => `${S(x.nv.name)} ${x.kind} ${money(x.amt)} from ${lab(x.from)}${x.moving ? "" : " (didn't go)"}`).join(", ")}` }]).slice(-80);
+        parts: parts.map((x) => ({ kind: x.kind, payee: S(x.nv.name), to: S(x.pm.label), ref: x.ref, billId: x.billId, amountC: x.amt, ...(x.kind === "refund" ? { depC: x.depC, crC: x.crC } : {}), from: lab(x.from), sent: !!x.moving, err: x.moving ? "" : (x.err || "Nickel didn't start this payment") })) };
+      const dep = parts.filter((x) => x.kind === "deposit" || (x.kind === "refund" && x.depC)), cr = parts.filter((x) => x.kind === "credit" || (x.kind === "refund" && x.crC));
+      const dAmt = (x: Obj) => x.kind === "refund" ? x.depC : x.amt;
+      if (dep.length && dep.every((x) => x.moving)) rec.refund = { ...(rec.refund || {}), how: "nickel", date: arrival || today(), amount: dep.reduce((a, x) => a + dAmt(x), 0) / 100, ref: dep.map((x) => x.ref).join(", ") };
+      if (cr.length && cr.every((x) => x.moving)) rec.credit = { ...(rec.credit || {}), sent: arrival || today(), ref: cr.map((x) => x.ref).join(", "), ...(oneEach ? { movedToDeposits: true } : {}) };
+      rec.history = ((rec.history || []) as Obj[]).concat([{ at: now, by, what: `Sent in Nickel: ${parts.map((x) => `${S(x.nv.name)} ${x.kind === "refund" ? "one payment" : x.kind} ${money(x.amt)} from ${lab(x.from)}${x.moving ? "" : " (didn't go)"}`).join(", ")}` }]).slice(-80);
     });
     return { ok: true, sent: parts.filter((x) => x.moving).length, failed: parts.filter((x) => !x.moving).length, results: parts.map((x) => ({ kind: x.kind, payee: S(x.nv.name), ok: !!x.moving, why: x.moving ? "" : (x.err || "Nickel didn't start this payment"), ref: x.ref })) };
   }
