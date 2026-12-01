@@ -334,7 +334,7 @@ function dRecordSheet(docId, rid, preset){
       read();
       const pp = pid ? pmProp(pid) : null, np = String(d.property || "").toLowerCase().replace(/[^a-z0-9]/g, ""), pn = pp ? String(pp.name).toLowerCase().replace(/[^a-z0-9]/g, "") : "";
       if(pp && np && !np.startsWith(pn.slice(0, 8)) && !confirm(`The notice is for "${d.property}", but this deposit is ${pp.name}. Fill it in anyway?`)) return;
-      if(d.names) r.names = d.names; if(d.moveOut) r.moveOut = d.moveOut; if(d.deposit != null) r.amount = d.deposit;
+      if(d.names) r.names = d.names.replace(/,\s*/g, " / "); if(d.moveOut){ r.moveOut = d.moveOut; if(r.stage === "held") r.stage = "moveout"; } if(d.deposit != null) r.amount = d.deposit;
       r.credit = d.credit ? Object.assign({}, r.credit || {}, {amount:d.credit, why:(r.credit || {}).why || d.notes || "Credit from PHD"}) : r.credit;
       r.deductions = d.deductions.map(x => ({id:uid(), kind:/clean/i.test(x.label) ? "cleaning" : /rent/i.test(x.label) ? "rent" : /key|lock/i.test(x.label) ? "keys" : /pet/i.test(x.label) ? "pet" : /util|water|power|electric/i.test(x.label) ? "utilities" : /fee/i.test(x.label) ? "fees" : /damage|repair|paint|wall|carpet/i.test(x.label) ? "damage" : "other", label:x.label, amount:x.amount, src:"SD notice"}));
       r.forwarding = r.forwarding || "ACH";
@@ -417,16 +417,72 @@ async function dPdfRead(file){
     annots.filter(a => a.type === "Tx" && a.str && a.rect).forEach(a => items.push({str:String(a.str).replace(/\s+/g, " ").trim(), x:a.rect[0], y:a.rect[1] + 2, w:a.rect[2] - a.rect[0], field:true}));
     const sc = Math.min(2, 900 / vp.width), v2 = pg.getViewport({scale:sc}), cv = document.createElement("canvas"); cv.width = v2.width; cv.height = v2.height;
     await pg.render({canvasContext:cv.getContext("2d"), viewport:v2}).promise;
+    const text0 = items.map(t => t.str).join(" ");
+    // Authentisign stamps what was typed into the form as pictures, not text: read those pictures (ACH forms only)
+    if(/Direct Deposit Authorization/i.test(text0)){
+      const pics = await dPdfPics(pdfjs, pg);
+      pics.filter(p => p.w >= 8 && p.w <= 25 && Math.abs(p.w - p.h) < 3).forEach(p => annots.push({radio:true, value:"on", on:"on", rect:[p.x, p.y, p.x + p.w, p.y + p.h], mark:true}));
+      const fields = pics.filter(p => p.h >= 12 && p.h <= 28 && p.w >= 30 && p.w <= 260);
+      for(const p of fields){
+        const lab = items.filter(t => !t.ocr && Math.abs(t.y - p.y - 2) <= 8 && t.x < p.x).sort((a, b) => b.x - a.x)[0];
+        const digits = !!lab && /Routing Number|Account Number/i.test(lab.str);
+        const c = dPicCanvas(pg, p, cv, sc); if(!c) continue;
+        const r = await dOcr(c, digits);
+        const str = (digits ? r.text.replace(/\D/g, "") : r.text.replace(/\s+/g, " ")).trim();
+        if(str) items.push({str, x:p.x, y:p.y + 2, w:p.w, ocr:true, conf:r.conf, snip:c.toDataURL("image/png")});
+      }
+    }
     pages.push({items, annots, img:cv.toDataURL("image/jpeg", .85), text:items.slice().sort((a, b) => b.y - a.y || a.x - b.x).map(t => t.str).join(" ")});
   }
   return pages;
+}
+// where each picture sits on the page (PDF points, bottom-left origin)
+async function dPdfPics(pdfjs, pg){
+  const ol = await pg.getOperatorList(), O = pdfjs.OPS, out = [];
+  const mul = (m, n) => [m[0]*n[0] + m[2]*n[1], m[1]*n[0] + m[3]*n[1], m[0]*n[2] + m[2]*n[3], m[1]*n[2] + m[3]*n[3], m[0]*n[4] + m[2]*n[5] + m[4], m[1]*n[4] + m[3]*n[5] + m[5]];
+  let ctm = [1, 0, 0, 1, 0, 0]; const st = [];
+  ol.fnArray.forEach((fn, i) => { const a = ol.argsArray[i];
+    if(fn === O.save) st.push(ctm); else if(fn === O.restore) ctm = st.pop() || ctm; else if(fn === O.transform) ctm = mul(ctm, a);
+    else if(fn === O.paintFormXObjectBegin){ st.push(ctm); if(a && a[0]) ctm = mul(ctm, a[0]); } else if(fn === O.paintFormXObjectEnd) ctm = st.pop() || ctm;
+    else if(fn === O.paintImageXObject){ const xs = [ctm[4], ctm[4] + ctm[0] + ctm[2]], ys = [ctm[5], ctm[5] + ctm[1] + ctm[3]];
+      out.push({id:a[0], x:Math.min(...xs), y:Math.min(...ys), w:Math.abs(ctm[0] + ctm[2]), h:Math.abs(ctm[1] + ctm[3])}); } });
+  return out;
+}
+// the picture itself on white (falls back to cutting it out of the page render)
+function dPicCanvas(pg, p, page, sc){
+  const pad = 24; let o = null;
+  try{ o = pg.objs.has(p.id) ? pg.objs.get(p.id) : null; }catch(e){ o = null; }
+  const c = document.createElement("canvas"), x = c.getContext("2d");
+  if(o && o.bitmap){ c.width = o.width + pad * 2; c.height = o.height + pad * 2; x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(o.bitmap, pad, pad); return c; }
+  if(o && o.data && o.width && o.kind === 3){ const t = document.createElement("canvas"); t.width = o.width; t.height = o.height; t.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(o.data), o.width, o.height), 0, 0);
+    c.width = o.width + pad * 2; c.height = o.height + pad * 2; x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(t, pad, pad); return c; }
+  // cut out of the rendered page (top-left origin there)
+  const H = page.height / sc, k = 3, sx = p.x * sc, sy = (H - p.y - p.h) * sc, sw = p.w * sc, sh = p.h * sc * .88;
+  c.width = sw * k + pad * 2; c.height = sh * k + pad * 2; x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = "high";
+  x.drawImage(page, sx, sy, sw, sh, pad, pad, sw * k, sh * k); return c;
+}
+// text recognition, done in this browser (nothing is uploaded anywhere)
+let D_OCR = null;
+async function dOcr(canvas, digits){
+  if(!D_OCR) D_OCR = (async () => {
+    if(!window.Tesseract) await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "./vendor/tesseract/tesseract.min.js"; s.onload = ok; s.onerror = () => no(new Error("Couldn't load the reader")); document.head.appendChild(s); });
+    const base = new URL("./vendor/tesseract/", location.href).href;
+    return window.Tesseract.createWorker("eng", 1, {workerPath:base + "worker.min.js", corePath:base, langPath:base.replace(/\/$/, ""), gzip:true, workerBlobURL:false, cacheMethod:"none"});
+  })();
+  const w = await D_OCR;
+  await w.setParameters({tessedit_pageseg_mode:"7", tessedit_char_whitelist:digits ? "0123456789" : ""});
+  const r = await w.recognize(canvas);
+  return {text:String(r.data.text || ""), conf:Math.round(r.data.confidence || 0)};
 }
 const dMoney = s => { const m = String(s || "").replace(/[$\s]/g, "").match(/^-?[\d,]*\d(\.\d{1,2})?$/); return m ? Number(String(s).replace(/[$,\s]/g, "")) : null; };
 function dLabel(items, re){ const t = items.find(x => re.test(x.str)); return t ? Object.assign({}, t, {re}) : null; }
 // what's written on a form line: text to the right of its label, on the label's line or just above it (where it's typed)
 function dAfter(items, lab, opts){
   if(!lab) return "";
-  const o = Object.assign({up:20, down:8, gap:-4, maxX:9999, not:null}, opts || {}), right = lab.x + lab.w + o.gap;
+  const o = Object.assign({up:20, down:8, gap:-4, maxX:9999, not:null}, opts || {});
+  // a label printed with its blank line ("Name: ______") ends where the label's words end
+  const lm = lab.re && lab.str.match(lab.re), blank = lm && /^[\s:$]*_{3,}[\s_]*$/.test(lab.str.slice(lm[0].length));
+  const right = (blank ? lab.x + lab.w * lm[0].length / lab.str.length : lab.x + lab.w) + o.gap;
   // text after the label in the same piece ("TOTAL DEDUCTIONS $ 300.00"), when the form keeps them together
   const m = lab.re ? lab.str.replace(lab.re, "").replace(/^[\s:$_]+/, "").trim() : "";
   const hits = items.filter(t => t !== lab && t.x >= right && t.x < o.maxX && t.y - lab.y <= o.up && lab.y - t.y <= o.down && !(o.not && o.not.test(t.str)) && !/^_+$/.test(t.str));
@@ -485,6 +541,10 @@ function dParseAch(pg){
     return left && /^Yes$/i.test(left.w); });
   const c1 = yesOn(ck), s1 = yesOn(sv);
   if(c1 && !s1) out.type = "checking"; else if(s1 && !c1) out.type = "savings";
+  // values read off pictures: keep each picture beside its field so every digit can be checked
+  const pic = re => { const lab = L(re); return lab ? it.find(t => t.ocr && Math.abs(t.y - lab.y) <= 8 && t.x > lab.x) : null; };
+  out.snips = {}; out.ocr = false;
+  [["name", /^Name:/i], ["business", /^Business Name/i], ["holder", /^Name as it Appears/i], ["bank", /^Bank Name/i], ["routing", /^Routing Number/i], ["account", /^Account Number/i]].forEach(([k, re]) => { const p = pic(re); if(p){ out.snips[k] = p.snip; out.ocr = true; if((k === "routing" || k === "account") && p.conf < 85) out.warn.push(`The ${k} number was hard to read — check every digit`); } });
   if(!out.type) out.warn.push("Couldn't tell checking or savings from the form — pick it");
   if(!ABA(out.routing)) out.warn.push("No valid routing number found — type it from the form");
   if(!/^\d{4,17}$/.test(out.account)) out.warn.push("No account number found — type it from the form");
@@ -569,12 +629,14 @@ async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
     let got; try{ got = await dReadFiles(files); }catch(e){ toast("Couldn't read those files"); got = []; }
     got.forEach(d => { if(d.kind === "ach") d.email = ""; st.docs.push(d); });
     draw();
+    // a dropped SD notice fills the deposit in straight away (still nothing saved until Save)
+    const nt = got.find(d => d.kind === "notice"); if(nt){ nt.applied = true; applyNotice(nt); }
   };
   // one card per document read: what was found, next to the form itself
   const wireDocs = () => {
     box.querySelectorAll("[data-dimg]").forEach(a => a.onclick = e => { e.preventDefault(); const d = st.docs[+a.dataset.dimg]; const w = window.open("", "_blank"); if(w){ w.document.write(`<title>${esc(d.file)}</title><img src="${d.img}" style="max-width:100%">`); w.document.close(); } });
     box.querySelectorAll("[data-dx]").forEach(a => a.onclick = e => { e.preventDefault(); st.docs.splice(+a.dataset.dx, 1); draw(); });
-    box.querySelectorAll("[data-napply]").forEach(b => b.onclick = () => { const d = st.docs[+b.dataset.napply]; applyNotice(d); });
+    box.querySelectorAll("[data-napply]").forEach(b => b.onclick = () => { const d = st.docs[+b.dataset.napply]; d.applied = true; applyNotice(d); });
     box.querySelectorAll("[data-af]").forEach(el => el.oninput = el.onchange = () => { const d = st.docs[+el.dataset.ai]; d[el.dataset.af] = el.type === "checkbox" ? el.checked : el.value; if(["routing", "account"].includes(el.dataset.af)) d[el.dataset.af] = el.value.replace(/\D/g, "");
       const card = el.closest(".dn-doc"), ok = card && card.querySelector("[data-aadd]"); if(ok) ok.disabled = !achReady(d);
       const rv = card && card.querySelector(".dn-rv"); if(rv) rv.innerHTML = achChecks(d); });
@@ -623,14 +685,15 @@ function dDocCard(d, i){
       <span>Deposit</span><b>${d.deposit != null ? usd(Math.round(d.deposit * 100)) : "—"}</b>${d.credit ? `<span>Credit</span><b>${usd(Math.round(d.credit * 100))}</b>` : ""}
       <span>Kept</span><b>${d.deductions.length ? d.deductions.map(x => `${esc(x.label || "Deduction")} ${usd(Math.round(x.amount * 100))}`).join(", ") : "nothing"}</b><span>To the tenants</span><b>${d.balance != null ? usd(Math.round(d.balance * 100)) : "—"}</b></div>
     ${d.warn.map(w => `<p class="dn-bad">${esc(w)}</p>`).join("")}
-    <button class="btn sm" data-napply="${i}" type="button">Fill in this deposit from the notice</button></div></div>`;
+    ${d.applied ? `<p class="help" style="margin:0 0 6px">Filled in above from this notice — check it, then Save.</p>` : ""}<button class="btn sm" data-napply="${i}" type="button">${d.applied ? "Fill in again" : "Fill in this deposit from the notice"}</button></div></div>`;
   if(d.added) return `<div class="dn-doc">${img}<div class="dn-body"><div class="dn-dh"><b>${esc(d.name)}</b><span class="tag green">In Nickel · ${esc(d.added.label)}</span>${x}</div><p class="help" style="margin:0">The bank numbers were sent to Nickel and aren't kept here.</p></div></div>`;
-  const f = (k, label, extra) => `<label class="fld"><span>${label}</span><input data-ai="${i}" data-af="${k}" value="${esc(d[k] || "")}" ${extra || ""}></label>`;
+  const sn = d.snips || {}, f = (k, label, extra) => `<label class="fld"><span>${label}</span>${sn[k] ? `<img src="${sn[k]}" alt="" class="dn-snip">` : ""}<input data-ai="${i}" data-af="${k}" value="${esc(d[k] || "")}" ${extra || ""}></label>`;
   return `<div class="dn-doc">${img}<div class="dn-body"><div class="dn-dh"><b>ACH form</b><span class="muted">${esc(d.file)}</span>${x}</div>
     <div class="f2">${f("name", "Payee name in Nickel")}${f("holder", "Name on the bank account")}</div>
     <div class="f2">${f("bank", "Bank")}<label class="fld"><span>Account type</span><select data-ai="${i}" data-af="type"><option value="">Pick…</option><option value="checking" ${d.type === "checking" ? "selected" : ""}>Checking</option><option value="savings" ${d.type === "savings" ? "selected" : ""}>Savings</option></select></label></div>
     <div class="f2">${f("routing", "Routing number", 'inputmode="numeric" autocomplete="off" spellcheck="false"')}${f("account", "Account number", 'inputmode="numeric" autocomplete="off" spellcheck="false"')}</div>
     ${f("email", "Their email (optional — Nickel emails a payment receipt)", 'type="email"')}
+    ${d.ocr ? `<p class="help" style="margin:2px 0 6px">Read from the form's typed-in pictures (shown above each box). Check every digit against the picture.</p>` : ""}
     <div class="dn-rv">${achChecks(d)}</div>
     ${d.warn.map(w => `<p class="dn-bad">${esc(w)}</p>`).join("")}
     <label class="switchbox" style="margin:6px 0"><input type="checkbox" data-ai="${i}" data-af="checked" ${d.checked ? "checked" : ""}> I compared every number above with the form (click the picture to open it)</label>
@@ -748,5 +811,5 @@ function dImportSheet(){
 // take over the old page and sheet (the alerts and the rental page call these by name)
 pgPmDeposits = pgDeposits;
 pmDepositSheet = dPropSheet;
-Object.assign(window, {dAll, dTotals, dParseLedger, dRecordSheet, dPropSheet, matchProp, heldC});
+Object.assign(window, {dAll, dTotals, dParseLedger, dRecordSheet, dPropSheet, matchProp, heldC, dReadFiles});
 })();
