@@ -1123,7 +1123,10 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     if (r.stage !== "moveout") throw new Error("Start the move-out on this deposit first");
     if (r.nkSend && r.nkSend.sent) return { ok: true, already: true };
     const keptC = ((r.deductions || []) as Obj[]).reduce((a, x) => a + cents(x.amount), 0);
-    const backC = Math.max(0, cents(r.amount) - cents(r.pet) - keptC), crC = Math.max(0, cents(r.credit && r.credit.amount));
+    const crRaw = Math.max(0, cents(r.credit && r.credit.amount)), net = body.net === true;
+    // "net": what's kept comes off the credit instead — the whole deposit goes back from the deposits account, operating pays the credit less what's kept
+    if (net && !(keptC > 0 && crRaw >= keptC)) throw new Error("What's kept can only come off the credit when the credit covers it");
+    const backC = Math.max(0, cents(r.amount) - cents(r.pet) - (net ? 0 : keptC)), crC = net ? crRaw - keptC : crRaw;
     if (Math.round(Number(body.depC)) !== backC || Math.round(Number(body.creditC)) !== crC) throw new Error("The amounts changed — save the deposit, then send");
     if (!(backC + crC > 0)) throw new Error("Nothing to send back");
     // who gets what: one or more tenants (each by bank transfer — deposits never go by paper check)
@@ -1155,8 +1158,8 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
         parts.push({ kind: "refund", nv: y.nv, pm: y.pm, amt: y.depC + y.crC, depC: y.depC, crC: y.crC, from: depFrom, ref: base,
           desc: `Security deposit refund · ${pname} · ${who}${y.depC ? ` · deposit ${(y.depC / 100).toFixed(2)}${keptC ? ` (less ${(keptC / 100).toFixed(2)} kept)` : ""}` : ""}${y.crC ? " · " + crD : ""}` });
         return; }
-      if (y.depC > 0) parts.push({ kind: "deposit", nv: y.nv, pm: y.pm, amt: y.depC, from: depFrom, ref: base, key: "nkDepRefund", desc: `Security deposit returned · ${pname} · ${who}${keptC ? ` (deposit less ${(keptC / 100).toFixed(2)} kept)` : ""}` });
-      if (y.crC > 0) parts.push({ kind: "credit", nv: y.nv, pm: y.pm, amt: y.crC, from: crFrom, ref: base + "-CR", key: "nkTenantCredit", desc: `Credit to tenant at move-out · ${pname} · ${who}${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""} (billed to the owner)` });
+      if (y.depC > 0) parts.push({ kind: "deposit", nv: y.nv, pm: y.pm, amt: y.depC, from: depFrom, ref: base, key: "nkDepRefund", desc: `Security deposit returned · ${pname} · ${who}${keptC && !net ? ` (deposit less ${(keptC / 100).toFixed(2)} kept)` : ""}` });
+      if (y.crC > 0) parts.push({ kind: "credit", nv: y.nv, pm: y.pm, amt: y.crC, from: crFrom, ref: base + "-CR", key: "nkTenantCredit", desc: `Credit to tenant at move-out · ${pname} · ${who}${r.credit && r.credit.why ? " — " + S(r.credit.why) : ""} (billed to the owner)${net ? ` — less ${(keptC / 100).toFixed(2)} kept from the deposit` : ""}` });
     });
     for (const x of parts) {
       let found: Obj | null = null;
@@ -1197,6 +1200,7 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       const dep = parts.filter((x) => x.kind === "deposit" || (x.kind === "refund" && x.depC)), cr = parts.filter((x) => x.kind === "credit" || (x.kind === "refund" && x.crC));
       const dAmt = (x: Obj) => x.kind === "refund" ? x.depC : x.amt;
       if (dep.length && dep.every((x) => x.moving)) rec.refund = { ...(rec.refund || {}), how: "nickel", date: arrival || today(), amount: dep.reduce((a, x) => a + dAmt(x), 0) / 100, ref: dep.map((x) => x.ref).join(", ") };
+      if (net && dep.length && dep.every((x) => x.moving)) { rec.keptNetted = { at: today(), amountC: keptC, note: `The ${money(keptC)} kept went back with the deposit and came off the ${money(crRaw)} credit paid from operating` }; if (!rec.keptMoved) rec.keptMoved = arrival || today(); }
       if (cr.length && cr.every((x) => x.moving)) rec.credit = { ...(rec.credit || {}), sent: arrival || today(), ref: cr.map((x) => x.ref).join(", "), ...(oneEach ? { movedToDeposits: true } : {}) };
       rec.history = ((rec.history || []) as Obj[]).concat([{ at: now, by, what: `Sent in Nickel: ${parts.map((x) => `${S(x.nv.name)} ${x.kind === "refund" ? "one payment" : x.kind} ${money(x.amt)} from ${lab(x.from)}${x.moving ? "" : " (didn't go)"}`).join(", ")}` }]).slice(-80);
     });
