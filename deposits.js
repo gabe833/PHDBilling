@@ -427,7 +427,9 @@ async function dPdfRead(file){
         const lab = items.filter(t => !t.ocr && Math.abs(t.y - p.y - 2) <= 8 && t.x < p.x).sort((a, b) => b.x - a.x)[0];
         const digits = !!lab && /Routing Number|Account Number/i.test(lab.str);
         const c = dPicCanvas(pg, p, cv, sc); if(!c) continue;
-        const r = await dOcr(c, digits);
+        let r = await dOcr(c, digits, "7");
+        // a name that wrapped onto two lines reads better as a block
+        if(!digits && r.conf < 75){ const r2 = await dOcr(c, false, "6"); if(r2.conf > r.conf) r = r2; }
         const str = (digits ? r.text.replace(/\D/g, "") : r.text.replace(/\s+/g, " ")).trim();
         if(str) items.push({str, x:p.x, y:p.y + 2, w:p.w, ocr:true, conf:r.conf, snip:c.toDataURL("image/png")});
       }
@@ -463,14 +465,14 @@ function dPicCanvas(pg, p, page, sc){
 }
 // text recognition, done in this browser (nothing is uploaded anywhere)
 let D_OCR = null;
-async function dOcr(canvas, digits){
+async function dOcr(canvas, digits, psm){
   if(!D_OCR) D_OCR = (async () => {
     if(!window.Tesseract) await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "./vendor/tesseract/tesseract.min.js"; s.onload = ok; s.onerror = () => no(new Error("Couldn't load the reader")); document.head.appendChild(s); });
     const base = new URL("./vendor/tesseract/", location.href).href;
     return window.Tesseract.createWorker("eng", 1, {workerPath:base + "worker.min.js", corePath:base, langPath:base.replace(/\/$/, ""), gzip:true, workerBlobURL:false, cacheMethod:"none"});
   })();
   const w = await D_OCR;
-  await w.setParameters({tessedit_pageseg_mode:"7", tessedit_char_whitelist:digits ? "0123456789" : ""});
+  await w.setParameters({tessedit_pageseg_mode:psm || "7", tessedit_char_whitelist:digits ? "0123456789" : ""});
   const r = await w.recognize(canvas);
   return {text:String(r.data.text || ""), conf:Math.round(r.data.confidence || 0)};
 }
@@ -544,7 +546,8 @@ function dParseAch(pg){
   // values read off pictures: keep each picture beside its field so every digit can be checked
   const pic = re => { const lab = L(re); return lab ? it.find(t => t.ocr && Math.abs(t.y - lab.y) <= 8 && t.x > lab.x) : null; };
   out.snips = {}; out.ocr = false;
-  [["name", /^Name:/i], ["business", /^Business Name/i], ["holder", /^Name as it Appears/i], ["bank", /^Bank Name/i], ["routing", /^Routing Number/i], ["account", /^Account Number/i]].forEach(([k, re]) => { const p = pic(re); if(p){ out.snips[k] = p.snip; out.ocr = true; if((k === "routing" || k === "account") && p.conf < 85) out.warn.push(`The ${k} number was hard to read — check every digit`); } });
+  [["name", /^Name:/i], ["business", /^Business Name/i], ["holder", /^Name as it Appears/i], ["bank", /^Bank Name/i], ["routing", /^Routing Number/i], ["account", /^Account Number/i]].forEach(([k, re]) => { const p = pic(re); if(p){ out.snips[k] = p.snip; out.ocr = true; if((k === "routing" || k === "account") && p.conf < 85) out.warn.push(`The ${k} number was hard to read — check every digit`);
+    if(k !== "routing" && k !== "account" && p.conf < 75) out.warn.push(`The ${{name:"name", business:"business name", holder:"name on the bank account", bank:"bank name"}[k]} was hard to read — type it from the picture`); } });
   if(!out.type) out.warn.push("Couldn't tell checking or savings from the form — pick it");
   if(!ABA(out.routing)) out.warn.push("No valid routing number found — type it from the form");
   if(!/^\d{4,17}$/.test(out.account)) out.warn.push("No account number found — type it from the form");
@@ -578,6 +581,14 @@ async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
   if(!st.depFrom) st.depFrom = (depOpts.find(m => /8191/.test(m.label)) || depOpts[0] || {}).id || "";
   if(!st.crFrom) st.crFrom = (crOpts.find(m => /pm operating/i.test(m.label) && /nickel/i.test(m.label)) || crOpts.find(m => /pm operating/i.test(m.label)) || crOpts[0] || {}).id || "";
   const even = () => { const n = st.payees.length || 1, each = Math.floor(tot / n); st.payees.forEach((p, i) => { p.amtC = each + (i === 0 ? tot - each * n : 0); }); };
+  // the tenants already in Nickel with a bank account, matched by the names on the deposit
+  if(!st.payees.length && !st.autoDone){ st.autoDone = true;
+    const norm = s => String(s || "").toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+    const who = String(r.names || "").split(/\s*(?:\/|,|&|\band\b)\s*/i).map(norm).filter(s => s.split(" ").length >= 2);
+    who.forEach(n => { const hits = ofNkVendors().filter(v => norm(v.name) === n && achOf(v).length);
+      if(hits.length === 1 && !st.payees.some(p => p.vid === hits[0].id)) st.payees.push({vid:hits[0].id, pmid:achOf(hits[0])[0].id, amtC:0}); });
+    if(st.payees.length) even();
+  }
   if(!st.payees.length){ st.payees.push({vid:"", pmid:"", amtC:tot}); }
   // the amounts follow the deposit until someone changes the split by hand
   if(!st.splitTouched || st.payees.reduce((a, p) => a + (p.amtC || 0), 0) !== tot && st.lastTot !== tot) even();
