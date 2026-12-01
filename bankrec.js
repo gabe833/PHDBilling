@@ -180,7 +180,8 @@ function brMonth(k, m){
   if(brAcct(k).key === "nk-6588"){
     const refs = new Set(all.filter(t => t.amtC < 0).map(t => String(t.ref || "").toUpperCase()));
     Object.values(pmState().rows).forEach(r => { const po = r.paidOut; if(!po || po.by !== "Nickel" || !po.date || String(po.date).slice(0, 7) !== m) return;
-      const rs = [po.ref, ...((po.group || {}).refs || [])].filter(Boolean).map(x => String(x).toUpperCase());
+      // a group payout's ref is its bill numbers joined ("OWN-…-JOINT + OWN-…-SUSAN + …"): each one is its own bank line
+      const rs = [...new Set([po.ref, ...((po.group || {}).refs || [])].filter(Boolean).flatMap(x => String(x).split(/\s*[+,]\s*/)).map(x => x.trim().toUpperCase()).filter(Boolean))];
       rs.forEach(ref => { if(!refs.has(ref) && !outstanding.some(o => o.ref === ref)) outstanding.push({ref, row:r, amtC:po.group ? null : cents(po.amount || 0)}); }); });
   }
   const ex = txs.filter(t => { const s = (M.get(t.id) || {}).st; return s === "unmatched" || s === "review"; });
