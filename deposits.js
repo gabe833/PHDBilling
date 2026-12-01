@@ -571,7 +571,7 @@ async function dReadFiles(files){
    Bank transfer only — a payee whose Nickel payout is a paper check can't be picked. */
 async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
   const backC = dueBackC(r), crC = creditC(r), tot = backC + crC, ns = r.nkSend;
-  if(ns && ns.sent){ box.innerHTML = `<div class="of-nk-h"><b>Sent in Nickel</b><span class="muted">${esc(fdateS(String(ns.at).slice(0, 10)))}</span></div>${(ns.parts || []).map(x => `<div class="muted" style="font-size:12.5px">${esc(x.payee || ns.payee)} · ${x.kind === "refund" ? "one payment" : x.kind === "deposit" ? "deposit" : "credit"} ${usd(x.amountC)} → ${esc(x.to || "bank")} · ${esc(x.ref)} · from ${esc(x.from)}</div>`).join("")}`; return; }
+  if(ns && ns.sent){ box.innerHTML = `<div class="of-nk-h"><b>Sent in Nickel</b><span class="muted">${esc(fdateS(String(ns.at).slice(0, 10)))}</span></div>${(ns.parts || []).map(x => `<div class="muted" style="font-size:12.5px">${esc(x.payee || ns.payee)} · ${x.kind === "deposit" ? "deposit" : "credit"} ${usd(x.amountC)} → ${esc(x.to || "bank")} · ${esc(x.ref)} · from ${esc(x.from)}</div>`).join("")}`; return; }
   if(typeof nickelOn !== "function" || !(nickelOn() || (typeof payOnline === "function" && payOnline()))){ box.innerHTML = `<p class="help" style="margin:0">Nickel isn't connected here — send it yourself, then fill in How and Date sent.</p>`; return; }
   box.innerHTML = `<p class="muted" style="margin:0">Loading Nickel…</p>`;
   let plan = null; try{ if(!nickelOn()) await payStatus(); plan = await payCall("nk.payoutPlan", {ownerIds:[]}, {noSave:true}); }catch(e){ box.innerHTML = `<p class="help" style="margin:0">Couldn't reach Nickel: ${esc(e.message || e)}</p>`; return; }
@@ -596,9 +596,9 @@ async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
   const draw = () => {
     const sum = st.payees.reduce((a, p) => a + (p.amtC || 0), 0);
     const okRows = st.payees.every(p => { const v = ofNkVendors().find(x => x.id === p.vid); return v && achOf(v).some(m => m.id === p.pmid) && p.amtC > 0; });
-    const ready = tot > 0 && okRows && sum === tot && (!backC || st.depFrom) && (!crC || st.moved) && new Set(st.payees.map(p => p.vid)).size === st.payees.length;
+    const ready = tot > 0 && okRows && sum === tot && (!backC || st.depFrom) && (!crC || st.crFrom) && new Set(st.payees.map(p => p.vid)).size === st.payees.length;
     const opt = (list, cur) => list.map(m => `<option value="${esc(m.id)}" ${m.id === cur ? "selected" : ""}>${esc(m.label)}</option>`).join("");
-    box.innerHTML = `<div class="of-nk-h"><b>Send in Nickel</b><span class="muted">bank transfer only${tot ? ` · ${backC ? `deposit ${usd(backC)} from the deposits account` : ""}${backC && crC ? " + " : ""}${crC ? `credit ${usd(crC)} (moved in from operating first)` : ""} · one payment per tenant` : ""}</span></div>
+    box.innerHTML = `<div class="of-nk-h"><b>Send in Nickel</b><span class="muted">bank transfer only${tot ? ` · ${backC ? `deposit ${usd(backC)} from the deposits account` : ""}${backC && crC ? " + " : ""}${crC ? `credit ${usd(crC)} from operating` : ""}` : ""}</span></div>
       <div class="dn-drop" id="dnDrop" tabindex="0"><b>Drop the SD notice and the tenants' ACH forms here</b><span class="muted">PDFs from Authentisign · or <a href="#" id="dnPick">choose files</a></span><input type="file" id="dnFile" accept="application/pdf,.pdf" multiple hidden></div>
       <div id="dnDocs">${st.docs.map((d, i) => dDocCard(d, i)).join("")}</div>
       ${tot > 0 ? `<div class="dp-sub" style="margin-top:10px">Who gets it</div>
@@ -608,8 +608,7 @@ async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
           <input type="number" step="0.01" data-pa="${i}" value="${(p.amtC / 100).toFixed(2)}">${st.payees.length > 1 ? `<a href="#" data-px="${i}" class="muted">✕</a>` : "<span></span>"}</div>`; }).join("")}
       <div class="dn-tot ${sum === tot ? "" : "bad"}"><a href="#" id="dnAddP">+ another tenant</a>${st.payees.length > 1 ? ` · <a href="#" id="dnEven">split evenly</a>` : ""}<span style="flex:1"></span>${usd(sum)} of ${usd(tot)}${sum === tot ? "" : ` — ${sum > tot ? "over" : "short"} by ${usd(Math.abs(tot - sum))}`}</div>
       <div class="f2">${backC ? `<label class="fld"><span>Deposit from</span><select id="dnDF">${opt(depOpts, st.depFrom) || `<option value="">No deposits account in Nickel</option>`}</select></label>` : "<span></span>"}
-        <span></span></div>
-      ${crC ? `<label class="switchbox" style="margin:6px 0"><input type="checkbox" id="dnMoved" ${st.moved ? "checked" : ""}> I moved the ${usd(crC)} credit from PM Operating into ${esc((plan.payFrom.find(m => m.id === st.depFrom) || {}).label || "the deposits account")} — so each tenant gets one payment from there</label>` : ""}
+        ${crC ? `<label class="fld"><span>Credit from</span><select id="dnCF">${opt(crOpts, st.crFrom)}</select></label>` : "<span></span>"}</div>
       <label class="fld" style="max-width:240px"><span>Arrive on <span class="muted" style="font-weight:400">· optional</span></span><input type="date" id="dnW" value="${esc(st.when || "")}" min="${todayISO()}"></label>
       ${ns && !ns.sent ? `<p style="color:var(--red);font-size:12.5px;margin:4px 0">Last try: ${esc((ns.parts || []).filter(x => !x.sent).map(x => `${x.payee || ""} ${x.kind}: ${x.err}`).join(" · "))}</p>` : ""}
       ${plan.canPay ? `<button class="btn primary sm" id="dnGo" type="button" ${ready ? "" : "disabled"}>Send ${usd(tot)} by bank transfer</button>` : `<p class="help">You're not on the payments list — ${esc((plan.payers || []).join(", ") || "someone who is")} can send it.</p>`}
@@ -630,7 +629,7 @@ async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
     if(g("#dnAddP")) g("#dnAddP").onclick = e => { e.preventDefault(); st.payees.push({vid:"", pmid:"", amtC:0}); even(); draw(); };
     if(g("#dnEven")) g("#dnEven").onclick = e => { e.preventDefault(); even(); draw(); };
     if(g("#dnDF")) g("#dnDF").onchange = e => { st.depFrom = e.target.value; };
-    if(g("#dnMoved")) g("#dnMoved").onchange = e => { st.moved = e.target.checked; draw(); };
+    if(g("#dnCF")) g("#dnCF").onchange = e => { st.crFrom = e.target.value; };
     if(g("#dnW")) g("#dnW").onchange = e => { st.when = e.target.value; };
     wireDocs();
     const go = g("#dnGo"); if(go) go.onclick = send;
@@ -672,9 +671,9 @@ async function dNkPanel(box, pid, r, isDirty, reopen, applyNotice){
     let depLeft = backC; const payees = st.payees.map(p => { const d = Math.min(depLeft, p.amtC); depLeft -= d; return {nickelVendorId:p.vid, payoutMethodId:p.pmid, depC:d, creditC:p.amtC - d}; });
     const nm = id => (ofNkVendors().find(x => x.id === id) || {}).name || "";
     const bk = p => ((ofNkVendors().find(x => x.id === p.nickelVendorId) || {}).payout || []).find(m => m.id === p.payoutMethodId) || {};
-    if(!confirm(`Send ${usd(tot)} by bank transfer${st.when ? ", arriving " + fdateS(st.when) : ""}?\n\n${payees.map(p => `${nm(p.nickelVendorId)} → ${bk(p).label || "bank"}: ${usd(p.depC + p.creditC)}  one payment from ${lab(st.depFrom)}${p.depC && p.creditC ? ` (deposit ${usd(p.depC)} + credit ${usd(p.creditC)})` : p.creditC ? " (credit)" : ""}`).join("\n")}`)) return;
+    if(!confirm(`Send ${usd(tot)} by bank transfer${st.when ? ", arriving " + fdateS(st.when) : ""}?\n\n${payees.map(p => `${nm(p.nickelVendorId)} → ${bk(p).label || "bank"}: ${usd(p.depC + p.creditC)}${p.depC ? `\n   deposit ${usd(p.depC)} from ${lab(st.depFrom)}` : ""}${p.creditC ? `\n   credit ${usd(p.creditC)} from ${lab(st.crFrom)}` : ""}`).join("\n")}`)) return;
     const go = g("#dnGo"); go.disabled = true; go.textContent = "Sending…";
-    let res; try{ res = await nkRun("deposit.send", {pid, rid:r.id, depC:backC, creditC:crC, payees, depFrom:st.depFrom, oneEach:true, creditMoved:!!st.moved, arrivalDate:st.when || ""}, "Deposit refund"); }
+    let res; try{ res = await nkRun("deposit.send", {pid, rid:r.id, depC:backC, creditC:crC, payees, depFrom:st.depFrom, creditFrom:st.crFrom, arrivalDate:st.when || ""}, "Deposit refund"); }
     catch(e){ toast(String(e.message || e)); go.disabled = false; go.textContent = `Send ${usd(tot)} by bank transfer`; return; }
     if(!res || !res.ok){ go.disabled = false; go.textContent = `Send ${usd(tot)} by bank transfer`; return; }
     const why = (res.results || []).filter(x => !x.ok).map(x => `${x.payee} ${x.kind}: ${x.why}`).join(" · ");
