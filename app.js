@@ -3932,11 +3932,12 @@ function inboxCard(it){
       <div class="ib-form">
         <div class="f2">
           <label class="fld"><span>Property</span><select data-f="propId"><option value="">Choose…</option>
+            <optgroup label="PHD Property Management"><option value="${PHD_EXP}" ${d.propId === PHD_EXP ? "selected" : ""}>PHD Property Management — company expense</option></optgroup>
             ${it.side === "pm" ? "" : `<optgroup label="Project billing">${live().map(p => `<option value="${p.id}" ${p.id === d.propId ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>`}
             ${pmLiveProps().length ? `<optgroup label="Property management — adds a bill">${pmLiveProps().sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric:true})).map(p => `<option value="${p.id}" ${p.id === d.propId ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>` : ""}
             ${it.side === "pm" ? `<optgroup label="Project billing">${live().map(p => `<option value="${p.id}" ${p.id === d.propId ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</optgroup>` : ""}</select></label>
-          ${pmp ? `<label class="fld"><span>Month</span><select data-f="pmMonth">${[...new Set([inboxPmMonth(), ...pmMonths().slice(-3)])].sort().reverse().map(mm => `<option value="${mm}" ${(d.pmMonth || inboxPmMonth()) === mm ? "selected" : ""}>${monthLabel(mm)}${(pmState().meta[mm] || {}).closed ? " (closed)" : ""}</option>`).join("")}</select></label>` : `<label class="fld"><span>Unit</span><select data-f="unit" ${prop ? "" : "disabled"}>`}
-            ${pmp ? "" : (prop ? (prop.units.length > 1 ? `<option value="">Choose…</option>` : "") + prop.units.map(u => `<option value="${u.id}" ${u.id === d.unit ? "selected" : ""}>${esc(u.name)}</option>`).join("")
+          ${d.propId === PHD_EXP ? `<label class="fld"><span>Category</span><select data-f="phdCat">${PHD_CATS.map(c => `<option ${(d.phdCat || phdCatGuess(d, it)) === c ? "selected" : ""}>${c}</option>`).join("")}</select></label>` : pmp ? `<label class="fld"><span>Month</span><select data-f="pmMonth">${[...new Set([inboxPmMonth(), ...pmMonths().slice(-3)])].sort().reverse().map(mm => `<option value="${mm}" ${(d.pmMonth || inboxPmMonth()) === mm ? "selected" : ""}>${monthLabel(mm)}${(pmState().meta[mm] || {}).closed ? " (closed)" : ""}</option>`).join("")}</select></label>` : `<label class="fld"><span>Unit</span><select data-f="unit" ${prop ? "" : "disabled"}>`}
+            ${pmp || d.propId === PHD_EXP ? "" : (prop ? (prop.units.length > 1 ? `<option value="">Choose…</option>` : "") + prop.units.map(u => `<option value="${u.id}" ${u.id === d.unit ? "selected" : ""}>${esc(u.name)}</option>`).join("")
                    + (prop.units.length > 1 ? `<option value="split" ${d.unit === "split" ? "selected" : ""}>Split — default split</option>` : "") : `<option>—</option>`) + "</select></label>"}
         </div>
         <div class="f2">
@@ -3947,6 +3948,9 @@ function inboxCard(it){
           <label class="fld"><span>Date</span><input type="date" data-f="date" value="${esc(d.date)}"></label>
           <label class="fld"><span>${d.credit ? "Credit amount" : "Amount"}</span><input type="number" step="0.01" min="0" data-f="amount" value="${esc(d.amount)}"></label>
         </div>
+        ${d.propId === PHD_EXP && !d.credit ? `<div class="f2"><label class="fld"><span>This is</span><select data-f="pmPaid"><option value="paid" ${d.pmPaid !== "topay" ? "selected" : ""}>A receipt — already paid</option><option value="topay" ${d.pmPaid === "topay" ? "selected" : ""}>A vendor invoice — needs paying</option></select></label>
+          <label class="fld"><span>About a property? <span class="muted">(optional, for the record)</span></span><input type="text" data-f="phdAbout" list="ibPhdAbout" value="${esc(d.phdAbout != null ? d.phdAbout : phdAboutGuess(it))}" placeholder="e.g. 120 Smith St"><datalist id="ibPhdAbout">${[...pmLiveProps(), ...live()].map(p => `<option value="${esc(p.name)}">`).join("")}</datalist></label></div>
+          <p class="help" style="margin:0">Kept as PHD's own expense — no owner is charged and nothing goes on a statement.${d.pmPaid === "topay" ? " It waits on Bills → To pay until it's paid." : ""}</p>` : ""}
         ${pmp && !d.credit ? `<div class="f2"><label class="fld"><span>This is</span><select data-f="pmPaid"><option value="paid" ${d.pmPaid !== "topay" ? "selected" : ""}>A receipt — already paid</option><option value="topay" ${d.pmPaid === "topay" ? "selected" : ""}>A vendor invoice — needs paying</option></select></label>
           <label class="fld"><span>Owner</span><select data-f="pmRec">${Object.entries(BILL_REC).map(([k, l]) => `<option value="${k}" ${(d.pmRec || (pmp.ownerId ? "deduct" : "phd")) === k ? "selected" : ""} ${k !== "phd" && !pmp.ownerId ? "disabled" : ""}>${l}</option>`).join("")}</select></label></div>` : ""}
         ${!isErr && !d.credit && pmLiveProps().length ? `<div class="ib-splitq">${(it.splits || []).length > 1 ? `<b>This invoice covers ${it.splits.length} addresses.</b> ` : "Covers more than one rental? "}<a href="#" data-x="split">Split it across properties</a></div>` : ""}
@@ -3960,7 +3964,7 @@ function inboxCard(it){
         ${(it.line_items||[]).length ? `<div class="label" style="margin-bottom:6px">Items on the receipt</div>
           <div class="ib-lines">${it.line_items.slice(0, 12).map(li => `<div><span>${esc(li.desc)}</span><span class="num">${li.amount ? usd(cents(li.amount)) : ""}</span></div>`).join("")}
           ${it.line_items.length > 12 ? `<div class="muted">and ${it.line_items.length - 12} more</div>` : ""}</div>` : `<div class="muted" style="font-size:12.5px">${esc(it.notes || it.subject || "")}</div>`}
-        ${dup.length ? `<div class="ib-dup">${icon("receipt")} <span><b>Possible duplicate.</b> ${dup.map(t => `${esc(t.vendor || "")} ${usd(cents(t.amount))} on ${fdateS(t.date)}`).join("; ")} is already in ${esc((prop || pmp || {}).name || "this property")}.</span></div>` : ""}
+        ${dup.length ? `<div class="ib-dup">${icon("receipt")} <span><b>Possible duplicate.</b> ${dup.map(t => `${esc(t.vendor || "")} ${usd(cents(t.amount))} on ${fdateS(t.date)}${t.where ? ` <span class="muted">(${esc(t.where)})</span>` : ""}`).join("; ")} is already in ${esc((prop || pmp || {}).name || "this property")}.</span></div>` : ""}
       </div>
     </div>
     ${INBOX.open[it.id] && preview ? `<div class="ib-prev"><iframe src="${esc(preview)}" title="Receipt preview" loading="lazy"></iframe></div>` : ""}
@@ -3969,7 +3973,7 @@ function inboxCard(it){
       <button class="btn sm ghost danger" data-x="reject">Not billable — dismiss</button>
       <span style="flex:1"></span>
       <button class="btn sm" data-x="edit" ${inboxReady(d) ? "" : "disabled"}>Approve & open</button>
-      <button class="btn sm primary" data-x="ok" ${inboxReady(d) ? "" : "disabled"}>Approve${prop ? " to " + esc(prop.name) : ""}</button>
+      <button class="btn sm primary" data-x="ok" ${inboxReady(d) ? "" : "disabled"}>Approve${prop ? " to " + esc(prop.name) : d.propId === PHD_EXP ? " as PHD expense" : ""}</button>
     </div>`;
 
   card.querySelectorAll("[data-f]").forEach(inp => {
@@ -4023,19 +4027,28 @@ const IB_BILLTO_HELP = {owner:"Goes on the owner's next invoice with the project
 function inboxPmMonth(){ const open = pmMonths().filter(m => !(pmState().meta[m] || {}).closed); return open.length ? open[open.length - 1] : thisMonth(); }
 function inboxPmDupes(p, d, it){
   const c = cents(Number(d.amount) || 0); if(!c) return [];
-  const out = [];
+  const out = [], near = (a, b, days) => a && b && Math.abs(new Date(a) - new Date(b)) <= days * 864e5;
+  const sameV = v => exqVendor(v) === exqVendor(d.vendor), no = String(it.order_no || "").trim();
   // a payment confirmation for a bill already entered (paid the day this "receipt" is dated)
-  billList().forEach(b => { if(b.status !== "void" && b.propertyId === p.id && cents(b.amount) === c && b.pay && b.pay.date && d.date && b.pay.date === d.date && exqVendor(b.vendor) === exqVendor(d.vendor))
-    out.push({vendor:(b.vendor || "") + " (paid " + fdateS(b.pay.date) + " — this may be its payment confirmation)", amount:b.amount, date:b.date}); });
-  Object.values(pmState().rows).filter(r => r.propertyId === p.id).forEach(r => (r.repairItems || []).forEach(x => {
-    if((it.file_url && x.link === it.file_url) || (cents(x.amount) === c && d.date && x.date && Math.abs(new Date(x.date) - new Date(d.date)) <= 14 * 864e5)) out.push({vendor:x.vendor, amount:x.amount, date:x.date || r.month + "-01"});
-  }));
+  billList().forEach(b => { if(b.status !== "void" && b.propertyId === p.id && cents(b.amount) === c && b.pay && b.pay.date && d.date && b.pay.date === d.date && sameV(b.vendor))
+    out.push({vendor:(b.vendor || "") + " (paid " + fdateS(b.pay.date) + " — this may be its payment confirmation)", amount:b.amount, date:b.date, where:"Bills"}); });
+  // the same invoice again (a past-due reminder resends it): same file, same invoice number, or same vendor and amount
+  // within 3 days. Vendors who bill the same amount every visit (lawn care every 2 weeks) aren't flagged a visit apart.
+  billList().forEach(b => { if(b.status === "void" || b.propertyId !== p.id || out.some(o => o.id === b.id)) return;
+    if((it.file_url && b.receipt && b.receipt.url === it.file_url) || (no && b.billNo && String(b.billNo).trim() === no && sameV(b.vendor)) || (cents(b.amount) === c && sameV(b.vendor) && near(b.date, d.date, 3)))
+      out.push({id:b.id, vendor:b.vendor, amount:b.amount, date:b.date, where:"Bills"}); });
+  Object.values(pmState().rows).filter(r => r.propertyId === p.id && !r.deleted).forEach(r => (r.repairItems || []).forEach(x => {
+    if(x.billId && out.some(o => o.id === x.billId)) return;
+    if((it.file_url && x.link === it.file_url) || (cents(x.amount) === c && sameV(x.vendor) && near(x.date, d.date, 3)))
+      out.push({vendor:x.vendor, amount:x.amount, date:x.date || r.month + "-01", where:x.source === "MagicDoor" ? `MagicDoor's ${monthLabel(r.month)} statement` : `${monthLabel(r.month)}'s repairs`}); }));
   return out.slice(0, 3);
 }
 function inboxReady(d){
+  if(d.propId === PHD_EXP) return !!(Number(d.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.date || ""));
   if(pmProp(d.propId)) return !!(Number(d.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.date || ""));
   const p = S.properties.find(x => x.id === d.propId);
-  return !!(p && Number(d.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.date || "") && (d.unit === "split" || p.units.some(u => u.id === d.unit)));
+  // a project expense PHD keeps (not billed) needs no unit — it never goes on an owner's invoice
+  return !!(p && Number(d.amount) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.date || "") && (d.unit === "split" || p.units.some(u => u.id === d.unit) || d.billTo === "phd"));
 }
 function inboxDupes(p, d, it){
   const c = cents(Number(d.amount) || 0); if(!c) return [];
@@ -4049,7 +4062,9 @@ function inboxDupes(p, d, it){
 async function inboxApprove(it, openAfter){
   const d = INBOX.draft[it.id], p = S.properties.find(x => x.id === d.propId);
   if(!inboxReady(d)) return;
+  if(d.propId === PHD_EXP) return inboxApprovePhd(it, openAfter);
   if(!p && pmProp(d.propId)) return inboxApprovePm(it, openAfter);
+  if(p && d.billTo === "phd" && d.unit !== "split" && !p.units.some(u => u.id === d.unit)) d.unit = p.units[0].id;
   let scope;
   if(d.unit === "split"){
     const sp = {}; let sum = 0;
@@ -9312,7 +9327,7 @@ function pgPmBills(){
   /* ---- list ---- */
   const f = S.ui.billF || "open", q = (S.ui.billQ || "").toLowerCase();
   const FILT = [["open","To pay", b => b.status === "open"], ["due","Due soon", b => b.status === "open" && billDays(b.due) != null && billDays(b.due) <= 7],
-    ["nonk","Not in Nickel", b => billNkAddable(b)], ["paying","Processing", b => b.status === "paying"], ["paid","Paid", b => b.status === "paid"], ["invoice","To invoice", b => b.status !== "void" && b.recover === "invoice" && !b.invoiceId],
+    ["nonk","Not in Nickel", b => billNkAddable(b)], ["phd","PHD expenses", b => b.status !== "void" && b.recover === "phd" && !b.propertyId], ["paying","Processing", b => b.status === "paying"], ["paid","Paid", b => b.status === "paid"], ["invoice","To invoice", b => b.status !== "void" && b.recover === "invoice" && !b.invoiceId],
     ["all","All", b => b.status !== "void"]];
   const bar = elm("div","sc-bar"); bar.style.marginTop = "16px";
   bar.innerHTML = `<div class="sc-seg">${FILT.map(([k, l, fn]) => { const n = all.filter(fn).length; return k === "open" || k === "all" || n ? `<button data-f="${k}" class="${f === k ? "on" : ""}">${l} <span>${n}</span></button>` : ""; }).join("")}</div>
@@ -18520,7 +18535,8 @@ function ibAutoWhy(it){
   const why = [], cfg = ibAutoCfg();
   if(!it || it.status !== "pending") return ["Not ready"];
   const d = inboxDraft(it), prop = S.properties.find(p => p.id === d.propId), pmp = prop ? null : pmProp(d.propId), P = prop || pmp;
-  if(!P) why.push("No property matched");
+  if(d.propId === PHD_EXP) why.push("PHD company expense — confirm the category");
+  else if(!P) why.push("No property matched");
   if(String(it.confidence || "") !== "high") why.push(it.confidence ? `The reading is only ${it.confidence} confidence` : "Not sure it read it right");
   if(!String(d.vendor || "").trim()) why.push("No vendor");
   if(!(Number(d.amount) > 0)) why.push("No amount");
@@ -18534,7 +18550,7 @@ function ibAutoWhy(it){
     const addr = it.address_seen ? ibAddrMatch(it.address_seen, P) : null;
     if(addr === false) why.push(`The address on it (${it.address_seen}) isn't ${P.name}`);
     else if(addr !== true && !named && ibVendorHome(d.vendor) !== P.id) why.push("No property address on it to confirm the property");
-    if(prop && d.unit !== "split" && !prop.units.some(u => u.id === d.unit)) why.push("Which unit?");
+    if(prop && d.billTo !== "phd" && d.unit !== "split" && !prop.units.some(u => u.id === d.unit)) why.push("Which unit?");
     const dup = prop ? inboxDupes(prop, d, it) : inboxPmDupes(pmp, d, it);
     if(dup.length) why.push("Might be a duplicate of one already entered");
     if(pmp && d.credit) why.push("A refund on a rental — check which month");
@@ -21870,3 +21886,43 @@ function mdAutoCard(v){
   card.querySelector("#mdaNow").onclick = async ev => { ev.target.disabled = true; MDA.at = 0; MDA.tried = {}; await mdAutoPass(true); render(); };
 }
 { const pgPmMd0 = pgPmMd; pgPmMd = function(){ pgPmMd0.apply(this, arguments); try{ if(mdReady()) mdAutoCard($("#view")); }catch(e){ console.error(e); } }; }
+
+
+/* =====================================================================
+   PHD PROPERTY MANAGEMENT EXPENSES — the company's own costs (lockboxes,
+   an attorney, office supplies, bulk filters): a bill with no rental and
+   no owner. Kept on Bills (filter "PHD expenses") and paid like any bill;
+   never on a statement or an invoice.
+   ===================================================================== */
+const PHD_EXP = "__phd";
+const PHD_CATS = ["Office & supplies", "Software & subscriptions", "Legal & professional", "Lockboxes & keys", "Filters & stock", "Marketing", "Vehicle & travel", "Insurance", "Fees & bank charges", "Other"];
+function phdCatGuess(d, it){
+  const t = `${d.vendor || ""} ${d.desc || ""} ${(it && it.office_note) || ""}`.toLowerCase();
+  return /attorney|law|legal|cpa|account/.test(t) ? "Legal & professional" : /codebox|lockbox|key|rentsmart/.test(t) ? "Lockboxes & keys" : /filter/.test(t) ? "Filters & stock"
+    : /software|subscription|saas|app\b|license/.test(t) ? "Software & subscriptions" : /honk|park|toll|gas|mileage|uber/.test(t) ? "Vehicle & travel" : /staples|office|paper|ink|supplies/.test(t) ? "Office & supplies" : "Other";
+}
+// a property named in the note ("the attorney representing us for 120 Smith St") — for the record only
+function phdAboutGuess(it){ const n = String(it.office_note || "") + " " + String(it.reason || ""); const all = [...pmLiveProps(), ...live()]; const hit = all.find(p => new RegExp(String(p.name).split(/[ ,#]/).slice(0, 2).join("\\s+"), "i").test(n)); return hit ? hit.name : ""; }
+const phdSaysCompany = it => /\bPHD (Property Management|Properties)\b[^.]{0,40}\b(expense|bill|cost)\b|\b(expense|bill) for PHD\b/i.test(String(it.office_note || ""));
+async function inboxApprovePhd(it, openAfter){
+  const d = INBOX.draft[it.id];
+  const amt = Math.round(Number(d.amount) * 100) / 100, paid = d.pmPaid !== "topay", about = String(d.phdAbout != null ? d.phdAbout : phdAboutGuess(it)).trim();
+  const ext = ((it.file_name || "").match(/\.[a-z0-9]{2,4}$/i) || [".pdf"])[0];
+  const fileName = `${d.date.replace(/-/g, "")} - PHD Property Management - ${d.desc || "Expense"} - ${d.vendor || ""}`.replace(/\s+-\s*$/, "") + ext;
+  snapshot();
+  const bill = billNew({propertyId:"", vendor:d.vendor, amount:d.credit ? -amt : amt, date:d.date, memo:(d.desc || "") + (about ? ` (re ${about})` : ""), recover:"phd", category:d.phdCat || phdCatGuess(d, it),
+    receipt:it.file_url ? {url:it.file_url, name:fileName} : null, source:"Receipt inbox", inbox:it.id, payNote:paid ? "" : ibPayNote(it), due:paid ? "" : (it.due_date || ""),
+    status:paid ? "paid" : "open", pay:paid ? {method:"Card / receipt", date:d.date, ref:"", by:billWho(), at:new Date().toISOString()} : null});
+  bill.company = true; if(about) bill.about = about;
+  if(!paid && ibPayAccount(it)) bill.payFrom4 = ibPayAccount(it);
+  billSave(bill, true);
+  const msg = {decision:"approved", txnId:"phd:" + bill.id, propertyName:"PHD Property Management", fileName};
+  inboxDone()[it.id] = {txn:msg.txnId, msg};
+  INBOX.items = INBOX.items.filter(x => x.id !== it.id); delete INBOX.draft[it.id];
+  commit();
+  toast(`PHD expense ${usd(cents(amt))} — ${d.vendor || "vendor"}${paid ? "" : " · waiting to be paid"}`, true);
+  if(openAfter){ S.ui.mode = "pm"; go("pmBills"); billSheet(bill.id); }
+  try{ await inboxPost(Object.assign({action:"decide", id:it.id}, msg)); delete inboxDone()[it.id]; Store.save(S); }catch(e){}
+}
+// a note that says it's PHD's own expense starts on "PHD Property Management — company expense"
+{ const ibd0 = inboxDraft; inboxDraft = function(it, propId){ const d = ibd0(it, propId); if(!propId && it && phdSaysCompany(it)){ d.propId = PHD_EXP; d.pmPaid = it.pay_status === "to_pay" ? "topay" : "paid"; } return d; }; }
