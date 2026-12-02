@@ -21791,6 +21791,8 @@ function mdAutoQueue(){
     const f = mdFindBillItem(b.id); if(!f || f.row.deleted) return;
     const it = f.it, prop = pmProp(f.row.propertyId); if(!prop || it.payer === "tenant") return;
     if((pmState().meta[f.row.month] || {}).closed) return;
+    // a month whose payout already went out: adding it now would change MagicDoor's past statement — a person decides
+    if(f.row.paidOut || f.row.locked) return;
     if(mdItemState(it) !== "missing" || it.mdAdded || it.mdBill) return;
     if(mdItemTwin(it, prop)) return;
     const x = mdFor(prop.id); if(!x || !x.property) return;
