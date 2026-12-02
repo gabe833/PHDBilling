@@ -2265,7 +2265,7 @@ async function apCancel(body: Obj, by: string): Promise<Obj> {
 async function apResend(body: Obj, by: string): Promise<Obj> {
   const a = await apGet(S(body.id)); if (!a) throw new Error("Approval not found");
   if (!(await payers()).includes(by)) throw new Error("Only people on the payments list can resend it");
-  if (a.status !== "open" || !a.items.some((x: Obj) => x.state === "pending")) throw new Error("Nothing on this approval is still waiting");
+  if (a.status !== "open" || !a.items.some((x: Obj) => ["pending", "needs-bank"].includes(x.state))) throw new Error("Nothing on this approval is still waiting");
   const space = (await groupSpace()) || await dmSpace(a.approver); if (!space) throw new Error("The PHD approvals app isn't in a chat with " + a.approver);
   if (a.message) await chatApi("DELETE", a.message).catch(() => {});   // the old card, if it's still there
   a.expiresAt = new Date(Date.now() + AP_DAYS * 864e5).toISOString(); a.space = space; a.group = space === (await groupSpace());
