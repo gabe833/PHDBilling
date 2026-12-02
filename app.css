@@ -3004,3 +3004,6 @@ table.tbl.bl-tbl{width:100%;table-layout:auto}
 .bl-add:hover{border-color:var(--accent,#2f5d50);color:var(--accent,#2f5d50)} .bl-add svg{width:12px;height:12px} .bl-add:disabled{opacity:.5;cursor:default}
 @media (max-width:1200px){ .bl-tbl .bl-o,.bl-tbl .bl-ell{max-width:150px} .bl-tbl .item-s{max-width:200px} .bl-tbl .bl-p{max-width:150px} }
 .bl-add.md-addb{padding:0 9px!important;font-size:12px!important;height:24px}
+.bl-tbl td.bl-md{white-space:normal;max-width:150px;width:auto} .bl-tbl td.bl-md .tag{white-space:normal;display:inline-block;line-height:1.3}
+.bl-tbl td:nth-child(6){max-width:170px} .bl-tbl td:nth-child(6) .tag{white-space:normal;display:inline-block;line-height:1.3;margin:1px 0}
+.bl-tbl .bl-o,.bl-tbl .bl-ell{max-width:190px}
