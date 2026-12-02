@@ -5389,7 +5389,7 @@ async function mdCreateUI(host, it, prop, done){
     go.disabled = true; go.textContent = "Creating…";
     try{
       const {data, error} = await Cloud.sb.functions.invoke("magicdoor", {body:{mode:"billAdd", confirm:true, vendorId:vid, vendorName:vn, propertyId:x.property.id, unitId, account:acct,
-        amount:it.amount, adminFee:feeC / 100, memo:it.memo || "", billDate:it.date || todayISO(), dueDate:(b && b.due) || it.date || todayISO(), consoleRef:{pid:prop.id, item:it.id || "", bill:it.billId || ""}}});
+        amount:it.amount, adminFee:feeC / 100, memo:it.memo || "", reference:(b && b.billNo) || "", billDate:it.date || todayISO(), dueDate:(b && b.due) || it.date || todayISO(), consoleRef:{pid:prop.id, item:it.id || "", bill:it.billId || ""}}});
       if(error) throw await fnErr(error); if(!data || data.error || !data.ok) throw new Error((data && data.error) || "MagicDoor didn't confirm the bill");
       done(data);
     }catch(e){ go.disabled = false; go.textContent = "Create in MagicDoor"; toast(e.message); }
@@ -21841,7 +21841,7 @@ async function mdAutoPass(force){
       const feeC = itemFeeC(it, prop);
       try{
         const res = await mdFn({mode:"billAdd", confirm:true, auto:true, claim:b.id, vendorId:pv.vendor.id, vendorName:pv.vendor.name, propertyId:x.property.id, unitId:shared && x.unit ? x.unit.id : "",
-          account:mdAccountGuess(it), amount:it.amount, adminFee:feeC / 100, memo:it.memo || "", billDate:it.date || todayISO(), dueDate:b.due || it.date || todayISO(), consoleRef:{pid:prop.id, item:it.id || "", bill:b.id, auto:true}});
+          account:mdAccountGuess(it), amount:it.amount, adminFee:feeC / 100, memo:it.memo || "", reference:b.billNo || "", billDate:it.date || todayISO(), dueDate:b.due || it.date || todayISO(), consoleRef:{pid:prop.id, item:it.id || "", bill:b.id, auto:true}});
         if(!res.ok) throw new Error("MagicDoor didn't confirm the bill");
         const live = mdFindBillItem(b.id); if(live) mdLinkMade(live.it, res);
         made.push(label + (res.feeError ? " (admin fee not added: " + res.feeError + ")" : ""));

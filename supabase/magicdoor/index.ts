@@ -189,8 +189,9 @@ async function mdPostBill(payload: Obj): Promise<Obj> {
   const t = await mdWriteToken();
   const post = (url: string) => fetch(url, { method: "POST", headers: { Authorization: "Bearer " + t, "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
   // MagicDoor moved bills to its accounting service; the old address answers 404 (nothing made there), so the new one is used
-  let r = await post(ACCOUNTING + "/vendor-bills");
-  if (r.status === 404 || r.status === 405) r = await post(API + "/company-app/vendors/bills");
+  // documented: POST services.magicdoor.com/accounting/company-portal/vendor-bills (vendor_bills:write + vendor_bills:read)
+  let r = await post(MD_SERVICES_ACCT + "/vendor-bills");
+  if (r.status === 404 || r.status === 405) r = await post(ACCOUNTING + "/vendor-bills");
   const txt = await r.text(); let j: Obj = {}; try { j = JSON.parse(txt); } catch { /* not JSON */ }
   if (!r.ok) { const errs = j.errors ? Object.entries(j.errors as Obj).map(([k, v]) => `${k}: ${[].concat(v as never).join(" ")}`).join("; ") : S(j.title || j.message || txt).slice(0, 300); throw new Error(`MagicDoor didn't take the bill (${r.status}): ${errs}`); }
   // the new bill's id (and its line ids, so the console links them and the sync never adds it twice)
@@ -233,11 +234,13 @@ async function billAddOnce(body: Obj, who: string) {
   const acct = accounts.find((a) => bare(a.name) === bare(S(body.account || "Repairs"))); if (!acct) throw new Error(`MagicDoor has no "${S(body.account)}" account`);
   const memo = S(body.memo).slice(0, 500) || "Repair";
   // the unit only when several rentals share one MagicDoor property; the admin fee bill never carries one (as PHD enters them)
-  const line = (aid: string, desc: string, amt: number, unit = unitId) => { const l: Obj = { chartOfAccountId: aid, propertyId, description: desc, amount: amt }; if (unit) l.unitId = unit; return l; };
+  // documented line fields: chartOfAccountId, amount, description (the property/unit is the bill's own context)
+  const line = (aid: string, desc: string, amt: number, _unit = unitId) => ({ chartOfAccountId: aid, description: desc.slice(0, 1000), amount: amt });
+  const reference = S(body.reference).slice(0, 150);
   const made: Obj = { vendor: vendor.name };
   // MagicDoor wants the property (or unit) on the bill itself as well as on each line
-  const where = (unit = unitId): Obj => unit ? { propertyId, unitId: unit } : { propertyId };
-  made.bill = await mdPostBill({ vendorId, billDate, dueDate, memo, companyBill: false, ...where(), lineItems: [line(acct.id, memo, amount)] });
+  const where = (unit = unitId): Obj => unit ? { unitId: unit } : { propertyId };
+  made.bill = await mdPostBill({ vendorId, billDate, dueDate, memo, companyBill: false, ...(reference ? { reference } : {}), ...where(), lineItems: [line(acct.id, memo, amount)] });
   if (fee > 0) {
     const phd = vendors.find((v) => /^phd property management$/i.test(v.name)), feeAcct = accounts.find((a) => /^10% admin fee$/i.test(bare(a.name)));
     if (phd && feeAcct) {
@@ -261,20 +264,21 @@ async function chargeAdd(body: Obj, who: string) {
   if (body.confirm !== true) throw new Error("Confirm the charge first");
   const leaseId = S(body.leaseId), amount = Math.round(Number(body.amount) * 100) / 100;
   if (!/^\d+$/.test(leaseId)) throw new Error("No MagicDoor lease for this rental");
-  if (!(amount > 0) || amount > 10000) throw new Error("The amount has to be between $0.01 and $10,000");
+  if (!(amount >= 1) || amount > 10000) throw new Error("MagicDoor charges have to be between $1.00 and $10,000");
   const lr = await mdGet(`/company-app/leases/${leaseId}`);
   if (lr.status !== 200) throw new Error(`MagicDoor answered ${lr.status} for that lease`);
   const lease = lr.body as Obj; if (B(lease.ended) || B(lease.draft)) throw new Error("That lease has ended in MagicDoor");
   const accounts: Obj[] = []; try { const r = await mdGet("/company-app/chart-of-accounts"); if (r.status === 200 && Array.isArray(r.body)) (r.body as Obj[]).forEach((a) => accounts.push(a)); } catch { /* "Others" by number */ }
   const want = S(body.account || "Others").toLowerCase();
-  const acct = accounts.find((a) => S(a.type).toLowerCase() === "revenue" && S(a.name).toLowerCase() === want) || accounts.find((a) => S(a.id) === "490000") || { id: "490000", name: "Others" };
+  const bareN = (n: unknown) => S(n).toLowerCase().replace(/^\d+\s*-\s*/, "").trim();
+  const acct = accounts.find((a) => S(a.type).toLowerCase() === "revenue" && bareN(a.name) === want) || accounts.find((a) => S(a.type).toLowerCase() === "revenue" && bareN(a.name) === "others");
+  if (!acct) throw new Error(`MagicDoor has no "${S(body.account || "Others")}" income account to charge to`);
   const date = D(body.date) || new Date().toISOString().slice(0, 10), desc = S(body.description).replace(/\s+/g, " ").trim().slice(0, 200) || "Charge";
   // MagicDoor's lease charge, as its ledger shows them (date, account, description, amount, company charge); names it doesn't use are ignored
-  const payload: Obj = { amount, description: desc, chartOfAccountId: S(acct.id), transactionDate: date, dueDate: date, date, companyCharge: body.companyCharge !== false };
+  const payload: Obj = { dueDate: date, billDate: date, amount, chartOfAccountId: S(acct.id), description: desc, companyCharge: body.companyCharge !== false };
   const t = await mdWriteToken();
   const post = (url: string) => fetch(url, { method: "POST", headers: { Authorization: "Bearer " + t, "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
-  let r = await post(`${API}/company-app/leases/${leaseId}/charges`);
-  if (r.status === 404 || r.status === 405) r = await post(`${ACCOUNTING}/leases/${leaseId}/charges`);
+  const r = await post(`${API}/company-app/leases/${leaseId}/charges`);   // documented: POST api.portal…/company-app/leases/{leaseId}/charges
   const txt = await r.text(); let j: Obj = {}; try { j = JSON.parse(txt); } catch { /* not JSON */ }
   if (!r.ok) { const errs = j.errors ? Object.entries(j.errors as Obj).map(([k, v]) => `${k}: ${[].concat(v as never).join(" ")}`).join("; ") : S(j.title || j.message || txt).slice(0, 300); throw new Error(`MagicDoor didn't take the charge (${r.status}): ${errs}`); }
   const id = S(j.id || (j.charge as Obj)?.id || j.chargeId);
@@ -426,12 +430,14 @@ async function listAll(path: string, onPage?: (body: Obj) => void, maxPages = 60
 
 // Vendor bills: MagicDoor moved them to its accounting service in Nov 2026 (accounting…/company-portal/vendor-bills);
 // the old portal address is tried only if the new one doesn't answer
+// documented: GET services.magicdoor.com/accounting/company-portal/vendor-bills (vendor_bills:read); the older hosts only as a fallback
 async function mdBillsList(onPage?: (body: Obj) => void): Promise<Obj[]> {
-  try { return await listAll("/vendor-bills?pageSize=100", onPage, 60, ACCOUNTING); }
-  catch (e) { try { return await listAll("/company-app/vendors/bills", onPage); } catch { throw e; } }
+  try { return await listAll("/vendor-bills?pageSize=100", onPage, 60, MD_SERVICES_ACCT); }
+  catch (e) { try { return await listAll("/vendor-bills?pageSize=100", onPage, 60, ACCOUNTING); } catch { try { return await listAll("/company-app/vendors/bills", onPage); } catch { throw e; } } }
 }
 async function mdBillGet(id: string) {
-  const r = await mdGet(`/vendor-bills/${id}`, ACCOUNTING);
+  let r = await mdGet(`/vendor-bills/${id}`, MD_SERVICES_ACCT); if (r.status === 200) return r;
+  r = await mdGet(`/vendor-bills/${id}`, ACCOUNTING);
   return r.status === 200 ? r : await mdGet(`/company-app/vendors/bills/${id}`);
 }
 // ---------- the allow-list: exactly what gets saved ----------
