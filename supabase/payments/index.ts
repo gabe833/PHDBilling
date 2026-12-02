@@ -1896,6 +1896,9 @@ async function chatSend(space: string, msg: Obj, thread = ""): Promise<Obj> {
   if (thread) msg = { ...msg, thread: { name: thread } };
   return chatApi("POST", `${space}/messages${thread ? "?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" : ""}`, msg);
 }
+// a group chat (e.g. Gabe + Peter + the app): when set, every approval card goes there instead of the approver's DM
+const groupSpace = async () => S(await getSetting("gchat_group"));
+const isDm = (sp: Obj) => sp.type === "DM" || sp.spaceType === "DIRECT_MESSAGE" || !!sp.singleUserBotDm;
 async function chatDM(email: string, text: string): Promise<Obj | null> { const sp = await dmSpace(email); if (!sp) return null; try { return await chatSend(sp, { text }); } catch (e) { console.error(e); return null; } }
 // Google signs every request it sends to the app; anything else is refused
 const jwkCache: Obj = {};
@@ -1953,7 +1956,7 @@ async function apSend(body: Obj, by: string): Promise<Obj> {
   const aps = (await approvers()).filter((e) => e !== by), to = S(body.approver).toLowerCase() || aps[0];
   if (!to || !aps.includes(to)) throw new Error("Add an approver other than yourself (Payments setup → approvers)");
   const from = S(body.payFrom), pf = await payFrom(), acct = pf.find((m) => m.id === from); if (!acct) throw new Error("Pick the account to pay from");
-  const space = await dmSpace(to); if (!space) throw new Error(`${to} hasn't added the PHD approvals app in Google Chat yet`);
+  const grp = await groupSpace(), space = grp || await dmSpace(to); if (!space) throw new Error(`${to} hasn't added the PHD approvals app in Google Chat yet (or add the app to a group chat with both of you)`);
   const ids = ((body.billIds || []) as unknown[]).map(S).filter(Boolean);
   if (!ids.length) throw new Error("No bills picked"); if (ids.length > AP_MAX) throw new Error(`Up to ${AP_MAX} bills per approval card — send the rest separately`);
   const [map, vendors, props] = [await nkMap(), await vendorsList(), new Map<string, Obj>()];
@@ -1970,7 +1973,7 @@ async function apSend(body: Obj, by: string): Promise<Obj> {
     items.push({ billId: id, nickelBillId: b.nickel.billId, vendor: S(b.vendor), amountC: cents(b.amount), due: S(b.due), memo: S(b.memo).slice(0, 100), property: S((props.get(b.propertyId) || {}).name), invoiceUrl: /^https:\/\//.test(S((b.receipt || {}).url)) ? S(b.receipt.url) : "", payoutLabel: S(pay0.label) || (pay0.type === "CHECK" ? "a paper check" : "bank ····" + S(pay0.last4)), check: pay0.type === "CHECK", snap: apSnap(b, nv), state: "pending" });
   }
   const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16), now = new Date();
-  const a: Obj = { id, by, byName: S(body.byName).slice(0, 60) || by, approver: to, from, fromLabel: acct.label.replace(/ · \$[\d,.]+ available$/, ""), byDue: body.byDue === true, items, status: "open", createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + AP_DAYS * 864e5).toISOString(), space, questions: [], log: [{ at: now.toISOString(), by, did: "sent" }] };
+  const a: Obj = { id, by, byName: S(body.byName).slice(0, 60) || by, approver: to, from, fromLabel: acct.label.replace(/ · \$[\d,.]+ available$/, ""), byDue: body.byDue === true, items, status: "open", group: !!grp, createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + AP_DAYS * 864e5).toISOString(), space, questions: [], log: [{ at: now.toISOString(), by, did: "sent" }] };
   const msg = await chatSend(space, { text: apText(a), cardsV2: apCard(a) });
   a.message = S(msg.name); a.thread = S((msg.thread || {}).name);
   await apSave(a); await apIndexAdd(id);
@@ -2002,8 +2005,9 @@ async function apReply(body: Obj, by: string): Promise<Obj> {
 async function apStatus(email: string): Promise<Obj> {
   const aps = await approvers(), ps = await payers(), sa = gSA();
   const out: Obj = { chat: !!(sa && sa.client_email), appEmail: sa ? S(sa.client_email) : "", ai: !!Deno.env.get("ANTHROPIC_API_KEY"), endpoint: GCHAT_URL, canSend: ps.includes(email), approvers: [] as Obj[] };
-  for (const e of aps.filter((x) => x !== email)) out.approvers.push({ email: e, ready: out.chat ? !!(await dmSpace(e)) : false });
-  out.me = { email, ready: out.chat ? !!(await dmSpace(email)) : false };
+  out.group = out.chat ? !!(await groupSpace()) : false;
+  for (const e of aps.filter((x) => x !== email)) out.approvers.push({ email: e, ready: out.chat ? (out.group || !!(await dmSpace(e))) : false });
+  out.me = { email, ready: out.chat ? (out.group || !!(await dmSpace(email))) : false };
   return out;
 }
 
@@ -2037,7 +2041,7 @@ async function apExecute(id: string): Promise<void> {
     const sent = go.filter((x: Obj) => ["paying", "paid", "nickel-approval"].includes(x.state)), bad = go.filter((x: Obj) => !["paying", "paid", "nickel-approval"].includes(x.state));
     const sum = `${sent.length ? `Paid ${sent.length} of ${go.length} (${money(sent.reduce((t: number, x: Obj) => t + x.amountC, 0))}) from ${a.fromLabel}.` : "Nothing was paid."}${bad.map((x: Obj) => ` ${x.vendor} ${money(x.amountC)}: ${AP_STATE[x.state] || x.state}${x.why ? " (" + x.why + ")" : ""}.`).join("")}${sent.some((x: Obj) => x.state === "nickel-approval") ? " Nickel routed some for its own approval — approve them in Nickel." : ""}`;
     await chatSend(a.space, { text: sum }, a.thread).catch(() => {});
-    await chatDM(a.by, `Peter's approval: ${sum}`);
+    if (!a.group) await chatDM(a.by, `Peter's approval: ${sum}`);
   } finally { await delSetting(lockK).catch(() => {}); }
 }
 
@@ -2102,6 +2106,10 @@ End your reply with the line HANDOFF: yes if ${a.by} should answer this (a judgm
   if (answer) await chatSend(a.space, { text: `🤖 *AI answer* (it can only look things up — ${a.byName || a.by} sees your question too):\n${answer}` }, a.thread).catch(() => {});
   else await chatSend(a.space, { text: `Your question went to ${a.byName || a.by}.` }, a.thread).catch(() => {});
   const fresh = (await apGet(id)) || a; const fq = fresh.questions[qi]; if (fq) { fq.ai = answer; fq.handoff = handoff; }
+  if (a.group) {   // both people are in the chat: the sender answers right in the thread
+    if (handoff) await chatSend(a.space, { text: `${a.byName || a.by}, this one's for you — reply in this thread.` }, a.thread).catch(() => {});
+    const g = (await apGet(id)) || a; const gq = g.questions[qi]; if (gq) { gq.ai = answer; gq.handoff = handoff; } await apSave(g); return;
+  }
   const dm = await chatDM(a.by, `${a.approver} asked about the approval (${apText(a)}):\n“${q.text}”\n${answer ? `AI answered${handoff ? " (and says you should answer)" : ""}:\n${answer}\n` : "The AI couldn't answer.\n"}Reply in this thread and it goes to ${a.approver}.`);
   if (dm && fq) { fq.askerThread = S((dm.thread || {}).name); }
   await apSave(fresh);
@@ -2111,13 +2119,22 @@ End your reply with the line HANDOFF: yes if ${a.by} should answer this (a judgm
 async function chatEvent(ev: Obj): Promise<Obj> {
   const email = S((ev.user || {}).email).toLowerCase(), space = ev.space || {}, type = S(ev.type);
   if (type === "ADDED_TO_SPACE") {
-    if (email && (space.type === "DM" || space.spaceType === "DIRECT_MESSAGE" || space.singleUserBotDm)) await setSetting("gchat_dm:" + email, S(space.name));
+    if (email && space.name && !isDm(space)) {   // a group chat: only someone who sends or approves payments can point approvals here
+      if (!(await payers()).includes(email) && !(await approvers()).includes(email)) return { text: "Only people who send or approve payments can add this app to a chat." };
+      await setSetting("gchat_group", S(space.name));
+      return { text: "Bill approvals from the PHD console will be posted here from now on. Only the approver can tap Approve or Decline; anyone here can see them and answer questions in the thread." };
+    }
+    if (email && isDm(space)) await setSetting("gchat_dm:" + email, S(space.name));
     return { text: "Hi! This is where bill approvals from the PHD console come in. Each one has Approve and Decline buttons, and you can ask a question about any of them." };
   }
-  if (type === "REMOVED_FROM_SPACE") { if (email) await delSetting("gchat_dm:" + email).catch(() => {}); return {}; }
+  if (type === "REMOVED_FROM_SPACE") {
+    if (space.name && S(space.name) === await groupSpace()) await delSetting("gchat_group").catch(() => {});
+    else if (email && isDm(space)) await delSetting("gchat_dm:" + email).catch(() => {});
+    return {};
+  }
   if (type === "MESSAGE") {
     // a DM to the app also tells us where to post that person's cards (in case the "added" event was missed)
-    if (email && (space.type === "DM" || space.spaceType === "DIRECT_MESSAGE" || space.singleUserBotDm) && space.name && !(await getSetting("gchat_dm:" + email))) await setSetting("gchat_dm:" + email, S(space.name));
+    if (email && isDm(space) && space.name && !(await getSetting("gchat_dm:" + email))) await setSetting("gchat_dm:" + email, S(space.name));
     // the sender answering a question: a reply in the thread of the question message goes to the approver
     const th = S(((ev.message || {}).thread || {}).name), text = S((ev.message || {}).argumentText || (ev.message || {}).text).trim();
     if (th && text) for (const id of (await apIndex()).slice(0, 40)) {
@@ -2152,7 +2169,7 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   if (!a.items.some((x: Obj) => ["pending", "approving"].includes(x.state))) a.status = "done";
   await apSave(a);
   if (yes) later(apExecute(a.id));
-  else { for (const x of which) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === a.id) d.approval = { ...d.approval, status: "declined" }; }).catch(() => {}); later(chatDM(a.by, `${a.approver} declined: ${which.map((x: Obj) => `${x.vendor} ${money(x.amountC)}`).join(", ")}.`)); }
+  else { for (const x of which) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === a.id) d.approval = { ...d.approval, status: "declined" }; }).catch(() => {}); const msg = `${a.approver} declined: ${which.map((x: Obj) => `${x.vendor} ${money(x.amountC)}`).join(", ")}.`; later(a.group ? chatSend(a.space, { text: msg }, a.thread) : chatDM(a.by, msg)); }
   return upd();
 }
 async function chatHandle(req: Request): Promise<Response> {

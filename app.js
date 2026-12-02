@@ -10057,8 +10057,9 @@ function paySetupInto(v){
     ac.querySelector(".card-b").innerHTML = `
       ${line(r.chat, r.chat ? `Chat app connected (${esc(r.appEmail)})` : "Connect the Chat app: save its service account key as the GCHAT_SA secret")}
       ${line(r.ai, r.ai ? "AI answers on (Claude Haiku)" : "AI answers: save an Anthropic API key as the ANTHROPIC_API_KEY secret")}
-      ${(r.approvers || []).length ? (r.approvers || []).map(x => line(x.ready, x.ready ? `${esc(x.email)} has the app — approvals can go to them` : `${esc(x.email)} needs to open the PHD approvals app in Google Chat once`)).join("") : line(false, "Add an approver other than you")}
-      ${line(r.me && r.me.ready, r.me && r.me.ready ? "You have the app (results and questions come to you)" : "Open the app in Google Chat yourself too, so results and questions reach you")}
+      ${r.group ? line(true, "Approvals post in your group chat with the app") : ""}
+      ${(r.approvers || []).length ? (r.approvers || []).map(x => line(x.ready, r.group ? `${esc(x.email)} approves in the group chat` : x.ready ? `${esc(x.email)} has the app — approvals can go to them` : `${esc(x.email)} needs to open the PHD approvals app in Google Chat once`)).join("") : line(false, "Add an approver other than you")}
+      ${r.group ? "" : line(r.me && r.me.ready, r.me && r.me.ready ? "You have the app (results and questions come to you)" : "Open the app in Google Chat yourself too, so results and questions reach you")}
       <label class="fld" style="margin-top:10px"><span>Chat app's HTTP endpoint URL</span><input type="text" readonly value="${esc(r.endpoint)}" onclick="this.select()"></label>
       <p class="help" style="margin:0">Send bills for approval from Bills → Pay with Nickel → “Send to … for approval”.</p>`;
   }).catch(e => { ac.querySelector(".card-b").innerHTML = `<p class="muted">${esc(e.message)}</p>`; });
