@@ -22001,3 +22001,137 @@ function dsNormalize(){
   });
 }
 if(typeof render === "function"){ const dsRender0 = render; render = function(){ const r = dsRender0.apply(this, arguments); try{ dsNormalize(); }catch(e){} return r; }; }
+
+/* =====================================================================
+   MAGICDOOR CORRECTIONS — what the console did that MagicDoor's books
+   don't show yet, sent as "manual" records (MagicDoor's API: a payment
+   made outside it; no money moves). Each one is checked first, chosen
+   by a person, and can never be sent twice.
+     1. owner payouts the console sent through Nickel → owner distributions
+     2. bills the console paid through Nickel → marked paid in MagicDoor
+     3. duplicate bills in MagicDoor (same vendor, date, amount, memo and
+        rental, nothing paid on them) → the extra copy deleted
+   ===================================================================== */
+const MDFIX = {busy:false, tab:"pay", sel:{}, done:{}};
+function mdOwnerOf(mpId){
+  const p = (S.md.properties || []).find(x => x.id === mpId); const own = (p && p.owners) || [];
+  if(own.length === 1) return {id:own[0].id};
+  if(own.length > 1) return {many:own.length};
+  const d = [...(S.md.distributions || [])].reverse().find(x => (x.lines || []).some(l => l.propertyId === mpId) && x.ownerId);
+  return d ? {id:d.ownerId} : {};
+}
+function mdFixPayouts(){
+  const out = [], dists = S.md.distributions || [], nick = r => /nickel/i.test(String((r.paidOut || {}).method || "") + String((r.paidOut || {}).by || ""));
+  Object.values(pmState().rows).forEach(r => {
+    if(r.deleted || r.month < "2026-10" || !r.paidOut || !nick(r) || r.paidOut.pending || r.paidOut.scheduled || r.paidOut.mdRecorded) return;
+    const amtC = cents(r.paidOut.amount); if(amtC < 100) return;
+    const p = pmProp(r.propertyId), x = p && mdFor(p.id); if(!p) return;
+    const base = {key:`${r.month}|${r.propertyId}`, r, p, amtC, date:String(r.paidOut.date || "").slice(0, 10), month:r.month};
+    if(!x || !x.property){ out.push(Object.assign(base, {skip:"not linked to MagicDoor"})); return; }
+    const mp = x.property.id, own = mdOwnerOf(mp), ref = `${String(r.paidOut.ref || "NICKEL").replace(/\s+/g, "").slice(0, 40)}|${r.month}|${mp}`;
+    if(dists.some(d => String(d.memo || "").includes(String(r.paidOut.ref || "~~")) && (d.lines || []).some(l => l.propertyId === mp))) return;   // already recorded from here
+    const d0 = PMCore.dayNum(base.date);
+    const near = dists.filter(d => (d.lines || []).some(l => l.propertyId === mp) && Math.abs(PMCore.dayNum(d.date) - d0) <= 7);
+    const same = near.find(d => (d.lines || []).some(l => l.propertyId === mp && cents(l.amount) === amtC));
+    Object.assign(base, {mp, ownerId:own.id || "", ref, near:near.map(d => `${fdateS(d.date)} ${usd(cents(d.total))}${d.memo ? " · " + d.memo : ""}`), same:!!same});
+    if(!own.id) base.skip = own.many ? `${own.many} owners on the MagicDoor property — record it there` : "no MagicDoor owner found";
+    // MagicDoor already has a payout this size within a week: most often it IS this payment (recorded there before) — show,
+    // but only send it on purpose (2018 Riverview, Oct 2026: MagicDoor paid Oct 14 AND Nickel paid Oct 16 — a real second payment)
+    if(same) base.warn = `MagicDoor already shows ${usd(amtC)} on ${fdateS(same.date)} — only send this if it was a second payment`;
+    out.push(base);
+  });
+  return out.sort((a, b) => b.month.localeCompare(a.month) || a.p.name.localeCompare(b.p.name, undefined, {numeric:true}));
+}
+function mdFixBills(){
+  const out = [], byId = new Map((S.md.bills || []).map(b => [String(b.id), b])), byLine = new Map();
+  (S.md.bills || []).forEach(b => (b.lines || []).forEach(l => byLine.set(String(l.id), b)));
+  billList().forEach(b => {
+    if(b.status !== "paid" || !b.pay || !/nickel/i.test(String(b.pay.method || ""))) return;
+    const f = mdFindBillItem(b.id); if(!f) return; const it = f.it;
+    const mb = byId.get(String(it.mdBill || (it.mdAdded && it.mdAdded.billId) || "")) || byLine.get(String(it.mdLine || "")); if(!mb || !(mb.owed > 0)) return;
+    if(b.mdSettled) return;
+    out.push({key:"b:" + b.id, b, mb, amtC:Math.min(cents(mb.owed), cents(b.amount)), date:String(b.pay.date || "").slice(0, 10), prop:(pmProp(b.propertyId) || {}).name || ""});
+  });
+  return out;
+}
+function mdFixDupes(){
+  const linked = new Set(); Object.values(pmState().rows).forEach(r => (r.repairItems || []).forEach(it => { [it.mdBill, it.mdLine, it.mdAdded && it.mdAdded.billId].forEach(x => x && linked.add(String(x))); }));
+  const g = {}, out = [];
+  (S.md.bills || []).forEach(b => { const k = [mdVendorLoose(b.vendor), b.date, cents(b.total), String(b.memo || "").trim().toLowerCase(), (b.lines || []).map(l => l.propertyId + ":" + cents(l.amount)).sort().join(",")].join("|"); (g[k] = g[k] || []).push(b); });
+  Object.values(g).filter(a => a.length > 1).forEach(a => {
+    const keep = a.find(b => linked.has(String(b.id)) || (b.lines || []).some(l => linked.has(String(l.id)))) || [...a].sort((x, y) => String(x.created).localeCompare(y.created))[0];
+    a.filter(b => b !== keep).forEach(b => {
+      const linkedToo = linked.has(String(b.id)) || (b.lines || []).some(l => linked.has(String(l.id)));
+      const p = (S.md.properties || []).find(x => x.id === ((b.lines || [])[0] || {}).propertyId);
+      out.push({key:"d:" + b.id, b, keep, prop:p ? p.name : "", skip:linkedToo ? "linked to a console bill — check by hand" : !(Math.abs(b.owed - b.total) < 0.005) ? "has a payment on it in MagicDoor — delete it there" : ""});
+    });
+  });
+  return out.sort((a, b) => String(b.b.date).localeCompare(a.b.date));
+}
+async function mdFixSend(kind, rows){
+  if(MDFIX.busy) return; MDFIX.busy = true; const ok = [], bad = [];
+  try{
+    for(const x of rows){
+      try{
+        if(kind === "pay"){
+          await mdFn({mode:"distRecord", confirm:true, ownerId:x.ownerId, propertyId:x.mp, amount:x.amtC / 100, date:x.date, ref:x.ref, memo:`Paid through Nickel from the PHD console · ${x.r.paidOut.ref || ""} · ${monthLabel(x.month)}`.slice(0, 250), consoleRef:x.key});
+          snapshot(); const r = pmState().rows[x.key]; if(r && r.paidOut){ r.paidOut.mdRecorded = {at:new Date().toISOString(), by:(typeof Cloud !== "undefined" && Cloud.email) || ""}; pmTouch(r); } commit();
+          ok.push(`${x.p.name} ${usd(x.amtC)} (${monthLabel(x.month)})`);
+        } else if(kind === "bill"){
+          await mdFn({mode:"billSettle", confirm:true, billId:x.mb.id, amount:x.amtC / 100, date:x.date, ref:(x.b.pay.paymentId || x.b.id), consoleRef:x.b.id});
+          snapshot(); const b = billById(x.b.id); if(b){ b.mdSettled = {at:new Date().toISOString(), billId:x.mb.id}; billSave(b, false); } commit();
+          ok.push(`${x.b.vendor} ${usd(x.amtC)} · ${x.prop}`);
+        } else {
+          await mdFn({mode:"billDelete", confirm:true, billId:x.b.id, keep:x.keep.id, why:"duplicate of " + x.keep.id + " (same vendor, date, amount, memo, rental)"});
+          ok.push(`${x.b.vendor} ${usd(cents(x.b.total))} · ${fdateS(x.b.date)}`);
+        }
+        MDFIX.done[x.key] = true;
+      }catch(e){ bad.push(`${x.p ? x.p.name : x.b.vendor}: ${e.message}`); }
+    }
+  } finally { MDFIX.busy = false; MDFIX.sel = {}; }
+  if(ok.length && typeof actLog === "function") actLog("rentals", `MagicDoor corrections sent (${kind === "pay" ? "owner payouts recorded" : kind === "bill" ? "bills marked paid" : "duplicates deleted"}): ${ok.join("; ")}`, {side:"pm"});
+  toast(`${ok.length} sent to MagicDoor${bad.length ? ` · ${bad.length} didn't: ${bad[0]}` : ""}`, !bad.length);
+  render();
+}
+function mdFixCard(v){
+  const lists = {pay:mdFixPayouts().filter(x => !MDFIX.done[x.key]), bill:mdFixBills().filter(x => !MDFIX.done[x.key]), dup:mdFixDupes().filter(x => !MDFIX.done[x.key])};
+  const T = MDFIX.tab, L = lists[T];
+  const card = elm("div", "card md-fix");
+  const tabs = [["pay", "Owner payouts", lists.pay.filter(x => !x.skip && !x.warn).length], ["bill", "Bills paid in Nickel", lists.bill.length], ["dup", "Duplicates in MagicDoor", lists.dup.filter(x => !x.skip).length]];
+  const sendable = L.filter(x => !x.skip);
+  const rowHTML = x => {
+    const on = !!MDFIX.sel[x.key], dis = x.skip ? "disabled" : "";
+    if(T === "pay") return `<tr><td class="nw"><input type="checkbox" data-mf="${esc(x.key)}" ${on ? "checked" : ""} ${dis}></td><td><div class="item-t">${esc(x.p.name)}</div><div class="item-s">${esc(monthLabel(x.month))} payout · ${esc(x.r.paidOut.ref || "")}</div></td>
+      <td class="nw">${esc(fdateS(x.date))}</td><td class="r num"><b>${usd(x.amtC)}</b></td>
+      <td>${x.skip ? `<span class="tag grey">${esc(x.skip)}</span>` : x.warn ? `<span class="tag gold" title="${esc(x.near.join(" · "))}">${esc(x.warn)}</span>` : x.near.length ? `<span class="muted" style="font-size:12px">MagicDoor that week: ${esc(x.near.join(" · "))}</span>` : `<span class="tag acc">Not in MagicDoor</span>`}</td></tr>`;
+    if(T === "bill") return `<tr><td class="nw"><input type="checkbox" data-mf="${esc(x.key)}" ${on ? "checked" : ""}></td><td><div class="item-t">${esc(x.b.vendor)}</div><div class="item-s">${esc(x.prop)} · ${esc(x.b.memo || "")}</div></td>
+      <td class="nw">paid ${esc(fdateS(x.date))}</td><td class="r num"><b>${usd(x.amtC)}</b></td><td><span class="tag gold">Unpaid in MagicDoor (${usd(cents(x.mb.owed))} due)</span></td></tr>`;
+    return `<tr><td class="nw"><input type="checkbox" data-mf="${esc(x.key)}" ${on ? "checked" : ""} ${dis}></td><td><div class="item-t">${esc(x.b.vendor)}</div><div class="item-s">${esc(x.prop)} · ${esc(x.b.memo || "")}</div></td>
+      <td class="nw">${esc(fdateS(x.b.date))}</td><td class="r num"><b>${usd(cents(x.b.total))}</b></td><td>${x.skip ? `<span class="tag grey">${esc(x.skip)}</span>` : `<span class="muted" style="font-size:12px">keeps the copy made ${esc(String(x.keep.created || "").slice(0, 10))}</span>`}</td></tr>`;
+  };
+  const nSel = sendable.filter(x => MDFIX.sel[x.key]).length;
+  const what = {pay:"Records each payout in MagicDoor as an owner distribution paid outside it (manual, from the Nickel Rental Income account) — no money moves. MagicDoor's owner balance then matches what the owner was actually paid.",
+    bill:"Marks each bill paid in MagicDoor (a manual payment, from the Nickel Rental Income account) — no money moves.",
+    dup:"Deletes the extra copy in MagicDoor (it keeps them as deleted). Only copies with nothing paid on them; the copy linked to a console bill is always the one kept."}[T];
+  card.innerHTML = `<div class="card-h"><h3>Corrections to send to MagicDoor</h3><span class="tag ${tabs.some(t => t[2]) ? "gold" : "green"}">${tabs.reduce((a, t) => a + t[2], 0)} to send</span></div>
+    <div style="padding:12px 20px 0"><div class="sc-seg">${tabs.map(([k, l, n]) => `<button data-mft="${k}" class="${T === k ? "on" : ""}">${l} <span>${n}</span></button>`).join("")}</div>
+      <p class="help" style="margin:10px 0 0">${what}</p></div>
+    ${L.length ? `<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th style="width:28px"><input type="checkbox" id="mfAll" ${nSel && nSel === sendable.filter(x => !x.warn).length ? "checked" : ""}></th><th>${T === "pay" ? "Rental" : "Bill"}</th><th>Date</th><th class="r">Amount</th><th>MagicDoor</th></tr></thead><tbody>${L.filter(x => !x.warn).slice(0, 120).map(rowHTML).join("")}
+        ${L.some(x => x.warn) ? `<tr><td colspan="5" style="background:var(--ds-head)"><a href="#" id="mfSame">${MDFIX.showSame ? "Hide" : "Show"} ${L.filter(x => x.warn).length} that MagicDoor already shows a payout for</a> <span class="muted" style="font-size:12px">— open only to record a second payment (a double payout)</span></td></tr>${MDFIX.showSame ? L.filter(x => x.warn).map(rowHTML).join("") : ""}` : ""}</tbody></table></div>
+      <div style="display:flex;align-items:center;gap:10px;padding:14px 20px;border-top:1px solid var(--ds-line-2)"><span class="muted" style="font-size:12.5px">${nSel} selected${T === "pay" ? " · " + usd(sendable.filter(x => MDFIX.sel[x.key]).reduce((a, x) => a + x.amtC, 0)) : ""}</span>
+        <button class="btn primary" id="mfGo" style="margin-left:auto" ${nSel && !MDFIX.busy ? "" : "disabled"}>${MDFIX.busy ? "Sending…" : T === "pay" ? `Record ${nSel || ""} in MagicDoor` : T === "bill" ? `Mark ${nSel || ""} paid in MagicDoor` : `Delete ${nSel || ""} in MagicDoor`}</button></div>`
+      : `<div class="empty"><b>Nothing to send</b><p>MagicDoor already matches the console here.</p></div>`}`;
+  v.appendChild(card);
+  card.querySelectorAll("[data-mft]").forEach(b => b.onclick = () => { MDFIX.tab = b.dataset.mft; MDFIX.sel = {}; render(); });
+  card.querySelectorAll("[data-mf]").forEach(c => c.onchange = () => { MDFIX.sel[c.dataset.mf] = c.checked; render(); });
+  const sm = card.querySelector("#mfSame"); if(sm) sm.onclick = e => { e.preventDefault(); MDFIX.showSame = !MDFIX.showSame; render(); };
+  const all = card.querySelector("#mfAll"); if(all) all.onchange = () => { sendable.filter(x => !x.warn).forEach(x => MDFIX.sel[x.key] = all.checked); render(); };
+  const go = card.querySelector("#mfGo"); if(go) go.onclick = () => {
+    const rows = sendable.filter(x => MDFIX.sel[x.key]); if(!rows.length) return;
+    const warned = rows.filter(x => x.warn);
+    const sum = T === "pay" ? `Record ${rows.length} Nickel owner payout${rows.length === 1 ? "" : "s"} (${usd(rows.reduce((a, x) => a + x.amtC, 0))}) in MagicDoor as distributions paid outside it?` : T === "bill" ? `Mark ${rows.length} bill${rows.length === 1 ? "" : "s"} paid in MagicDoor?` : `Delete ${rows.length} duplicate bill${rows.length === 1 ? "" : "s"} in MagicDoor?`;
+    if(!confirm(`${sum}\n\nNo money moves.${warned.length ? `\n\n${warned.length} of them already have a payout that size in MagicDoor that week:\n${warned.map(x => "• " + x.p.name + " — " + x.warn).join("\n")}\nOnly continue if those were second payments.` : ""}`)) return;
+    mdFixSend(T, rows);
+  };
+}
+{ const pgPmMd1 = pgPmMd; pgPmMd = function(){ pgPmMd1.apply(this, arguments); try{ if(mdReady()) mdFixCard($("#view")); }catch(e){ console.error("md corrections:", e); } }; }

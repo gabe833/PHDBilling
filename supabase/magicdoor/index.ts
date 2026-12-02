@@ -332,8 +332,14 @@ async function distRecord(body: Obj, who: string) {
 // a vendor bill the console paid through Nickel, marked paid in MagicDoor (a manual settlement — no money moves)
 async function billSettle(body: Obj, who: string) {
   if (body.confirm !== true) throw new Error("Confirm it first");
-  const billId = S(body.billId), vendorId = S(body.vendorId), amount = Math.round(Number(body.amount) * 100) / 100, date = D(body.date), ref = refOk(body.ref);
-  if (!/^\d+$/.test(billId) || !/^\d+$/.test(vendorId)) throw new Error("Missing the MagicDoor bill or vendor");
+  const billId = S(body.billId), amount = Math.round(Number(body.amount) * 100) / 100, date = D(body.date), ref = refOk(body.ref);
+  if (!/^\d+$/.test(billId)) throw new Error("Missing the MagicDoor bill");
+  // the bill's own vendor and what's still due on it, read from MagicDoor (documented GET …/vendor-bills/{id})
+  const g = await mdBillGet(billId); if (g.status !== 200) throw new Error(`MagicDoor answered ${g.status} for that bill`);
+  const gb = (g.body || {}) as Obj, vendorId = S(gb.vendorId), due = Number(gb.dueAmount);
+  if (!/^\d+$/.test(vendorId)) throw new Error("MagicDoor didn't say which vendor the bill is for");
+  if (Number.isFinite(due) && due <= 0) throw new Error("MagicDoor already shows that bill paid");
+  if (Number.isFinite(due) && amount > due + 0.001) throw new Error(`MagicDoor shows only $${due.toFixed(2)} still due on that bill`);
   if (!(amount > 0)) throw new Error("No amount");
   if (!date || date > new Date().toISOString().slice(0, 10)) throw new Error("The payment date has to be today or earlier");
   if (!(await mdClaimKey("mdsettle:" + billId))) throw new Error("This bill was already marked paid from the console");
