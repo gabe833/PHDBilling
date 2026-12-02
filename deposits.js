@@ -128,10 +128,11 @@ function dMdCard(v){
   const c = elm("div", "card"); c.style.marginTop = "14px";
   c.innerHTML = `<div class="card-h"><h3>MagicDoor check</h3><span class="tag gold">${diffs.length} to look at</span></div>
     <p class="help" style="padding:0 16px">The ledger compared with each rental's current lease in MagicDoor. Nothing changes until you pick an action.</p>
-    <div class="tbl-wrap"><table class="tbl"><tbody>${diffs.map((d, i) => `<tr><td><b>${esc(d.p.name)}</b><div class="item-s">MagicDoor: ${esc(d.mdNames || "—")} · ${usd(d.mdC)} paid · lease from ${esc(fdateS(d.L.start))}</div></td>
+    <div class="tbl-wrap"><table class="tbl"><tbody>${diffs.map((d, i) => `<tr ${i >= 5 && !S.ui.dpMdAll ? 'hidden' : ""}><td><b>${esc(d.p.name)}</b><div class="item-s">MagicDoor: ${esc(d.mdNames || "—")} · ${usd(d.mdC)} paid · lease from ${esc(fdateS(d.L.start))}</div></td>
       <td>${d.kind === "missing" ? `<span class="muted">No deposit held here in the ledger</span>` : `Ledger says <b>${esc(d.rec.names || "—")}</b> · ${usd(C(d.rec.amount))}`}</td>
-      <td class="r nw">${d.kind === "missing" ? `<button class="btn sm" data-mdadd="${i}">Add ${usd(d.mdC)} from MagicDoor</button>` : `<button class="btn sm" data-mdnm="${i}" title="The ledger's names are an earlier tenant's typo or old import">Use MagicDoor's names</button> <button class="btn sm ghost" data-mdold="${i}" title="Those tenants moved out: start their move-out and add the new lease's deposit">They moved out</button>`}</td></tr>`).join("")}</tbody></table></div>`;
+      <td class="r nw">${d.kind === "missing" ? `<button class="btn sm" data-mdadd="${i}">Add ${usd(d.mdC)} from MagicDoor</button>` : `<button class="btn sm" data-mdnm="${i}" title="The ledger's names are an earlier tenant's typo or old import">Use MagicDoor's names</button> <button class="btn sm ghost" data-mdold="${i}" title="Those tenants moved out: start their move-out and add the new lease's deposit">They moved out</button>`}</td></tr>`).join("")}</tbody></table></div>${diffs.length > 5 ? `<div style="padding:10px 20px;border-top:1px solid var(--ds-line-2)"><a href="#" id="dpMdMore">${S.ui.dpMdAll ? "Show fewer" : `Show all ${diffs.length}`}</a></div>` : ""}`;
   v.appendChild(c);
+  const more = c.querySelector("#dpMdMore"); if(more) more.onclick = e => { e.preventDefault(); S.ui.dpMdAll = !S.ui.dpMdAll; render(); };
   const nm = s => String(s || "").replace(/,\s*/g, " / ");
   c.querySelectorAll("[data-mdadd]").forEach(b => b.onclick = () => { const d = diffs[+b.dataset.mdadd];
     if(!confirm(`Add ${usd(d.mdC)} held for ${d.mdNames} at ${d.p.name} (MagicDoor's lease from ${fdateS(d.L.start)})?`)) return;
