@@ -372,7 +372,8 @@ async function plan(billIds: string[], email: string) {
     const v = vendorOf(vendors, b), nv = v ? (map.vendors || {})[v.id] || {} : {};
     if (!v || !nv.id) { out.push({ id, vendorId: v ? v.id : "", need: "vendor", why: `${b.vendor} isn't in Nickel yet` }); continue; }
     if (!(nv.payout || []).length) { out.push({ id, vendorId: v.id, need: "details", why: nv.requested ? `Waiting for ${b.vendor} to fill in Nickel's bank-details form (sent ${S(nv.requested).slice(0, 10)})` : `${b.vendor} has no bank account or check address in Nickel` }); continue; }
-    out.push({ id, vendorId: v.id, need: b.nickel && b.nickel.billId ? "" : "bill", delivery: nv.payout[0].label });
+    if (!bankOf(nv)) { out.push({ id, vendorId: v.id, need: "details", why: nv.requested ? `Waiting for ${b.vendor} to add their bank in Nickel (asked ${S(nv.requested).slice(0, 10)}) — PHD doesn't pay by check` : `${b.vendor} has only a check address in Nickel — PHD doesn't pay by check; ask them for their bank details` }); continue; }
+    out.push({ id, vendorId: v.id, need: b.nickel && b.nickel.billId ? "" : "bill", delivery: bankOf(nv)!.label });
   }
   return { bills: out, payFrom: pf, payers: ps, canPay: ps.includes(email) };
 }
@@ -418,10 +419,11 @@ async function payBillsCore(ids: string[], from: string, byDue: boolean, by: str
     const b = await docData("pm_bill", id);
     if (!b || b.status !== "open" || !(b.nickel && b.nickel.billId)) { per[id] = { state: "skipped", why: !b ? "bill not found" : b.status !== "open" ? "already paid or in progress" : "not in Nickel" }; continue; }
     const v = vendorOf(vendors, b), nv = v && (map.vendors || {})[v.id];
-    if (!nv || !nv.id || !(nv.payout || []).length) { per[id] = { state: "skipped", why: "no bank or payout on file in Nickel" }; continue; }
-    const row: Obj = { billId: b.nickel.billId, vendorId: nv.id, merchantPaymentMethodId: from, vendorPayoutMethodId: nv.payout[0].id };
+    const bank = nv && nv.id ? bankOf(nv) : null;
+    if (!bank) { per[id] = { state: "skipped", why: "no bank account in Nickel (PHD doesn't pay by check) — request the vendor's bank details" }; continue; }
+    const row: Obj = { billId: b.nickel.billId, vendorId: nv.id, merchantPaymentMethodId: from, vendorPayoutMethodId: bank.id };
     if (byDue && b.due && b.due > today()) row.arrivalDate = b.due;
-    rows.push(row); billIds.push(id); kinds.push(nv.payout[0].type === "CHECK" ? "Check" : "ACH");
+    rows.push(row); billIds.push(id); kinds.push("ACH");
   }
   if (!rows.length) return { ok: false, paying: 0, approval: 0, failed: 0, errors: ["None of these bills is ready to pay"], per };
   const r = await tool("pay_bill", { bills: rows }, askFor(rows.length));
@@ -1322,8 +1324,8 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const nb = t.nickelBill || {}; if (!nb.billId) throw new Error("Add the bill to Nickel first");
     if (t.nickelPay && t.nickelPay.id && !t.nickelPay.dismissed) return { ok: true, already: true };
     const from = S(body.payFrom), pf = await payFrom(); if (!pf.some((x) => x.id === from)) throw new Error("Pick the account to pay from");
-    const nv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === nb.vendorId); if (!nv || !(nv.payout || []).length) throw new Error(`${S(nb.vendor) || "The vendor"} has no bank account or check address in Nickel`);
-    const row: Obj = { billId: nb.billId, vendorId: nv.id, merchantPaymentMethodId: from, vendorPayoutMethodId: nv.payout[0].id };
+    const nv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === nb.vendorId); if (!nv || !bankOf(nv)) throw new Error("PHD doesn't pay by check: " + `${S(nb.vendor) || "The vendor"} has no bank account or check address in Nickel`);
+    const row: Obj = { billId: nb.billId, vendorId: nv.id, merchantPaymentMethodId: from, vendorPayoutMethodId: bankOf(nv)!.id };
     if (/^\d{4}-\d{2}-\d{2}$/.test(S(body.arrivalDate)) && S(body.arrivalDate) > today()) row.arrivalDate = S(body.arrivalDate);
     const r = await tool("pay_bill", { bills: [row] }, ask(`Pay ${S(nv.name)} ${money(amt)} (${S(p.name)})`));
     if (!r.ok) return refused(r, "The payment");
@@ -1860,7 +1862,9 @@ async function apIndexAdd(id: string) { const ix = (await apIndex()).filter((x) 
 const apExpired = (a: Obj) => Date.now() > Date.parse(a.expiresAt);
 const apOpen = (a: Obj) => a.status === "open" && !apExpired(a);
 // what an approval covers: if any of this differs at payment time, that bill's approval no longer applies
-const apSnap = (b: Obj, nv: Obj) => [S(b.id), S((b.nickel || {}).billId), String(cents(b.amount)), S(nv.id), S(((nv.payout || [])[0] || {}).id)].join("|");
+// PHD never pays vendors by paper check: the vendor's bank account in Nickel, or nothing (ask them for it)
+const bankOf = (nv: Obj): Obj | null => ((nv && nv.payout) || []).find((m: Obj) => S(m.type).toUpperCase() !== "CHECK") || null;
+const apSnap = (b: Obj, nv: Obj) => [S(b.id), S((b.nickel || {}).billId), String(cents(b.amount)), S(nv.id), S((bankOf(nv) || {}).id)].join("|");
 
 /* ---------- Google: the app's own token, and checking that a request really comes from Google Chat ---------- */
 const b64u = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf as ArrayBuffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -1927,7 +1931,7 @@ async function chatCallerOk(req: Request): Promise<boolean> {
 
 /* ---------- the card ---------- */
 const fd = (d: string) => { if (!/^\d{4}-\d{2}-\d{2}/.test(d)) return ""; const [y, mo, da] = d.slice(0, 10).split("-").map(Number); return `${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][mo - 1]} ${da}${y !== Number(today().slice(0, 4)) ? ", " + y : ""}`; };
-const AP_STATE: Obj = { pending: "", approving: "⏳ Approved — paying now", paying: "✅ Paid — on its way", paid: "✅ Paid", "nickel-approval": "⏳ Approved here — Nickel wants its own approval too", declined: "✖ Declined", failed: "⚠️ Didn't go through", changed: "⚠️ Changed since it was sent — not paid", removed: "— Taken off this request", expired: "— Expired, not paid" };
+const AP_STATE: Obj = { pending: "", approving: "⏳ Approved — paying now", paying: "✅ Paid — on its way", paid: "✅ Paid", "nickel-approval": "⏳ Approved here — Nickel wants its own approval too", declined: "✖ Declined", failed: "⚠️ Didn't go through", changed: "⚠️ Changed since it was sent — not paid", removed: "— Taken off this request", "needs-bank": "Waiting for the vendor's bank details", expired: "— Expired, not paid" };
 const ICON = (name: string) => ({ materialIcon: { name } });
 const acctName = (label: string) => S(label).replace(/ · \$[\d,.]+ available$/, "");
 const acctBal = (label: string) => { const m = / · \$([\d,.]+) available$/.exec(S(label)); return m ? Math.round(Number(m[1].replace(/,/g, "")) * 100) : null; };
@@ -1967,7 +1971,15 @@ function apCard(a: Obj): Obj[] {
     const w: Obj[] = [{ decoratedText: { startIcon: ICON("receipt_long"), topLabel: x.vendor, text: `<b>${money(x.amountC)}</b>${x.due ? `   <font color="#5f6368">due ${fd(x.due)}</font>` : ""}`, bottomLabel: x.property || " ", wrapText: true,
       ...(x.invoiceUrl ? { button: { text: "Invoice", icon: ICON("open_in_new"), type: "BORDERLESS", onClick: { openLink: { url: x.invoiceUrl } } } } : {}) } }];
     if (x.memo) w.push({ textParagraph: { text: `<font color="#5f6368">${x.memo}</font>`, maxLines: 3 } });
-    w.push({ decoratedText: { startIcon: ICON(x.check ? "mail" : "send_money"), text: `<font color="#5f6368">To ${x.payoutLabel || "the vendor's bank"}</font>`, wrapText: true } });
+    if (x.state === "needs-bank") {
+      // no bank account in Nickel: PHD doesn't mail checks — ask the vendor for their bank details (Nickel emails them a form)
+      w.push({ decoratedText: { startIcon: ICON("account_balance"), topLabel: "Can't pay yet", text: x.requested ? `Waiting for ${x.vendor} to add their bank in Nickel <font color="#5f6368">· asked ${fd(S(x.requested).slice(0, 10))}</font>` : `${x.vendor} has no bank account in Nickel — PHD doesn't pay by check`, wrapText: true } });
+      if (open) w.push({ buttonList: { buttons: [btn(x.requested ? "Ask again" : "Request bank details", "ap_bank", { n: i }, x.requested ? "outline" : "filled", "mail")] } });
+      w.push({ decoratedText: { startIcon: ICON("notifications"), text: `<font color="#5f6368">I'll post here as soon as they've added it, and the bill can be approved then.</font>`, wrapText: true } });
+      sections.push({ ...(a.items.length > 1 ? { header: `Bill ${i + 1} of ${a.items.length}` } : {}), widgets: w });
+      return;
+    }
+    w.push({ decoratedText: { startIcon: ICON("send_money"), text: `<font color="#5f6368">To ${x.payoutLabel || "the vendor's bank"}</font>`, wrapText: true } });
     if (x.state === "pending" && open && a.items.length > 1) w.push({ buttonList: { buttons: [btn("Approve", "ap_one", { n: i, v: "approve" }, "filled", "check"), btn("Decline", "ap_one", { n: i, v: "decline" }, "outline")] } });
     else if (x.state !== "pending") w.push({ decoratedText: { startIcon: ICON(["paid", "paying"].includes(x.state) ? "check_circle" : x.state === "approving" ? "hourglass_top" : "cancel"), text: `<b>${AP_STATE[x.state] || x.state}</b>${x.decidedName ? ` <font color="#5f6368">· ${x.decidedName}</font>` : ""}${x.why ? `<br><font color="#5f6368">${x.why}</font>` : ""}`, wrapText: true } });
     sections.push({ ...(a.items.length > 1 ? { header: `Bill ${i + 1} of ${a.items.length}` } : {}), widgets: w });
@@ -1995,7 +2007,7 @@ async function apItem(id: string, ctx: Obj, create: boolean, by: string): Promis
   if (b.approval && b.approval.status === "open" && b.approval.id) { const o = await apGet(b.approval.id); if (o && apOpen(o) && o.items.some((x: Obj) => x.billId === id && ["pending", "approving"].includes(x.state))) return { b, why: `${nm}: already waiting for approval`, waiting: true }; }
   const v = vendorOf(ctx.vendors, b), nv = v && (ctx.map.vendors || {})[v.id];
   if (!nv || !nv.id) return { b, why: `${nm} isn't in Nickel yet` };
-  if (!(nv.payout || []).length) return { b, why: `${nm} has no bank on file in Nickel` };
+  const bank = bankOf(nv);
   if (!(b.nickel && b.nickel.billId)) {
     if (!create) return { b, why: `${nm}: not in Nickel yet`, needCreate: true, nv };
     try { const r = await act("bill.create", { billId: id }, by, "ap" + crypto.randomUUID().replace(/-/g, "").slice(0, 12), true); if (!r.ok && !r.already) return { b, why: `${nm}: ${S(r.error) || "Nickel didn't take the bill"}` }; }
@@ -2003,8 +2015,8 @@ async function apItem(id: string, ctx: Obj, create: boolean, by: string): Promis
     b = await docData("pm_bill", id); if (!(b && b.nickel && b.nickel.billId)) return { b, why: `${nm}: couldn't add it to Nickel` };
   }
   if (b.propertyId && !ctx.props.has(b.propertyId)) ctx.props.set(b.propertyId, (await docData("pm_property", b.propertyId)) || {});
-  const pay0 = nv.payout[0];
-  return { b, item: { billId: id, nickelBillId: b.nickel.billId, vendor: nm, amountC: cents(b.amount), due: S(b.due), memo: S(b.memo).slice(0, 100), property: S((ctx.props.get(b.propertyId) || {}).name), invoiceUrl: /^https:\/\//.test(S((b.receipt || {}).url)) ? S(b.receipt.url) : "", payoutLabel: S(pay0.label) || (pay0.type === "CHECK" ? "a paper check" : "bank ····" + S(pay0.last4)), check: pay0.type === "CHECK", snap: apSnap(b, nv), state: "pending" } };
+  const pay0 = bank || {};
+  return { b, item: { needsBank: !bank, nickelVendorId: S(nv.id), vendorRef: S(v.id), requested: S(nv.requested), billId: id, nickelBillId: b.nickel.billId, vendor: nm, amountC: cents(b.amount), due: S(b.due), memo: S(b.memo).slice(0, 100), property: S((ctx.props.get(b.propertyId) || {}).name), invoiceUrl: /^https:\/\//.test(S((b.receipt || {}).url)) ? S(b.receipt.url) : "", payoutLabel: bank ? (S(pay0.label) || "bank ····" + S(pay0.last4)) : "", check: false, snap: apSnap(b, nv), state: bank ? "pending" : "needs-bank" } };
 }
 const apCtx = async () => ({ map: await nkMap(), vendors: await vendorsList(), props: new Map<string, Obj>() });
 // build (and normally post) an approval from bills; returns the approval and the bills that couldn't go on it
@@ -2039,6 +2051,48 @@ async function apSend(body: Obj, by: string): Promise<Obj> {
   return { ok: true, id: a.id, approver: to, bills: a.items.length, skipped: problems };
 }
 
+/* ---------- vendors without a bank account: ask them (Nickel's bank-details form), then tell the chat when they're ready ---------- */
+async function apAskBank(x: Obj, by: string) {
+  const vl = await vendorsList(), b = await docData("pm_bill", x.billId);
+  const v = vl.find((y) => y.id === x.vendorRef) || (b ? vendorOf(vl, b) : null); if (!v) throw new Error("vendor not found in the console");
+  if (!isEmail(v.email)) throw new Error(`no email for ${v.name} — add it on the Vendors page, then tap Request again`);
+  const nvId = S(x.nickelVendorId) || S(((await nkMap()).vendors || {})[v.id]?.id); if (!nvId) throw new Error(`${v.name} isn't in Nickel`);
+  x.vendorRef = v.id; x.nickelVendorId = nvId;
+  const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nvId, emails: [S(v.email).trim()] }] }, autoYes);   // the tap in Chat is the confirmation
+  if (!r.ok) throw new Error(S((r.error || {}).message || r.error || "Nickel didn't send it"));
+  const at = new Date().toISOString();
+  await saveMap((m) => { m.vendors[v.id] = { ...(m.vendors[v.id] || {}), requested: at }; });
+  x.requested = at;
+  try { await rest("audit_log", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ actor: by, kind: "nickel", doc_id: nvId, action: "request_bank_details", data: { vendor: v.name, email: v.email, from: "Google Chat" } }) }); } catch { /* logged in the approval too */ }
+}
+// every 10 minutes (with the automatic run): a vendor that now has a bank account in Nickel → the bill can be approved
+async function apBankWatch(): Promise<number> {
+  const open: Obj[] = [];
+  for (const id of (await apIndex()).slice(0, 60)) {
+    const a = await apGet(id); if (!a || !apOpen(a)) continue;
+    const old = a.items.filter((x: Obj) => x.state === "pending" && x.check);
+    if (old.length) { old.forEach((x: Obj) => { x.state = "needs-bank"; x.check = false; x.payoutLabel = ""; if (!x.vendorRef) { /* filled below */ } }); a.log.push({ at: new Date().toISOString(), by: "PHD approvals", did: "no paper checks: " + old.map((x: Obj) => x.vendor).join(", ") + " need bank details" }); await apSave(a); await apRefreshCard(a); }
+    if (a.items.some((x: Obj) => x.state === "needs-bank")) open.push(a);
+  }
+  if (!open.length) return 0;
+  await syncMatches();
+  const map = await nkMap(), vendors = await vendorsList(); let n = 0;
+  for (const a of open) {
+    const ready: Obj[] = [];
+    for (const x of a.items.filter((y: Obj) => y.state === "needs-bank")) {
+      const b = await docData("pm_bill", x.billId), v = b && vendorOf(vendors, b), nv = v && (map.vendors || {})[v.id], bank = nv && bankOf(nv);
+      if (!b || b.status !== "open") { x.state = "removed"; x.why = "no longer open"; continue; }
+      if (!bank) continue;
+      x.state = "pending"; x.payoutLabel = S(bank.label) || "bank ····" + S(bank.last4); x.snap = apSnap(b, nv); x.nickelVendorId = S(nv.id); ready.push(x);
+    }
+    if (!ready.length) continue;
+    a.log.push({ at: new Date().toISOString(), by: "PHD approvals", did: "bank details in: " + ready.map((x) => x.vendor).join(", ") });
+    await apSave(a); await apRefreshCard(a); n += ready.length;
+    await chatSend(a.space, { text: `✅ *Ready to pay:* ${ready.map((x) => `${x.vendor} added their bank account in Nickel (${money(x.amountC)})`).join("; ")}. Approve it on the card above.` }, a.thread).catch(() => {});
+  }
+  return n;
+}
+
 /* ---------- automatic: new unpaid bills go to the chat on their own ---------- */
 const AUTO_BY = "PHD approvals (automatic)";
 async function apAutoCfg(): Promise<Obj> { try { return JSON.parse(S(await getSetting("ap_auto")) || "{}"); } catch { return {}; } }
@@ -2050,7 +2104,8 @@ async function apAutoSet(body: Obj, by: string): Promise<Obj> {
   return { ok: true, auto: next };
 }
 async function apAuto(): Promise<Obj> {
-  const cfg = await apAutoCfg(); if (!cfg.on || !cfg.since) return { ok: true, off: true };
+  let banks = 0; try { banks = await apBankWatch(); } catch (e) { console.error("bank watch:", e); }
+  const cfg = await apAutoCfg(); if (!cfg.on || !cfg.since) return { ok: true, off: true, banksReady: banks };
   const lockK = "ap_auto_lock", held = Number(await getSetting(lockK)) || 0; if (Date.now() - held < 8 * 60_000) return { ok: true, busy: true };
   await setSetting(lockK, String(Date.now()));
   try {
@@ -2085,7 +2140,7 @@ async function blBuild(f: Obj, email: string): Promise<Obj> {
   for (const b of bills.slice(0, 60)) {
     const v = vendorOf(ctx.vendors, b), nv = v && (ctx.map.vendors || {})[v.id];
     const waiting = b.approval && b.approval.status === "open";
-    const why = waiting ? "waiting for approval" : !nv || !nv.id ? "vendor isn't in Nickel" : !(nv.payout || []).length ? "no bank on file in Nickel" : "";
+    const why = waiting ? "waiting for approval" : !nv || !nv.id ? "vendor isn't in Nickel" : !bankOf(nv) ? "no bank account in Nickel (PHD doesn't pay by check) — send it for approval to request one" : "";
     const r = { id: b.id, vendor: S(b.vendor), amountC: cents(b.amount), due: S(b.due), property: S(b.propertyName), memo: S(b.memo).slice(0, 80), why };
     (why ? off : rows).push(r);
   }
@@ -2174,7 +2229,7 @@ async function blRun(listId: string, email: string, name: string, message: strin
     const { a, problems } = await apCreate(L.sel, { by: email, byName: name, to: email, from: L.from, space: L.space, group: true, post: false, message, thread: L.thread, did: "paid from a bill list" });
     if (!a) { L.doneTitle = "Nothing was paid"; L.doneText = problems.map((x) => "• " + x).join("<br>"); await blSave(L); await chatApi("PATCH", `${message}?updateMask=text,cardsV2`, { text: "Bills", cardsV2: blCard(L) }).catch(() => {}); return; }
     const now = new Date().toISOString();
-    a.items.forEach((x: Obj) => { x.state = "approving"; x.decidedAt = now; x.decidedBy = email; x.decidedName = name; });
+    a.items.filter((x: Obj) => x.state === "pending").forEach((x: Obj) => { x.state = "approving"; x.decidedAt = now; x.decidedBy = email; x.decidedName = name; });
     a.log.push({ at: now, by: email, did: "approved " + a.items.map((x: Obj) => x.vendor).join(", ") });
     await apSave(a);
     if (problems.length) await chatSend(L.space, { text: `Not paid:\n${problems.map((x) => "• " + x).join("\n")}` }, L.thread).catch(() => {});
@@ -2252,7 +2307,7 @@ async function apExecute(id: string): Promise<void> {
       for (const x of a.items) { const p = (r.per || {})[x.billId]; if (!p || x.state !== "approving") continue; x.state = p.state === "skipped" ? "failed" : p.state; if (p.why) x.why = S(p.why).slice(0, 160); if (p.paymentId) x.paymentId = p.paymentId; }
     }
     for (const x of a.items) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === id) d.approval = { ...d.approval, status: x.state }; }).catch(() => {});
-    if (!a.items.some((x: Obj) => ["pending", "approving"].includes(x.state))) a.status = "done";
+    if (!a.items.some((x: Obj) => ["pending", "approving", "needs-bank"].includes(x.state))) a.status = "done";
     a.log.push({ at: new Date().toISOString(), by: S(go[0].decidedBy) || a.approver, did: "paid " + go.map((x: Obj) => x.vendor).join(", ") });
     await apSave(a); await apRefreshCard(a);
     const sent = go.filter((x: Obj) => ["paying", "paid", "nickel-approval"].includes(x.state)), bad = go.filter((x: Obj) => !["paying", "paid", "nickel-approval"].includes(x.state));
@@ -2429,13 +2484,19 @@ async function chatEvent(ev: Obj): Promise<Obj> {
     if (acc) { const was = a.fromLabel; a.from = acc.id; a.fromLabel = acctName(acc.label); a.log.push({ at: new Date().toISOString(), by: email, did: `pay from changed: ${was} → ${a.fromLabel}` }); }
   }
   if (fn === "ap_acct") { await apAccts(a); await apSave(a); return upd(); }
+  if (fn === "ap_bank") {
+    const x = a.items[Number(P.n)]; if (!x || x.state !== "needs-bank") return upd();
+    try { await apAskBank(x, email); a.log.push({ at: new Date().toISOString(), by: email, did: "asked " + x.vendor + " for bank details" }); await apSave(a); }
+    catch (e) { await apSave(a); later(chatSend(a.space, { text: `Couldn't ask ${x.vendor} for their bank details: ${S((e as Error).message).slice(0, 200)}` }, a.thread)); }
+    return upd();
+  }
   if (!apOpen(a)) { if (a.status === "open" && apExpired(a)) { a.items.forEach((x: Obj) => { if (x.state === "pending") x.state = "expired"; }); a.status = "expired"; await apSave(a); } return upd(); }
   const which = fn === "ap_all" ? a.items.filter((x: Obj) => x.state === "pending") : fn === "ap_one" ? [a.items[Number(P.n)]].filter((x) => x && x.state === "pending") : [];
   if (!which.length) return upd();
   const yes = S(P.v) === "approve", now = new Date().toISOString();
   which.forEach((x: Obj) => { x.state = yes ? "approving" : "declined"; x.decidedAt = now; x.decidedBy = email; x.decidedName = who; });
   a.log.push({ at: now, by: email, did: (yes ? "approved " : "declined ") + which.map((x: Obj) => x.vendor).join(", ") });
-  if (!a.items.some((x: Obj) => ["pending", "approving"].includes(x.state))) a.status = "done";
+  if (!a.items.some((x: Obj) => ["pending", "approving", "needs-bank"].includes(x.state))) a.status = "done";
   await apAccts(a); await apSave(a);
   if (yes) later(apExecute(a.id));
   else { for (const x of which) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === a.id) d.approval = { ...d.approval, status: "declined" }; }).catch(() => {}); const msg = `${who} declined: ${which.map((x: Obj) => `${x.vendor} ${money(x.amountC)}`).join(", ")}.`; later(a.group ? chatSend(a.space, { text: msg }, a.thread) : chatDM(a.by, msg)); }
