@@ -109,6 +109,45 @@ function mdDep(pid){
       endedNames:E ? (E.tenants || []).map(t => t.name).filter(Boolean).join(" / ") : ""}; }catch(e){ return null; }
 }
 
+/* ---------- the ledger against MagicDoor's current lease (names and deposit paid, as MagicDoor's API documents them) ---------- */
+const lastNames = s => new Set(String(s || "").split(/\s*(?:\/|,|&|·|\band\b)\s*/i).map(x => x.trim().split(/\s+/).pop().toLowerCase().replace(/[^a-z]/g, "")).filter(x => x.length > 1));
+function mdLeaseFor(pid){ try{ const x = typeof mdFor === "function" && mdFor(pid); return x && x.lease && !x.lease.combined ? x.lease : null; }catch(e){ return null; } }
+// what's different on one rental: the ledger's "held" names aren't MagicDoor's tenants, or MagicDoor has a deposit the ledger doesn't
+function dMdDiff(p){
+  const L = mdLeaseFor(p.id); if(!L || !(C(L.depositPaid) > 0)) return null;
+  const live = (L.tenants || []).filter(t => !t.movedOut && t.name), mdNames = live.map(t => t.name).join(" / "), want = lastNames(mdNames);
+  const held = recsOf(p.id).filter(r => r.stage === "held");
+  if(!held.length) return {kind:"missing", p, L, mdNames, mdC:C(L.depositPaid)};
+  const match = held.find(r => [...lastNames(r.names)].some(n => want.has(n)));
+  if(match) return null;
+  return {kind:"names", p, L, mdNames, mdC:C(L.depositPaid), rec:held[0]};
+}
+function dMdCard(v){
+  const diffs = pmState().properties.filter(p => !p.deleted && p.status !== "inactive").map(dMdDiff).filter(Boolean);
+  if(!diffs.length) return;
+  const c = elm("div", "card"); c.style.marginTop = "14px";
+  c.innerHTML = `<div class="card-h"><h3>MagicDoor check</h3><span class="tag gold">${diffs.length} to look at</span></div>
+    <p class="help" style="padding:0 16px">The ledger compared with each rental's current lease in MagicDoor. Nothing changes until you pick an action.</p>
+    <div class="tbl-wrap"><table class="tbl"><tbody>${diffs.map((d, i) => `<tr><td><b>${esc(d.p.name)}</b><div class="item-s">MagicDoor: ${esc(d.mdNames || "—")} · ${usd(d.mdC)} paid · lease from ${esc(fdateS(d.L.start))}</div></td>
+      <td>${d.kind === "missing" ? `<span class="muted">No deposit held here in the ledger</span>` : `Ledger says <b>${esc(d.rec.names || "—")}</b> · ${usd(C(d.rec.amount))}`}</td>
+      <td class="r nw">${d.kind === "missing" ? `<button class="btn sm" data-mdadd="${i}">Add ${usd(d.mdC)} from MagicDoor</button>` : `<button class="btn sm" data-mdnm="${i}" title="The ledger's names are an earlier tenant's typo or old import">Use MagicDoor's names</button> <button class="btn sm ghost" data-mdold="${i}" title="Those tenants moved out: start their move-out and add the new lease's deposit">They moved out</button>`}</td></tr>`).join("")}</tbody></table></div>`;
+  v.appendChild(c);
+  const nm = s => String(s || "").replace(/,\s*/g, " / ");
+  c.querySelectorAll("[data-mdadd]").forEach(b => b.onclick = () => { const d = diffs[+b.dataset.mdadd];
+    if(!confirm(`Add ${usd(d.mdC)} held for ${d.mdNames} at ${d.p.name} (MagicDoor's lease from ${fdateS(d.L.start)})?`)) return;
+    saveRecs(d.p.id, recsOf(d.p.id).concat([{id:"dp_" + uid(), names:nm(d.mdNames), amount:d.mdC / 100, received:d.L.start || "", account:"escrow", stage:"held", check:"matches", notes:"From MagicDoor's lease " + d.L.id, history:[{at:new Date().toISOString(), by:me(), what:"Added from MagicDoor's current lease"}]}]), `Deposit added from MagicDoor · ${d.p.name} · ${d.mdNames} ${usd(d.mdC)}`); });
+  c.querySelectorAll("[data-mdnm]").forEach(b => b.onclick = () => { const d = diffs[+b.dataset.mdnm];
+    if(!confirm(`Change the ledger's names at ${d.p.name} from "${d.rec.names}" to "${d.mdNames}"?`)) return;
+    const recs = recsOf(d.p.id).map(r => r.id === d.rec.id ? Object.assign({}, r, {names:nm(d.mdNames)}) : r); const x = recs.find(r => r.id === d.rec.id || (d.rec.legacy && r.legacy)); if(x) hist(x, `Names changed from "${d.rec.names}" to MagicDoor's`);
+    saveRecs(d.p.id, recs, `Deposit names from MagicDoor · ${d.p.name} · ${d.rec.names} → ${d.mdNames}`); });
+  c.querySelectorAll("[data-mdold]").forEach(b => b.onclick = () => { const d = diffs[+b.dataset.mdold];
+    if(!confirm(`${d.rec.names} moved out of ${d.p.name}: start their deposit's move-out (the 30-day clock), and add ${usd(d.mdC)} held for ${d.mdNames}?`)) return;
+    const mo = prompt(`Move-out date for ${d.rec.names} (YYYY-MM-DD)`, d.L.start ? plusDays(d.L.start, -1) : today()); if(!mo || !/^\d{4}-\d{2}-\d{2}$/.test(mo)) return;
+    const recs = recsOf(d.p.id).map(r => r.id === d.rec.id ? Object.assign({}, r, {stage:"moveout", moveOut:mo}) : r);
+    recs.push({id:"dp_" + uid(), names:nm(d.mdNames), amount:d.mdC / 100, received:d.L.start || "", account:"escrow", stage:"held", check:"matches", notes:"From MagicDoor's lease " + d.L.id, history:[{at:new Date().toISOString(), by:me(), what:"Added from MagicDoor's current lease"}]});
+    saveRecs(d.p.id, recs, `Deposit: ${d.rec.names} moved out ${mo}; ${d.mdNames} ${usd(d.mdC)} added from MagicDoor · ${d.p.name}`); });
+}
+
 /* ---------- everything, flattened ---------- */
 function dAll(){
   const P2 = pmState(), out = [];
@@ -162,6 +201,7 @@ function pgDeposits(){
   if(tab === "transfers") return dTransfers(v, all);
   if(tab === "escrow") return dEscrow(v, all, T, rc, bb);
 
+  try{ dMdCard(v); }catch(e){ console.error("deposits MagicDoor check:", e); }
   const F = ui.dpF || "held", q = String(ui.dpQ || "").toLowerCase();
   const filt = {held:["Held now", x => x.held > 0], attn:["Needs a look", x => x.issues.length], move:["Move-outs", x => x.r.stage === "moveout"], fut:["Future tenants", x => x.r.stage === "future"], settled:["Settled", x => x.r.stage === "settled"], all:["All", () => true]};
   const fb = elm("div", "dp-fb");
