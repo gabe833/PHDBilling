@@ -5276,14 +5276,20 @@ function mdItemTwin(it, prop){
 }
 function mdTwinTag(tw){ return `<span class="tag gold md-twin" title="${esc(`MagicDoor already has a ${tw.bill.vendor} bill for this amount (${fdateS(tw.bill.date)}), and it was charged on ${tw.prop ? tw.prop.name + "'s " : "the "}${monthLabel(tw.month)} payout. If this is the same bill, remove this one so the owner isn't charged twice.`)}">Charged twice? Also on ${esc(monthShort(tw.month))}</span>`; }
 // the MagicDoor column on the Bills page
+// the Nickel column: in Nickel (✓), can be added (+ Add), or nothing to do
+function billNkCell(b){
+  if(b.nickel && b.nickel.billId) return `<span class="bl-ok" title="In Nickel">${icon("check")} In Nickel</span>`;
+  if(billNkAddable(b) && typeof nickelOn === "function" && nickelOn()) return `<button class="bl-add" type="button" data-bnk="${b.id}" title="Create it in Nickel as an unpaid bill">${icon("plus")} Add</button>`;
+  return `<span class="muted">—</span>`;
+}
 function mdBillCell(b){
   if(b.movedTo) return `<span class="muted" title="On a project invoice — not a MagicDoor bill">—</span>`;
   const f = mdFindBillItem(b.id); if(!f) return `<span class="muted">—</span>`;
   const st = mdItemState(f.it);
-  if(st === "in") return `<span class="md-ok" title="This bill is in MagicDoor">${icon("check")} In MagicDoor</span>`;
+  if(st === "in") return `<span class="md-ok bl-ok" title="This bill is in MagicDoor">${icon("check")} In MagicDoor</span>`;
   if(st === "added") return mdItemTag(f.it, true);
   const tw = mdItemTwin(f.it, pmProp(f.row.propertyId));
-  return tw ? mdTwinTag(tw) : `<button class="btn sm md-addb" type="button" data-nos data-mdaddb="${esc(b.id)}" title="Not in MagicDoor yet — create it there">${icon("plus")} Add to MagicDoor</button>`;
+  return tw ? mdTwinTag(tw) : `<button class="bl-add md-addb" type="button" data-nos data-mdaddb="${esc(b.id)}" title="Not in MagicDoor yet — create it there">${icon("plus")} Add</button>`;
 }
 function mdItemTag(it, short){
   const s = mdItemState(it);
@@ -9033,10 +9039,12 @@ let PM_CUTOFF_DONE = false;
 function pmApplyExpenseCutoff(){
   if(PM_CUTOFF_DONE || typeof pmState !== "function") return; const P2 = pmState(); if(!P2.properties.length || !P2.bills) return;
   PM_CUTOFF_DONE = true;
-  const move = billList().filter(b => b.status !== "void" && (b.recover === "deduct" || b.recover === "tenant") && b.propertyId && b.deduct && b.deduct.month && b.deduct.month !== billDeductMonth(b) && !(P2.meta[b.deduct.month] || {}).closed);
+  // a bill already charged on a statement (b.charged) stays where it was charged — billSyncDeduction leaves it alone
+  const move = billList().filter(b => b.status !== "void" && !(b.charged && b.charged.month) && (b.recover === "deduct" || b.recover === "tenant") && b.propertyId && b.deduct && b.deduct.month && b.deduct.month !== billDeductMonth(b) && !(P2.meta[b.deduct.month] || {}).closed);
   if(!move.length) return;
-  snapshot(); move.forEach(billSyncDeduction); commit();
-  toast(`${move.length} bill${move.length === 1 ? "" : "s"} dated after the ${pmExpenseCutoff()}th moved to the next month's statement`);
+  snapshot(); const was = move.map(b => b.deduct && b.deduct.month); move.forEach(billSyncDeduction); commit();
+  const n = move.filter((b, i) => (b.deduct && b.deduct.month) !== was[i]).length; if(!n) return;
+  toast(`${n} bill${n === 1 ? "" : "s"} dated after the ${pmExpenseCutoff()}th moved to the next month's statement`);
 }
 function billSave(b, isNew){
   snapshot();
@@ -9315,15 +9323,16 @@ function pgPmBills(){
   if(!list.length){ card.innerHTML = `<div class="empty"><b>${f === "open" ? "No bills waiting" : "Nothing here"}</b><p>${f === "open" ? "Add one above, or drop the vendor's invoice anywhere on this page." : "Try another filter."}</p></div>`; v.appendChild(card); return; }
   const t = elm("table","tbl bl-tbl");
   const canSel = f === "open" || f === "due" || f === "nonk";
-  t.innerHTML = `<thead><tr>${canSel ? `<th style="width:28px"><input type="checkbox" id="blAll"></th>` : ""}<th>Bill</th><th>Property</th><th class="r">Amount</th><th>${f === "paid" ? "Paid" : "Due"}</th><th>Status</th><th>MagicDoor</th><th>Owner</th><th></th></tr></thead>
+  t.innerHTML = `<thead><tr>${canSel ? `<th style="width:28px"><input type="checkbox" id="blAll"></th>` : ""}<th>Bill</th><th>Property</th><th class="r">Amount</th><th>${f === "paid" ? "Paid" : "Due"}</th><th>Status</th><th class="bl-c">Nickel</th><th class="bl-c">MagicDoor</th><th>Owner</th><th class="bl-go"></th></tr></thead>
     <tbody>${list.map(b => { const p = pmProp(b.propertyId), st = billStatus(b);
       return `<tr data-b="${b.id}">${canSel ? `<td class="nw" data-nos><input type="checkbox" data-sel="${b.id}" ${sel[b.id] ? "checked" : ""}></td>` : ""}
         <td><div class="item-t">${esc(b.vendor || "—")}${b.receipt && b.receipt.url ? ` <a class="att" data-nos data-br="1" href="${esc(b.receipt.url)}" target="_blank" rel="noopener" title="Open the vendor's invoice">${typeof brandIc === "function" && /google\.com/.test(b.receipt.url) ? brandIc("drive") : icon("clip")}</a>` : ""}</div><div class="item-s">${esc(b.memo || b.category || "")}${b.split ? billSplitTag(b) : b.billNo ? ` · #${esc(b.billNo)}` : ""}${b.payNote && b.status !== "paid" ? ` · <i>${esc(b.payNote)}</i>` : ""}</div></td>
         <td class="bl-p">${esc(p ? p.name : "—")}</td><td class="r num">${usd(cents(b.amount))}</td>
         <td class="nw muted">${f === "paid" ? esc(b.pay && b.pay.date ? fdateS(b.pay.date) : "") : b.due ? esc(fdateS(b.due)) : "—"}</td>
-        <td><span class="tag ${st.cls}">${esc(st.label)}</span>${billDupOf(b) ? ` <span class="tag gold" title="Same vendor, rental, amount and date as another bill — check it wasn't entered twice">possible duplicate</span>` : ""}${b.movedTo ? ` <span class="mark grey" title="Billed on a project invoice instead of rent">moved to project</span>` : typeof billTooBig === "function" && billTooBig(b) ? ` <span class="tag gold" title="More than a month's rent — move it to a project and bill the owner">over a month's rent</span>` : ""}${b.nickel && b.nickel.billId ? ` <span class="mark grey" title="In Nickel">N</span>` : ""}${b.pay && b.pay.receipt && b.pay.receipt.url ? ` <a class="mark grey" data-nos href="${esc(b.pay.receipt.url)}" target="_blank" rel="noopener" title="Nickel's payment receipt${b.pay.receipt.delivery === "DEPOSITED" ? " · deposited" : ""}">receipt</a>` : ""}</td>
-        <td class="bl-md">${mdBillCell(b)}</td>
-        <td class="bl-o">${billOwnerTag(b)}</td><td class="act" data-nos>${billNkAddable(b) && nickelOn() ? `<button class="btn sm" data-bnk="${b.id}" title="Create it in Nickel as an unpaid bill">Add to Nickel</button>` : ""}<span class="sc-go">›</span></td></tr>`; }).join("")}</tbody>`;
+        <td><span class="tag ${st.cls}">${esc(st.label)}</span>${billDupOf(b) ? ` <span class="tag gold" title="Same vendor, rental, amount and date as another bill — check it wasn't entered twice">possible duplicate</span>` : ""}${b.movedTo ? ` <span class="mark grey" title="Billed on a project invoice instead of rent">moved to project</span>` : typeof billTooBig === "function" && billTooBig(b) ? ` <span class="tag gold" title="More than a month's rent — move it to a project and bill the owner">over a month's rent</span>` : ""}${b.pay && b.pay.receipt && b.pay.receipt.url ? ` <a class="mark grey" data-nos href="${esc(b.pay.receipt.url)}" target="_blank" rel="noopener" title="Nickel's payment receipt${b.pay.receipt.delivery === "DEPOSITED" ? " · deposited" : ""}">receipt</a>` : ""}</td>
+        <td class="bl-c" data-nos>${billNkCell(b)}</td>
+        <td class="bl-c bl-md">${mdBillCell(b)}</td>
+        <td class="bl-o"><div class="bl-ell">${billOwnerTag(b)}</div></td><td class="bl-go"><span class="sc-go">›</span></td></tr>`; }).join("")}</tbody>`;
   t.querySelectorAll("[data-b]").forEach(tr => tr.onclick = e => { if(e.target.closest("[data-nos]")) return; billSheet(tr.dataset.b); });
   t.querySelectorAll("[data-mdaddb]").forEach(bt => bt.onclick = e => { e.stopPropagation(); const f = mdFindBillItem(bt.dataset.mdaddb); if(f) mdAddBill(f.row, f.it); });
   t.querySelectorAll("[data-sel]").forEach(c => c.onchange = () => { sel[c.dataset.sel] = c.checked; render(); });

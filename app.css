@@ -912,7 +912,7 @@ table.tbl.bl-tbl td{padding:8px 14px;font-size:13px} table.tbl.bl-tbl th{padding
 .ps-chk{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:13px}
 @media (max-width:1180px){ .bl-q{grid-template-columns:1fr 1fr 1fr} .bl-q #bqM{grid-column:span 2} }
 @media (max-width:900px){ .ps-grid,.f3{grid-template-columns:1fr} }
-@media (max-width:640px){ .bl-q{grid-template-columns:1fr 1fr} .bl-q #bqM,.bl-q #bqP{grid-column:span 2} .bl-tbl th:nth-child(5),.bl-tbl td:nth-child(5),.bl-tbl th:nth-child(7),.bl-tbl td:nth-child(7){display:none} }
+@media (max-width:640px){ .bl-q{grid-template-columns:1fr 1fr} .bl-q #bqM,.bl-q #bqP{grid-column:span 2} .bl-tbl th:nth-child(5),.bl-tbl td:nth-child(5),.bl-tbl th:nth-child(7),.bl-tbl td:nth-child(7),.bl-tbl th:nth-child(8),.bl-tbl td:nth-child(8){display:none} }
 .bl-mlist{border:1px solid var(--line);border-radius:9px;margin:0 0 12px;max-height:180px;overflow:auto}
 .bl-mlist div{display:flex;justify-content:space-between;gap:10px;padding:7px 12px;font-size:13px;border-bottom:1px solid var(--line)} .bl-mlist div:last-child{border-bottom:0}
 .ps-more{margin-top:10px;font-size:13px} .ps-more summary{cursor:pointer;color:var(--muted);font-weight:500} .ps-more[open] summary{margin-bottom:8px}
@@ -2991,3 +2991,16 @@ td>.tag+.st-rev{display:flex}
 .dn-tot.bad{color:var(--red,#b4372a)}
 @media (max-width:640px){ .dn-doc{flex-direction:column} .dn-img{width:100%} .dn-pay{grid-template-columns:1fr 1fr} }
 .dn-snip{display:block;max-width:100%;height:34px;object-fit:contain;object-position:left;background:#fff;border:1px dashed var(--line);border-radius:4px;margin:2px 0 4px}
+
+/* Bills table: fits its card — compact add chips in their own columns, long owner text clipped */
+table.tbl.bl-tbl{width:100%;table-layout:auto}
+.bl-tbl td.bl-c,.bl-tbl th.bl-c{white-space:nowrap;width:1%}
+.bl-tbl th.bl-go,.bl-tbl td.bl-go{width:18px;padding-left:0 !important;padding-right:10px !important;text-align:right}
+.bl-tbl .bl-o{max-width:220px} .bl-tbl .bl-ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+.bl-tbl .item-s{max-width:280px}
+.bl-ok{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--green,#2f7d55);white-space:nowrap}
+.bl-ok svg{width:13px;height:13px}
+.bl-add{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--line,#dfe3e1);background:var(--panel,#fff);font:inherit;font-size:12px;font-weight:550;color:var(--ink,#1f2a27);cursor:pointer;white-space:nowrap}
+.bl-add:hover{border-color:var(--accent,#2f5d50);color:var(--accent,#2f5d50)} .bl-add svg{width:12px;height:12px} .bl-add:disabled{opacity:.5;cursor:default}
+@media (max-width:1200px){ .bl-tbl .bl-o,.bl-tbl .bl-ell{max-width:150px} .bl-tbl .item-s{max-width:200px} .bl-tbl .bl-p{max-width:150px} }
+.bl-add.md-addb{padding:0 9px!important;font-size:12px!important;height:24px}
