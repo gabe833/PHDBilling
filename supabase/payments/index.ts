@@ -1969,7 +1969,7 @@ function apCard(a: Obj): Obj[] {
     if (x.memo) w.push({ textParagraph: { text: `<font color="#5f6368">${x.memo}</font>`, maxLines: 3 } });
     w.push({ decoratedText: { startIcon: ICON(x.check ? "mail" : "send_money"), text: `<font color="#5f6368">To ${x.payoutLabel || "the vendor's bank"}</font>`, wrapText: true } });
     if (x.state === "pending" && open && a.items.length > 1) w.push({ buttonList: { buttons: [btn("Approve", "ap_one", { n: i, v: "approve" }, "filled", "check"), btn("Decline", "ap_one", { n: i, v: "decline" }, "outline")] } });
-    else if (x.state !== "pending") w.push({ decoratedText: { startIcon: ICON(["paid", "paying"].includes(x.state) ? "check_circle" : x.state === "approving" ? "hourglass_top" : "cancel"), text: `<b>${AP_STATE[x.state] || x.state}</b>${x.why ? `<br><font color="#5f6368">${x.why}</font>` : ""}`, wrapText: true } });
+    else if (x.state !== "pending") w.push({ decoratedText: { startIcon: ICON(["paid", "paying"].includes(x.state) ? "check_circle" : x.state === "approving" ? "hourglass_top" : "cancel"), text: `<b>${AP_STATE[x.state] || x.state}</b>${x.decidedName ? ` <font color="#5f6368">· ${x.decidedName}</font>` : ""}${x.why ? `<br><font color="#5f6368">${x.why}</font>` : ""}`, wrapText: true } });
     sections.push({ ...(a.items.length > 1 ? { header: `Bill ${i + 1} of ${a.items.length}` } : {}), widgets: w });
   });
 
@@ -1977,7 +1977,7 @@ function apCard(a: Obj): Obj[] {
   const acts: Obj[] = [];
   if (open && pend.length) acts.push(btn(pend.length === 1 ? `Approve ${money(pendC)}` : `Approve all ${pend.length} · ${money(pendC)}`, "ap_all", { v: "approve" }, "filled", "check"), btn(pend.length === 1 ? "Decline" : "Decline all", "ap_all", { v: "decline" }, "outline"));
   if (open) acts.push(btn("Ask a question", "ap_ask", {}, "text", "help"));
-  const note = a.status === "cancelled" ? "Withdrawn by " + (a.byName || a.by) : apExpired(a) && a.status === "open" ? "Expired — nothing more will be paid from this request" : a.status === "done" ? "Finished" : `Only ${a.approver.split("@")[0]} can approve · expires ${fd(a.expiresAt.slice(0, 10))}`;
+  const note = a.status === "cancelled" ? "Withdrawn by " + (a.byName || a.by) : apExpired(a) && a.status === "open" ? "Expired — nothing more will be paid from this request" : a.status === "done" ? "Finished" : `Approvers only · expires ${fd(a.expiresAt.slice(0, 10))}`;
   sections.push({ widgets: [...(acts.length ? [{ buttonList: { buttons: acts } }] : []), { decoratedText: { startIcon: ICON("lock"), text: `<font color="#5f6368">${note}</font>`, wrapText: true } }] });
 
   return [{ cardId: "ap-" + a.id, card: { header: { title: `${money(totC)} · ${a.items.length === 1 ? a.items[0].vendor : a.items.length + " bills"} to approve`, subtitle: `Sent by ${a.byName || a.by}`, imageUrl: "https://phdbilling.vercel.app/chat-icon.png", imageType: "SQUARE" }, sections, fixedFooter: undefined } }];
@@ -2081,13 +2081,13 @@ async function apExecute(id: string): Promise<void> {
     }
     await apSave(a); await apRefreshCard(a);
     if (ok.length) {
-      const r = await payBillsCore(ok.map((x) => x.billId), a.from, !!a.byDue, `${a.approver} (approved in Google Chat; sent by ${a.by})`, autoYes, () => autoYes);
+      const r = await payBillsCore(ok.map((x) => x.billId), a.from, !!a.byDue, `${[...new Set(ok.map((x) => S(x.decidedBy) || a.approver))].join(", ")} (approved in Google Chat; sent by ${a.by})`, autoYes, () => autoYes);
       a = (await apGet(id)) || a;
       for (const x of a.items) { const p = (r.per || {})[x.billId]; if (!p || x.state !== "approving") continue; x.state = p.state === "skipped" ? "failed" : p.state; if (p.why) x.why = S(p.why).slice(0, 160); if (p.paymentId) x.paymentId = p.paymentId; }
     }
     for (const x of a.items) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === id) d.approval = { ...d.approval, status: x.state }; }).catch(() => {});
     if (!a.items.some((x: Obj) => ["pending", "approving"].includes(x.state))) a.status = "done";
-    a.log.push({ at: new Date().toISOString(), by: a.approver, did: "paid " + go.map((x: Obj) => x.vendor).join(", ") });
+    a.log.push({ at: new Date().toISOString(), by: S(go[0].decidedBy) || a.approver, did: "paid " + go.map((x: Obj) => x.vendor).join(", ") });
     await apSave(a); await apRefreshCard(a);
     const sent = go.filter((x: Obj) => ["paying", "paid", "nickel-approval"].includes(x.state)), bad = go.filter((x: Obj) => !["paying", "paid", "nickel-approval"].includes(x.state));
     const sum = `${sent.length ? `Paid ${sent.length} of ${go.length} (${money(sent.reduce((t: number, x: Obj) => t + x.amountC, 0))}) from ${a.fromLabel}.` : "Nothing was paid."}${bad.map((x: Obj) => ` ${x.vendor} ${money(x.amountC)}: ${AP_STATE[x.state] || x.state}${x.why ? " (" + x.why + ")" : ""}.`).join("")}${sent.some((x: Obj) => x.state === "nickel-approval") ? " Nickel routed some for its own approval — approve them in Nickel." : ""}`;
@@ -2171,7 +2171,7 @@ async function apAnswer(id: string, qi: number): Promise<void> {
   const key = Deno.env.get("ANTHROPIC_API_KEY");
   let answer = "", handoff = true;
   if (key) {
-    const system = `You answer questions from ${a.approver}, who is approving vendor bill payments for PHD Properties (a property manager in Charleston, SC) in Google Chat. Use the lookups to answer with facts: amounts, dates, who the work was for, past payments, balances. Be brief — a few sentences, plain text, no markdown headers.
+    const system = `You answer questions from ${q.by || a.approver}, who is reviewing vendor bill payments for PHD Properties (a property manager in Charleston, SC) in Google Chat. Use the lookups to answer with facts: amounts, dates, who the work was for, past payments, balances. Be brief — a few sentences, plain text, no markdown headers.
 ${AI_RULES} If asked whether to pay, say ${a.byName || a.by} will answer that.
 End your reply with the line HANDOFF: yes if ${a.by} should answer this (a judgment call, or you couldn't find the answer), otherwise HANDOFF: no.`;
     try {
@@ -2229,10 +2229,13 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   const fn = S(P.fn || (ev.common || {}).invokedFunction || (ev.action || {}).actionMethodName);
   const a = await apGet(S(P.id)); const say = (t: string) => ({ actionResponse: { type: "NEW_MESSAGE" }, text: t });
   if (!a) return say("That approval isn't in the console any more.");
-  if (email !== S(a.approver).toLowerCase() || !(await approvers()).includes(email)) {
+  // anyone on the approvers list (Settings → approvers) can approve, decline or change the account; payers can also ask questions
+  const isAp = (await approvers()).includes(email), canAsk = isAp || (await payers()).includes(email);
+  if (!(fn.startsWith("ap_ask") ? canAsk : isAp)) {
     if (fn === "ap_acct") return { actionResponse: { type: "UPDATE_MESSAGE" }, text: apText(a), cardsV2: apCard(a) };   // someone else touched the picker: leave it as it was
-    return say("Only " + a.approver + " can answer this approval.");
+    return say("Only the approvers on the payments list can answer this approval.");
   }
+  const who = S((ev.user || {}).displayName) || email.split("@")[0];
   if (fn === "ap_ask") return { actionResponse: { type: "DIALOG", dialogAction: { dialog: { body: { sections: [{ header: "Ask about this approval", widgets: [{ textInput: { name: "question", label: "Your question", type: "MULTIPLE_LINE" } }, { buttonList: { buttons: [{ text: "Send", onClick: { action: { function: GCHAT_URL, parameters: [{ key: "fn", value: "ap_ask_send" }, { key: "id", value: a.id }] } } }] } }] }] } } } } };
   if (fn === "ap_ask_send") {
     const fi = ((ev.common || {}).formInputs || {}).question, text = S(fi && fi.stringInputs && fi.stringInputs.value && fi.stringInputs.value[0]).trim().slice(0, 1500);
@@ -2254,12 +2257,12 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   const which = fn === "ap_all" ? a.items.filter((x: Obj) => x.state === "pending") : fn === "ap_one" ? [a.items[Number(P.n)]].filter((x) => x && x.state === "pending") : [];
   if (!which.length) return upd();
   const yes = S(P.v) === "approve", now = new Date().toISOString();
-  which.forEach((x: Obj) => { x.state = yes ? "approving" : "declined"; x.decidedAt = now; });
+  which.forEach((x: Obj) => { x.state = yes ? "approving" : "declined"; x.decidedAt = now; x.decidedBy = email; x.decidedName = who; });
   a.log.push({ at: now, by: email, did: (yes ? "approved " : "declined ") + which.map((x: Obj) => x.vendor).join(", ") });
   if (!a.items.some((x: Obj) => ["pending", "approving"].includes(x.state))) a.status = "done";
   await apAccts(a); await apSave(a);
   if (yes) later(apExecute(a.id));
-  else { for (const x of which) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === a.id) d.approval = { ...d.approval, status: "declined" }; }).catch(() => {}); const msg = `${a.approver} declined: ${which.map((x: Obj) => `${x.vendor} ${money(x.amountC)}`).join(", ")}.`; later(a.group ? chatSend(a.space, { text: msg }, a.thread) : chatDM(a.by, msg)); }
+  else { for (const x of which) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === a.id) d.approval = { ...d.approval, status: "declined" }; }).catch(() => {}); const msg = `${who} declined: ${which.map((x: Obj) => `${x.vendor} ${money(x.amountC)}`).join(", ")}.`; later(a.group ? chatSend(a.space, { text: msg }, a.thread) : chatDM(a.by, msg)); }
   return upd();
 }
 async function chatHandle(req: Request): Promise<Response> {
