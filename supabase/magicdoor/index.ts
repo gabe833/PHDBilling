@@ -7,8 +7,9 @@
 // property records (the same update code the console runs, in engine.js).
 //
 // Never saved: Social Security numbers, dates of birth, bank details, or any
-// field not on the allow-list below. The only thing ever written to MagicDoor is a vendor bill a person
-// confirms with "Add to MagicDoor" (billAdd), using its own key (MAGICDOOR_WRITE_KEY).
+// field not on the allow-list below. Written to MagicDoor: a vendor bill (billAdd) — from "Add to MagicDoor" or, when
+// turned on, automatically for bills charged to an owner (one per console bill, locked) — and a tenant charge a person
+// confirms (chargeAdd), using its own key (MAGICDOOR_WRITE_KEY).
 //
 // Modes (POST body {mode}):
 //   ping      check the key works                         (Team members)
@@ -198,7 +199,21 @@ async function mdPostBill(payload: Obj): Promise<Obj> {
   if (id && !lines.length) { try { const g = await mdBillGet(id); lines = ((((g.body as Obj)?.lineItems) as Obj[]) || []).map((l) => S(l.id)).filter(Boolean); } catch { /* the sync links it */ } }
   return { id, lines };
 }
+// one MagicDoor bill per console bill, ever: an insert that fails if the key exists is the lock (two consoles, a retry,
+// or automatic + a person clicking at once can't both make it). Released only if MagicDoor refused the bill.
+async function mdClaim(ref: string): Promise<boolean> {
+  const r = await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/private_settings", { method: "POST", headers: srvHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ key: "mdadd:" + ref, value: new Date().toISOString() }) });
+  if (r.ok) return true; if (r.status === 409) return false;
+  throw new Error(`Couldn't lock the bill (${r.status})`);
+}
+async function mdUnclaim(ref: string) { try { await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/private_settings?key=eq." + encodeURIComponent("mdadd:" + ref), { method: "DELETE", headers: srvHeaders() }); } catch { /* stays locked: a person checks */ } }
 async function billAdd(body: Obj, who: string) {
+  const ref = S(body.claim || (body.consoleRef as Obj)?.bill || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60);
+  if (ref && !(await mdClaim(ref))) throw new Error("This bill was already added to MagicDoor (the next sync links it)");
+  try { return await billAddOnce(body, who); }
+  catch (e) { if (ref) await mdUnclaim(ref); throw e; }
+}
+async function billAddOnce(body: Obj, who: string) {
   if (body.confirm !== true) throw new Error("Confirm the bill first");
   const amount = Math.round(Number(body.amount) * 100) / 100, fee = Math.round(Number(body.adminFee || 0) * 100) / 100;
   if (!(amount > 0) || amount > 50000) throw new Error("The amount has to be between $0.01 and $50,000");
@@ -229,7 +244,7 @@ async function billAdd(body: Obj, who: string) {
   try {   // the activity log
     const srv = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
     await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/audit_log", { method: "POST", headers: { apikey: srv, Authorization: "Bearer " + srv, "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify({ actor: who || "console", kind: "md_bill", doc_id: S((made.bill as Obj).id), action: "create", data: { vendor: vendor.name, amount, fee, propertyId, unitId, billDate, memo, console: body.consoleRef || null, fee_bill: made.fee || null, fee_error: made.feeError || null } }) });
+      body: JSON.stringify({ actor: (who || "console") + (body.auto === true ? " (automatic)" : ""), kind: "md_bill", doc_id: S((made.bill as Obj).id), action: "create", data: { vendor: vendor.name, amount, fee, propertyId, unitId, billDate, memo, console: body.consoleRef || null, fee_bill: made.fee || null, fee_error: made.feeError || null } }) });
   } catch { /* the bill is made either way */ }
   return { ok: true, ...made };
 }

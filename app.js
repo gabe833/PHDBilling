@@ -21770,3 +21770,101 @@ function navFoldApply(){
     navFoldApply(); };
   if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
+
+/* =====================================================================
+   MAGICDOOR AUTOMATIC: console bills go into MagicDoor on their own
+   A bill charged to the owner (Deduct from payout) that MagicDoor's statement doesn't have yet is created there the
+   same way "Add to MagicDoor" does it (vendor bill + the 10% admin fee bill), once:
+     • only when MagicDoor has exactly one vendor by that name (otherwise a person picks it),
+     • never when MagicDoor already has a matching bill on the rental (same vendor and amount, last 4 months),
+     • never twice — the server keeps a lock per console bill, and the sync links what was made,
+     • only for months not closed. Bills already waiting when this is turned on stay for a person (or "add those too").
+   Tenant charges are never automatic (the tenant sees them). Run by one console (the leader) every few minutes.
+   ===================================================================== */
+const MDA = {busy:false, at:0, tried:{}, last:null};
+function mdAutoCfg(){ return (S.acct || {}).mdAuto || {}; }
+function mdAutoQueue(){
+  const out = [], base = mdAutoCfg().baseline || {};
+  if(!(typeof mdReady === "function" && mdReady())) return out;
+  billList().forEach(b => {
+    if(b.status === "void" || b.recover !== "deduct" || !b.propertyId || base["b:" + b.id] || b.movedTo) return;
+    const f = mdFindBillItem(b.id); if(!f || f.row.deleted) return;
+    const it = f.it, prop = pmProp(f.row.propertyId); if(!prop || it.payer === "tenant") return;
+    if((pmState().meta[f.row.month] || {}).closed) return;
+    if(mdItemState(it) !== "missing" || it.mdAdded || it.mdBill) return;
+    if(mdItemTwin(it, prop)) return;
+    const x = mdFor(prop.id); if(!x || !x.property) return;
+    out.push({b, row:f.row, it, prop, x});
+  });
+  return out;
+}
+async function mdFn(body){
+  const {data, error} = await Cloud.sb.functions.invoke("magicdoor", {body});
+  if(error) throw await fnErr(error); if(data && data.error) throw new Error(data.error); return data || {};
+}
+async function mdAutoPass(force){
+  if(MDA.busy || !(typeof Cloud !== "undefined" && Cloud.ready) || (!mdAutoCfg().bills && !force)) return;
+  MDA.busy = true; MDA.at = Date.now();
+  const made = [], skipped = [];
+  try{
+    const q = mdAutoQueue().slice(0, 8);
+    for(const {b, row, it, prop, x} of q){
+      const label = `${it.vendor || b.vendor} ${usd(cents(it.amount))} · ${prop.name}`;
+      const k = "md:" + b.id; const t = MDA.tried[k]; if(t && Date.now() - t < 6 * 3600 * 1000) continue; MDA.tried[k] = Date.now();
+      let pv; try{ pv = await mdFn({mode:"billPreview", vendor:it.vendor || b.vendor || ""}); }catch(e){ skipped.push(`${label}: ${e.message}`); continue; }
+      if(!pv.writeKey){ skipped.push(`${label}: the MagicDoor write key isn't set up`); break; }
+      if(!pv.vendor){ skipped.push(`${label}: no single MagicDoor vendor named “${it.vendor || b.vendor}” — add it by hand (Bills → Add)`); continue; }
+      const dup = (S.md.bills || []).find(bb => mdVendorLoose(bb.vendor) === mdVendorLoose(pv.vendor.name) && bb.date >= PMCore.monthAdd((it.date || todayISO()).slice(0, 7), -3) && (bb.lines || []).some(l => l.propertyId === x.property.id && cents(l.amount) === cents(it.amount)));
+      if(dup){ skipped.push(`${label}: MagicDoor already has a ${dup.vendor} bill for this amount (${fdateS(dup.date)}) — check it's the same one`); continue; }
+      const shared = typeof mdx === "function" && mdx() && (mdx().linkedPerMdProp[x.property.id] || 0) > 1;
+      const feeC = itemFeeC(it, prop);
+      try{
+        const res = await mdFn({mode:"billAdd", confirm:true, auto:true, claim:b.id, vendorId:pv.vendor.id, vendorName:pv.vendor.name, propertyId:x.property.id, unitId:shared && x.unit ? x.unit.id : "",
+          account:mdAccountGuess(it), amount:it.amount, adminFee:feeC / 100, memo:it.memo || "", billDate:it.date || todayISO(), dueDate:b.due || it.date || todayISO(), consoleRef:{pid:prop.id, item:it.id || "", bill:b.id, auto:true}});
+        if(!res.ok) throw new Error("MagicDoor didn't confirm the bill");
+        const live = mdFindBillItem(b.id); if(live) mdLinkMade(live.it, res);
+        made.push(label + (res.feeError ? " (admin fee not added: " + res.feeError + ")" : ""));
+      }catch(e){ skipped.push(`${label}: ${e.message}`); }
+    }
+  }catch(e){ skipped.push(String(e && e.message || e)); }
+  finally{
+    MDA.busy = false;
+    if(made.length || skipped.length) MDA.last = {at:new Date().toISOString(), made, skipped};
+    if(made.length){
+      if(typeof actLog === "function") made.forEach(m => actLog("bill", "Added to MagicDoor automatically: " + m, {side:"pm"}));
+      toast(`MagicDoor: ${made.length} bill${made.length === 1 ? "" : "s"} added automatically`, true);
+      render();
+    }
+  }
+}
+if(typeof render === "function"){
+  const mdaRender0 = render;
+  render = function(){
+    const r = mdaRender0.apply(this, arguments);
+    try{ if(cloudChores() && mdAutoCfg().bills && !MDA.busy && Date.now() - MDA.at > 5 * 60 * 1000) setTimeout(() => mdAutoPass(false), 4000); }catch(e){}
+    return r;
+  };
+}
+// the switch and what it did, on the MagicDoor page
+function mdAutoCard(v){
+  const c = mdAutoCfg(), q = mdAutoQueue(), base = Object.keys(c.baseline || {}).length;
+  const card = elm("div","card"); card.style.marginTop = "16px";
+  card.innerHTML = `<div class="card-h"><h3>Bills into MagicDoor</h3><label class="md-tog"><input type="checkbox" id="mdaOn" ${c.bills ? "checked" : ""}> Automatic</label></div>
+    <div class="card-b">
+      <p class="muted" style="margin:0 0 10px;font-size:13px">Every bill charged to an owner here is created in MagicDoor too — the vendor's bill and the 10% admin fee bill, exactly as <b>Add to MagicDoor</b> does — so MagicDoor's owner statements match without entering anything there. Only when MagicDoor has one vendor by that name and no matching bill on the rental; never twice; nothing is paid. Tenant charges stay a click.</p>
+      <div class="ps-kv"><span>Waiting now</span><b>${q.length} bill${q.length === 1 ? "" : "s"}${q.length ? " · " + usd(q.reduce((t, x) => t + cents(x.it.amount), 0)) : ""}</b></div>
+      ${base ? `<p class="help">${base} bill${base === 1 ? " was" : "s were"} already missing from MagicDoor when this was turned on and ${base === 1 ? "is" : "are"} left for you. <a href="#" id="mdaBase">Add those automatically too</a></p>` : ""}
+      ${MDA.last ? `<div class="sectl">Last run · ${esc(mdAgo(MDA.last.at))}</div>${[["Added", MDA.last.made], ["Not added", MDA.last.skipped]].filter(([, l]) => l.length).map(([h, l]) => `<p class="help"><b>${h}:</b> ${l.slice(0, 8).map(esc).join(" · ")}${l.length > 8 ? ` … +${l.length - 8}` : ""}</p>`).join("")}` : ""}
+      <button class="btn sm" id="mdaNow" ${c.bills ? "" : "disabled"}>Run now</button>
+    </div>`;
+  v.appendChild(card);
+  card.querySelector("#mdaOn").onchange = e => {
+    const on = e.target.checked; snapshot();
+    const n = Object.assign({}, mdAutoCfg(), {bills:on, changedAt:new Date().toISOString(), changedBy:(typeof Cloud !== "undefined" && Cloud.email) || ""});
+    if(on && !mdAutoCfg().bills){ const b0 = {}; mdAutoQueue().forEach(x => b0["b:" + x.b.id] = 1); n.baseline = b0; }
+    S.acct = Object.assign({}, S.acct || {}, {mdAuto:n}); commit(); toast(on ? "On — new bills go into MagicDoor automatically" : "Off", true); MDA.at = 0; render();
+  };
+  const bb = card.querySelector("#mdaBase"); if(bb) bb.onclick = ev => { ev.preventDefault(); if(!confirm(`Create the ${base} older bill${base === 1 ? "" : "s"} in MagicDoor now (with their admin fees)? Each one is checked against MagicDoor first.`)) return; snapshot(); S.acct = Object.assign({}, S.acct || {}, {mdAuto:Object.assign({}, mdAutoCfg(), {baseline:{}})}); commit(); MDA.at = 0; MDA.tried = {}; render(); };
+  card.querySelector("#mdaNow").onclick = async ev => { ev.target.disabled = true; MDA.at = 0; MDA.tried = {}; await mdAutoPass(true); render(); };
+}
+{ const pgPmMd0 = pgPmMd; pgPmMd = function(){ pgPmMd0.apply(this, arguments); try{ if(mdReady()) mdAutoCard($("#view")); }catch(e){ console.error(e); } }; }
