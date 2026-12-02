@@ -1,0 +1,128 @@
+/* =====================================================================
+   PHD Billing — design system (loaded last; applies to every page, old
+   and new look). One spacing scale, one card, one header, one table,
+   one button, one tag, one field. Page CSS sets layout; this sets style.
+
+   Brand stays: harbor green rail, teal for action, brass for money PHD
+   earns, red only for money owed or late.
+   ===================================================================== */
+html{
+  --ds-gap:16px;          /* between cards, everywhere */
+  --ds-gap-lg:24px;       /* between page header and content */
+  --ds-r:14px;            /* cards */
+  --ds-r-sm:10px;         /* banners, inner panels */
+  --ds-r-ctl:9px;         /* buttons, inputs */
+  --ds-pad:20px;          /* card padding */
+  --ds-pad-y:16px;
+  --ds-line:#E3E7E5;
+  --ds-line-2:#EEF1EF;
+  --ds-head:#F7F9F8;      /* table head, inset panels */
+  --ds-hover:#F3F7F6;
+  --ds-shadow:0 1px 2px rgba(20,34,31,.04),0 2px 8px -4px rgba(20,34,31,.08);
+  --ds-shadow-hi:0 1px 2px rgba(20,34,31,.05),0 12px 28px -14px rgba(20,34,31,.22);
+}
+
+/* ---------- page frame ---------- */
+html .content{padding:28px 36px 72px}
+html .page-title{font-family:var(--sans);font-size:26px;font-weight:650;letter-spacing:-.025em;line-height:1.15}
+html .page-sub{font-size:13px;color:var(--muted);margin-top:4px}
+html .crumb{font-size:12px;font-weight:500;color:var(--faint);letter-spacing:0}
+html .pagehead{margin-bottom:var(--ds-gap-lg)}
+
+/* every page's blocks get the same rhythm (ds.js turns stacked card wrappers into the same column) */
+html #view{display:flex;flex-direction:column;gap:var(--ds-gap)}
+html #view > *{margin-top:0!important;margin-bottom:0!important}
+html #view .ds-stack{display:flex;flex-direction:column;gap:var(--ds-gap)}
+html #view .ds-stack > *{margin-top:0!important;margin-bottom:0!important}
+/* grids of cards: one gap */
+html #view .pp-grid,html #view .pp-more,html #view .ps-grid,html #view .pp-two{gap:var(--ds-gap)}
+html #view .pp-more>.card,html #view .pp-grid>.card,html #view .ps-grid>.card{margin:0!important}
+
+/* ---------- card ---------- */
+html .card{background:var(--panel);border:1px solid var(--ds-line);border-radius:var(--ds-r);box-shadow:var(--ds-shadow);overflow:hidden}
+html .card-h{display:flex;align-items:center;gap:12px;min-height:56px;padding:12px var(--ds-pad);border-bottom:1px solid var(--ds-line-2)}
+html .card-h h3{font-size:15px;font-weight:620;letter-spacing:-.012em;margin:0;color:var(--ink)}
+html .card-h > .btn:last-child,html .card-h > .tag:last-child{margin-left:auto}
+html .card-b{padding:var(--ds-pad)}
+html .card > p.help:first-child,html .card > .help{padding-left:var(--ds-pad);padding-right:var(--ds-pad)}
+html .card .empty{padding:36px var(--ds-pad);text-align:center;color:var(--muted)}
+html .card .empty b{display:block;color:var(--ink);font-size:15px;font-weight:600;margin-bottom:4px}
+
+/* ---------- KPI bands (top of pages) ---------- */
+html .pf-hero,html .pph,html .dp-hero,html .pm-kpi{border:1px solid var(--ds-line);border-radius:var(--ds-r);box-shadow:var(--ds-shadow);overflow:hidden;background:var(--ds-line-2)}
+html .pf-hero{gap:1px}
+html .pf-cell,html .pph-cell,html .dp-k{padding:18px var(--ds-pad);background:var(--panel)}
+html .pf-cell .label,html .pph-cell .label,html .dp-k>span{font-size:12px;font-weight:500;color:var(--muted);letter-spacing:0;text-transform:none}
+html .pf-v,html .dp-k>b{font-size:24px;font-weight:650;letter-spacing:-.025em;line-height:1.15;margin-top:6px;color:var(--ink)}
+html .pf-note,html .pf-cell small,html .dp-k>em{font-size:12px;color:var(--muted);font-style:normal;margin-top:4px;display:block}
+html .pph-cell{border-left:1px solid var(--ds-line-2)}
+html .pph-cell>b{font-size:20px;font-weight:650;letter-spacing:-.02em}
+html .pph-rent{font-size:30px}
+
+/* ---------- tables ---------- */
+html table.tbl{width:100%;border-collapse:separate;border-spacing:0}
+html table.tbl th{background:var(--ds-head);font-size:12px;font-weight:550;color:var(--muted);text-transform:none;letter-spacing:0;padding:10px 16px;border-bottom:1px solid var(--ds-line);white-space:nowrap;text-align:left}
+html table.tbl th.r{text-align:right}
+html table.tbl td{padding:12px 16px;font-size:13.5px;border-bottom:1px solid var(--ds-line-2);vertical-align:middle}
+html table.tbl th:first-child,html table.tbl td:first-child{padding-left:var(--ds-pad)}
+html table.tbl th:last-child,html table.tbl td:last-child{padding-right:var(--ds-pad)}
+html table.tbl tbody tr:last-child td{border-bottom:0}
+html table.tbl tbody tr:hover td{background:var(--ds-hover)}
+html table.tbl .item-t{font-weight:560;color:var(--ink)}
+html table.tbl .item-s{font-size:12px;color:var(--muted);margin-top:2px}
+html .num,html .pf-v,html table.tbl td.r{font-variant-numeric:tabular-nums lining-nums}
+html .tbl-wrap{overflow-x:auto}
+
+/* ---------- buttons ---------- */
+html .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 14px;border-radius:var(--ds-r-ctl);border:1px solid var(--line-3);background:var(--panel);color:var(--ink);font:inherit;font-size:13px;font-weight:550;line-height:1;white-space:nowrap;cursor:pointer;box-shadow:0 1px 0 rgba(20,34,31,.03)}
+html .btn:hover:not(:disabled){background:var(--panel-2);border-color:#C9D1CE}
+html .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 1px 2px rgba(20,34,31,.15),0 4px 12px -6px rgba(29,92,87,.5)}
+html .btn.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+html .btn.ghost{background:transparent;border-color:transparent;box-shadow:none;color:var(--ink-2)}
+html .btn.ghost:hover:not(:disabled){background:var(--sunken)}
+html .btn.danger{color:var(--red)}
+html .btn.sm{min-height:28px;padding:0 11px;font-size:12.5px;border-radius:8px}
+html .btn:disabled{opacity:.5;cursor:not-allowed}
+html .btn .ic,html .btn svg{width:14px;height:14px}
+
+/* ---------- tags / status ---------- */
+html .tag{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:550;line-height:1.5;border:1px solid transparent;white-space:nowrap}
+html .tag.green{background:var(--green-soft);color:var(--green);border-color:var(--green-line)}
+html .tag.gold{background:var(--gold-soft);color:var(--gold);border-color:var(--gold-line)}
+html .tag.red{background:var(--red-soft);color:var(--red);border-color:var(--red-line)}
+html .tag.grey{background:var(--sunken);color:var(--ink-2);border-color:var(--ds-line)}
+html .tag.acc{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-line)}
+
+/* ---------- fields ---------- */
+html input[type=text],html input[type=search],html input[type=number],html input[type=date],html input[type=email],html input[type=tel],html select{min-height:38px;padding:0 12px;border:1px solid var(--line-3);border-radius:var(--ds-r-ctl);background:var(--panel);font:inherit;font-size:13.5px;color:var(--ink)}
+html textarea{padding:10px 12px;border:1px solid var(--line-3);border-radius:var(--ds-r-ctl);font:inherit;font-size:13.5px}
+html input:focus,html select:focus,html textarea:focus{outline:none;border-color:var(--accent-2);box-shadow:0 0 0 3px rgba(46,122,115,.15)}
+html .fld > span:first-child{font-size:12px;font-weight:550;color:var(--ink-2);margin-bottom:6px}
+html .help{font-size:12.5px;color:var(--muted);line-height:1.5}
+
+/* ---------- banners and inset panels ---------- */
+html .pm-banner{border-radius:var(--ds-r-sm);padding:12px 14px;font-size:13px;line-height:1.5}
+html .pp-mdchk{border-radius:var(--ds-r-sm);padding:10px 14px}
+
+/* ---------- segmented filters ---------- */
+html .sc-seg{display:inline-flex;gap:2px;padding:3px;border-radius:11px;background:var(--sunken);border:1px solid var(--ds-line-2)}
+html .sc-seg button{border:0;background:transparent;border-radius:8px;padding:6px 12px;font:inherit;font-size:13px;font-weight:550;color:var(--muted);cursor:pointer}
+html .sc-seg button.on{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgba(20,34,31,.1)}
+html .sc-seg button span{font-size:11.5px;opacity:.75;margin-left:4px}
+
+/* ---------- property page ---------- */
+html .pph{margin:0}
+html .pp-month .card-b{padding:var(--ds-pad)}
+html .pp-mh{min-height:60px}
+html .pp-side .pp-kv{padding:16px var(--ds-pad) 18px}
+html .pp-sh{padding:16px var(--ds-pad) 4px}
+html .pp-md{padding:12px var(--ds-pad)}
+html .pp-tabs{padding:8px 12px;min-height:56px}
+
+/* ---------- small screens ---------- */
+@media (max-width:900px){
+  html .content{padding:18px 16px 72px}
+  html{--ds-pad:16px;--ds-gap:12px}
+  html .page-title{font-size:22px}
+}
+@media print{ html #view{display:block} html .card{box-shadow:none} }

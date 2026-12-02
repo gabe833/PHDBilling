@@ -21988,3 +21988,16 @@ async function inboxApprovePhd(it, openAfter){
     }
   }catch(e){ console.error("property page:", e); }
 }; }
+
+
+/* design system: wrappers that stack two or more cards as plain blocks get the same gap as the page (ds.css) */
+function dsNormalize(){
+  const v = document.getElementById("view"); if(!v) return;
+  v.querySelectorAll("div:not(.card)").forEach(w => {
+    if(w.classList.contains("ds-stack") || w.children.length < 2) return;
+    let n = 0; for(const c of w.children) if(c.classList && c.classList.contains("card")) n++;
+    if(n < 2) return;
+    const d = getComputedStyle(w).display; if(d === "block") w.classList.add("ds-stack");
+  });
+}
+if(typeof render === "function"){ const dsRender0 = render; render = function(){ const r = dsRender0.apply(this, arguments); try{ dsNormalize(); }catch(e){} return r; }; }
