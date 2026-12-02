@@ -143,7 +143,8 @@ function dMdCard(v){
     saveRecs(d.p.id, recs, `Deposit names from MagicDoor · ${d.p.name} · ${d.rec.names} → ${d.mdNames}`); });
   c.querySelectorAll("[data-mdold]").forEach(b => b.onclick = () => { const d = diffs[+b.dataset.mdold];
     if(!confirm(`${d.rec.names} moved out of ${d.p.name}: start their deposit's move-out (the 30-day clock), and add ${usd(d.mdC)} held for ${d.mdNames}?`)) return;
-    const mo = prompt(`Move-out date for ${d.rec.names} (YYYY-MM-DD)`, d.L.start ? plusDays(d.L.start, -1) : today()); if(!mo || !/^\d{4}-\d{2}-\d{2}$/.test(mo)) return;
+    const E = (() => { try{ const x = mdFor(d.p.id); return x && x.endedLease; }catch(e){ return null; } })();
+    const mo = prompt(`Move-out date for ${d.rec.names} (YYYY-MM-DD)`, (E && (E.moveOut || E.end)) || (d.L.start ? plusDays(d.L.start, -1) : today())); if(!mo || !/^\d{4}-\d{2}-\d{2}$/.test(mo)) return;
     const recs = recsOf(d.p.id).map(r => r.id === d.rec.id ? Object.assign({}, r, {stage:"moveout", moveOut:mo}) : r);
     recs.push({id:"dp_" + uid(), names:nm(d.mdNames), amount:d.mdC / 100, received:d.L.start || "", account:"escrow", stage:"held", check:"matches", notes:"From MagicDoor's lease " + d.L.id, history:[{at:new Date().toISOString(), by:me(), what:"Added from MagicDoor's current lease"}]});
     saveRecs(d.p.id, recs, `Deposit: ${d.rec.names} moved out ${mo}; ${d.mdNames} ${usd(d.mdC)} added from MagicDoor · ${d.p.name}`); });
@@ -159,6 +160,8 @@ function dAll(){
     else if(s.k === "open" && s.left <= 10) iss.push(`Return due in ${s.left} day${s.left === 1 ? "" : "s"}`);
     if(s.k === "nodate") iss.push("Move-out date missing");
     if(r.check === "mismatch") iss.push("Sources disagree");
+    // MagicDoor has a move-out date on this lease (notice given): the deposit's 30-day clock starts then
+    if(r.stage === "held" && x.p){ const L = mdLeaseFor(x.p.id); if(L && L.moveOut) iss.push(`Moving out ${fdateS(L.moveOut)} per MagicDoor — start the move-out`); }
     if(r.check === "missing") iss.push("Missing information");
     if(r.stage !== "settled" && !C(r.amount)) iss.push("No amount");
     if(r.account === "income" && heldC(r) > 0) iss.push("Sitting in Rental Income");

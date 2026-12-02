@@ -22135,3 +22135,26 @@ function mdFixCard(v){
   };
 }
 { const pgPmMd1 = pgPmMd; pgPmMd = function(){ pgPmMd1.apply(this, arguments); try{ if(mdReady()) mdFixCard($("#view")); }catch(e){ console.error("md corrections:", e); } }; }
+
+
+/* a PHD Property Management expense into MagicDoor as a company bill (MagicDoor's company ledger) — from the bill's sheet */
+{ const bpb0 = billPayBlock; billPayBlock = function(b){
+    const h = bpb0.apply(this, arguments);
+    if(!b || b.recover !== "phd" || b.propertyId || b.status === "void" || !(typeof Cloud !== "undefined" && Cloud.ready)) return h;
+    return h + (b.mdCompany ? `<p class="help" style="margin-top:10px">In MagicDoor as a company bill${b.mdCompany.at ? " · " + esc(fdateS(String(b.mdCompany.at).slice(0, 10))) : ""}.</p>`
+      : `<div class="bl-pay" style="margin-top:10px"><button class="btn sm" id="bpMdCo">Add to MagicDoor as a company bill</button><span class="help">PHD's own expense on MagicDoor's company ledger — no owner is charged.</span></div>`);
+  };
+  const bwp0 = billWirePay; billWirePay = function(sh, b, redraw){
+    bwp0.apply(this, arguments);
+    const x = sh.querySelector("#bpMdCo"); if(!x) return;
+    x.onclick = async () => {
+      const acct = prompt(`MagicDoor expense account for ${b.vendor} ${usd(cents(b.amount))}?`, ({"Legal & professional":"Legal & Professional Fees", "Software & subscriptions":"Software", "Office & supplies":"Office Supplies"})[b.category] || "Others"); if(!acct) return;
+      x.disabled = true;
+      try{
+        const r = await mdFn({mode:"companyBillAdd", confirm:true, claim:b.id, vendorName:b.vendor, amount:b.amount, account:acct, memo:b.memo || b.category || "PHD expense", reference:b.billNo || "", billDate:b.date, dueDate:b.due || b.date});
+        const z = billById(b.id); if(z){ z.mdCompany = {id:r.id, at:new Date().toISOString(), account:r.account}; billSave(z, false); }
+        toast(`In MagicDoor as a company bill (${r.account})`, true); billSheet(b.id);
+      }catch(e){ toast("MagicDoor: " + e.message); x.disabled = false; }
+    };
+  };
+}

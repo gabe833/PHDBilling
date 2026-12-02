@@ -135,3 +135,5 @@ html .hd-right{flex:0 1 auto;margin-left:auto;row-gap:8px}
 @media (max-width:900px){ html .topbar{padding:12px 16px} html .hd-right{margin-left:0} }
 /* an empty payout bar (a $0 month) shows nothing */
 html .pp-bar:has(> i[style*="width:0%"]){visibility:hidden}
+html .md-fix .item-s{max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html .md-fix .tag{white-space:normal;line-height:1.35}

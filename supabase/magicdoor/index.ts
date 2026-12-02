@@ -353,6 +353,27 @@ async function billSettle(body: Obj, who: string) {
     return { ok: true, billId, amount, date };
   } catch (e) { await mdUnclaimKey("mdsettle:" + billId); throw e; }
 }
+// a PHD Property Management expense as a MagicDoor company bill (companyBill:true — needs MagicDoor's company ledger on)
+async function companyBillAdd(body: Obj, who: string) {
+  if (body.confirm !== true) throw new Error("Confirm it first");
+  const amount = Math.round(Number(body.amount) * 100) / 100; if (!(amount > 0) || amount > 50000) throw new Error("The amount has to be between $0.01 and $50,000");
+  const ref = refOk(body.claim); if (!ref) throw new Error("Missing the console bill");
+  const [vendors, accounts] = await Promise.all([mdVendors(S(body.vendorName)), mdAccounts()]);
+  const vk0 = vkey(body.vendorName), vend = vendors.filter((v) => vkey(v.name) === vk0);
+  if (vend.length !== 1) throw new Error(vend.length ? `MagicDoor has ${vend.length} vendors named "${S(body.vendorName)}"` : `"${S(body.vendorName)}" isn't a vendor in MagicDoor — add it there first`);
+  const bare = (n: string) => S(n).toLowerCase().replace(/^\d+\s*-\s*/, "").trim();
+  const acct = accounts.find((a) => bare(a.name) === bare(S(body.account || "Others"))) || accounts.find((a) => bare(a.name) === "others");
+  if (!acct) throw new Error(`MagicDoor has no "${S(body.account)}" expense account`);
+  if (!(await mdClaimKey("mdco:" + ref))) throw new Error("This expense was already added to MagicDoor");
+  try {
+    const billDate = D(body.billDate) || new Date().toISOString().slice(0, 10), memo = S(body.memo).slice(0, 1000) || "PHD expense";
+    const r = await mdWrite("POST", MD_SERVICES_ACCT + "/vendor-bills", { companyBill: true, billDate, dueDate: D(body.dueDate) || billDate, vendorId: vend[0].id, memo, ...(S(body.reference) ? { reference: S(body.reference).slice(0, 150) } : {}), lineItems: [{ chartOfAccountId: acct.id, amount, description: memo }] });
+    if (r.status === 422) throw new Error("MagicDoor refused a company bill — the company ledger isn't turned on in MagicDoor (or the account isn't an expense account)");
+    if (r.status < 200 || r.status > 299) throw mdErr(r, "company bill");
+    await mdLog(who, "md_bill", S(r.json.id), "create_company", { vendor: vend[0].name, amount, account: acct.name, console: ref });
+    return { ok: true, id: S(r.json.id), vendor: vend[0].name, account: acct.name };
+  } catch (e) { await mdUnclaimKey("mdco:" + ref); throw e; }
+}
 // a duplicate vendor bill in MagicDoor, deleted (MagicDoor keeps it as deleted). Never a bill with a payment on it.
 async function billDelete(body: Obj, who: string) {
   if (body.confirm !== true) throw new Error("Confirm it first");
@@ -471,7 +492,7 @@ function cleanUnit(u: Obj) {
 function cleanLease(l: Obj) {
   return {
     id: S(l.id), propertyId: S(l.propertyId), unitId: S(l.unitId), unitName: S(((l.unit || {}) as Obj).name),
-    start: D(l.start), end: D(l.end), ended: B(l.ended), monthToMonth: B(l.monthToMonth), eviction: B(l.eviction), draft: B(l.draft),
+    start: D(l.start), end: D(l.end), moveOut: D(l.moveOutDate), ended: B(l.ended), monthToMonth: B(l.monthToMonth), eviction: B(l.eviction), draft: B(l.draft),
     status: S(l.status), rent: N(l.currentRent), balance: N(l.balance), postedBalance: N(l.postedBalance), pastDueDays: N(l.pastDueDays),
     lastPayment: D(l.lastPaymentDate), unpaidSince: D(l.earliestUnpaidBillDueDate),
     depositPaid: N(l.securityDepositPaid), depositRequested: N(l.securityDepositRequested), depositDue: N(l.securityDepositDue),
@@ -1118,6 +1139,7 @@ Deno.serve(async (req) => {
     if (mode === "distRecord") return json(await distRecord(body, await whoAmI(req)));
     if (mode === "billSettle") return json(await billSettle(body, await whoAmI(req)));
     if (mode === "billDelete") return json(await billDelete(body, await whoAmI(req)));
+    if (mode === "companyBillAdd") return json(await companyBillAdd(body, await whoAmI(req)));
     return json({ error: "Unknown mode" }, 400);
   } catch (e) {
     return json({ error: String((e as Error).message || e) }, 502);
