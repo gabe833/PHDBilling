@@ -1911,8 +1911,12 @@ async function chatCallerOk(req: Request): Promise<boolean> {
   const CHAT = "chat@system.gserviceaccount.com", proj = S(Deno.env.get("GCHAT_PROJECT_NUMBER")).trim();
   let url = "";
   if (pl.iss === CHAT && proj && S(pl.aud) === proj) url = "https://www.googleapis.com/service_accounts/v1/jwk/" + CHAT;
-  else if ((pl.iss === "https://accounts.google.com" || pl.iss === "accounts.google.com") && pl.email === CHAT && pl.email_verified !== false && S(pl.aud) === GCHAT_URL) url = "https://www.googleapis.com/oauth2/v3/certs";
-  else return false;
+  else if ((pl.iss === "https://accounts.google.com" || pl.iss === "accounts.google.com") && pl.email_verified !== false && S(pl.aud) === GCHAT_URL) {
+    // classic Chat app (chat@system) or Workspace add-on Chat app (service-<project number>@gcp-sa-gsuiteaddons)
+    const addon = /^service-(\d+)@gcp-sa-gsuiteaddons\.iam\.gserviceaccount\.com$/.exec(S(pl.email));
+    if (pl.email !== CHAT && !(addon && (!proj || addon[1] === proj))) return false;
+    url = "https://www.googleapis.com/oauth2/v3/certs";
+  } else return false;
   const jwk = (await googleKeys(url)).find((k) => k.kid === hd.kid); if (!jwk) return false;
   const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   return crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64uDec(sg), new TextEncoder().encode(h + "." + p));
@@ -1922,7 +1926,8 @@ async function chatCallerOk(req: Request): Promise<boolean> {
 const fd = (d: string) => { if (!/^\d{4}-\d{2}-\d{2}/.test(d)) return ""; const [y, mo, da] = d.slice(0, 10).split("-").map(Number); return `${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][mo - 1]} ${da}${y !== Number(today().slice(0, 4)) ? ", " + y : ""}`; };
 const AP_STATE: Obj = { pending: "", approving: "⏳ Approved — paying now", paying: "✅ Paid — on its way", paid: "✅ Paid", "nickel-approval": "⏳ Approved here — Nickel wants its own approval too", declined: "✖ Declined", failed: "⚠️ Didn't go through", changed: "⚠️ Changed since it was sent — not paid", removed: "— Taken off this request", expired: "— Expired, not paid" };
 function apCard(a: Obj): Obj[] {
-  const btn = (text: string, fn: string, params: Obj, filled = false) => ({ text, onClick: { action: { function: fn, ...(fn === "ap_ask" ? { interaction: "OPEN_DIALOG" } : {}), parameters: Object.entries({ id: a.id, ...params }).map(([key, value]) => ({ key, value: S(value) })) } }, ...(filled ? { color: { red: 0.13, green: 0.42, blue: 0.29, alpha: 1 } } : {}) });
+  // function is the endpoint URL (what add-on Chat apps require); the real action rides in the fn parameter
+  const btn = (text: string, fn: string, params: Obj, filled = false) => ({ text, onClick: { action: { function: GCHAT_URL, ...(fn === "ap_ask" ? { interaction: "OPEN_DIALOG" } : {}), parameters: Object.entries({ fn, id: a.id, ...params }).map(([key, value]) => ({ key, value: S(value) })) } }, ...(filled ? { color: { red: 0.13, green: 0.42, blue: 0.29, alpha: 1 } } : {}) });
   const open = apOpen(a), pend = a.items.filter((x: Obj) => x.state === "pending");
   const totC = a.items.reduce((t: number, x: Obj) => t + x.amountC, 0);
   const rows = a.items.map((x: Obj, i: number) => {
@@ -2111,6 +2116,8 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   }
   if (type === "REMOVED_FROM_SPACE") { if (email) await delSetting("gchat_dm:" + email).catch(() => {}); return {}; }
   if (type === "MESSAGE") {
+    // a DM to the app also tells us where to post that person's cards (in case the "added" event was missed)
+    if (email && (space.type === "DM" || space.spaceType === "DIRECT_MESSAGE" || space.singleUserBotDm) && space.name && !(await getSetting("gchat_dm:" + email))) await setSetting("gchat_dm:" + email, S(space.name));
     // the sender answering a question: a reply in the thread of the question message goes to the approver
     const th = S(((ev.message || {}).thread || {}).name), text = S((ev.message || {}).argumentText || (ev.message || {}).text).trim();
     if (th && text) for (const id of (await apIndex()).slice(0, 40)) {
@@ -2121,12 +2128,12 @@ async function chatEvent(ev: Obj): Promise<Obj> {
     return { text: "Use the buttons on an approval card to approve, decline, or ask a question. Typed replies aren't read as approvals." };
   }
   if (type !== "CARD_CLICKED") return {};
-  const fn = S((ev.common || {}).invokedFunction || (ev.action || {}).actionMethodName);
   const P: Obj = { ...((ev.common || {}).parameters || {}) }; for (const x of ((ev.action || {}).parameters || []) as Obj[]) P[x.key] = x.value;
+  const fn = S(P.fn || (ev.common || {}).invokedFunction || (ev.action || {}).actionMethodName);
   const a = await apGet(S(P.id)); const say = (t: string) => ({ actionResponse: { type: "NEW_MESSAGE" }, text: t });
   if (!a) return say("That approval isn't in the console any more.");
   if (email !== S(a.approver).toLowerCase() || !(await approvers()).includes(email)) return say("Only " + a.approver + " can answer this approval.");
-  if (fn === "ap_ask") return { actionResponse: { type: "DIALOG", dialogAction: { dialog: { body: { sections: [{ header: "Ask about this approval", widgets: [{ textInput: { name: "question", label: "Your question", type: "MULTIPLE_LINE" } }, { buttonList: { buttons: [{ text: "Send", onClick: { action: { function: "ap_ask_send", parameters: [{ key: "id", value: a.id }] } } }] } }] }] } } } } };
+  if (fn === "ap_ask") return { actionResponse: { type: "DIALOG", dialogAction: { dialog: { body: { sections: [{ header: "Ask about this approval", widgets: [{ textInput: { name: "question", label: "Your question", type: "MULTIPLE_LINE" } }, { buttonList: { buttons: [{ text: "Send", onClick: { action: { function: GCHAT_URL, parameters: [{ key: "fn", value: "ap_ask_send" }, { key: "id", value: a.id }] } } }] } }] }] } } } } };
   if (fn === "ap_ask_send") {
     const fi = ((ev.common || {}).formInputs || {}).question, text = S(fi && fi.stringInputs && fi.stringInputs.value && fi.stringInputs.value[0]).trim().slice(0, 1500);
     if (!text) return { actionResponse: { type: "DIALOG", dialogAction: { actionStatus: { statusCode: "INVALID_ARGUMENT", userFacingMessage: "Type a question first" } } } };
@@ -2150,9 +2157,31 @@ async function chatEvent(ev: Obj): Promise<Obj> {
 }
 async function chatHandle(req: Request): Promise<Response> {
   if (!(await chatCallerOk(req))) return json({ error: "Not from Google Chat" }, 401);
-  const ev = await req.json().catch(() => ({})) as Obj;
-  try { return json(await chatEvent(ev)); }
-  catch (e) { console.error("chat event:", e); return json({ text: "Something went wrong: " + S((e as Error).message).slice(0, 200) }); }
+  const raw = await req.json().catch(() => ({})) as Obj;
+  const addon = !!(raw.chat || raw.commonEventObject);
+  try { const r = await chatEvent(addon ? fromAddon(raw) : raw); return json(addon ? toAddon(r) : r); }
+  catch (e) { console.error("chat event:", e); const r = { text: "Something went wrong: " + S((e as Error).message).slice(0, 200) }; return json(addon ? toAddon(r) : r); }
+}
+// Workspace add-on Chat apps wrap the same events and replies differently; translate both ways
+function fromAddon(raw: Obj): Obj {
+  const c = raw.chat || {}, ce = raw.commonEventObject || {};
+  const p = c.messagePayload || c.addedToSpacePayload || c.removedFromSpacePayload || c.buttonClickedPayload || c.appCommandPayload || {};
+  const type = c.buttonClickedPayload ? "CARD_CLICKED" : c.messagePayload ? "MESSAGE" : c.addedToSpacePayload ? "ADDED_TO_SPACE" : c.removedFromSpacePayload ? "REMOVED_FROM_SPACE" : "OTHER";
+  return { type, user: c.user || {}, space: p.space || (p.message || {}).space || {}, message: p.message || {}, common: { invokedFunction: ce.invokedFunction, parameters: ce.parameters || {}, formInputs: ce.formInputs || {} }, isDialogEvent: !!p.isDialogEvent };
+}
+function toAddon(r: Obj): Obj {
+  const ar = r.actionResponse || {}, t = S(ar.type);
+  if (t === "DIALOG") {
+    const da = ar.dialogAction || {};
+    if (da.dialog) return { action: { navigations: [{ pushCard: da.dialog.body }] } };
+    const st = da.actionStatus || {};
+    if (S(st.statusCode) === "OK") return { action: { navigations: [{ endNavigation: { action: "CLOSE_DIALOG" } }], notification: { text: S(st.userFacingMessage) || "Done" } } };
+    return { action: { notification: { text: S(st.userFacingMessage) || "Check the form" } } };
+  }
+  const message: Obj = {}; if (r.text) message.text = r.text; if (r.cardsV2) message.cardsV2 = r.cardsV2;
+  if (!Object.keys(message).length) return {};
+  if (t === "UPDATE_MESSAGE") return { hostAppDataAction: { chatDataAction: { updateMessageAction: { message } } } };
+  return { hostAppDataAction: { chatDataAction: { createMessageAction: { message } } } };
 }
 
 Deno.serve((req) => ctx.run({ touched: new Set(), session: "", nextId: 1, opened: false }, () => handle(req)));
