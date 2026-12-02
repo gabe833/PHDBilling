@@ -8933,6 +8933,10 @@ function billStatus(b){
   if(b.status === "paid") return {k:"paid", label:`Paid ${b.pay && b.pay.date ? fdateS(b.pay.date) : ""}`.trim(), cls:"green"};
   if(b.status === "paying") return {k:"paying", label:b.pay && b.pay.approval ? "Waiting for approval in Nickel" : b.pay && b.pay.scheduled ? `Arrives by ${fdateS(b.pay.scheduled)}` : "Payment processing", cls:"acc"};
   if(b.pay && b.pay.failed) return {k:"failed", label:"Payment failed", cls:"red"};
+  const ap = b.approval, apWho = ap && ap.to ? String(ap.to).split("@")[0].replace(/^./, c => c.toUpperCase()) : "the approver";
+  if(ap && ap.status === "open") return {k:"approval", label:`Waiting for ${apWho} to approve`, cls:"acc"};
+  if(ap && ap.status === "declined") return {k:"declined", label:`Declined by ${apWho}`, cls:"red"};
+  if(ap && ["changed", "failed"].includes(ap.status)) return {k:"failed", label:ap.status === "changed" ? "Changed after approval — not paid" : "Approved, but the payment failed", cls:"red"};
   const d = billDays(b.due);
   if(d != null && d < 0) return {k:"overdue", label:`Overdue ${-d}d`, cls:"red"};
   if(d != null && d <= 7) return {k:"due", label:d === 0 ? "Due today" : `Due in ${d}d`, cls:"gold"};
@@ -9477,7 +9481,10 @@ async function billPaySheet(ids){
     sh.querySelector(".sheet-b").innerHTML = `<div class="pm-banner">Nickel isn't connected${PAY.status && PAY.status.nickel && PAY.status.nickel.error ? ": " + esc(PAY.status.nickel.error) : ""}. See <a href="#" id="bpSetup">Payments setup</a>, or pay in Nickel and press Mark paid.</div>`;
     sh.querySelector("#bpSetup").onclick = e => { e.preventDefault(); closeSheet(); paySetup(); }; return;
   }
-  try{ plan = await payCall("nk.plan", {billIds:ids}); }catch(e){ sh.querySelector(".sheet-b").innerHTML = `<div class="pm-banner">${esc(e.message)}</div>`; return; }
+  let apSt = null;
+  try{ [plan, apSt] = await Promise.all([payCall("nk.plan", {billIds:ids}), payCall("ap.status", {}).catch(() => null)]); }catch(e){ sh.querySelector(".sheet-b").innerHTML = `<div class="pm-banner">${esc(e.message)}</div>`; return; }
+  const apTo = apSt && (apSt.approvers || []).find(x => x.ready), apWhy = !apSt || !apSt.chat ? "Google Chat approvals aren't set up (Payments setup)" : !(apSt.approvers || []).length ? "No approver other than you (Payments setup → approvers)" : !apTo ? `${apSt.approvers[0].email} hasn't added the PHD approvals app in Google Chat yet` : "";
+  const apName = apTo ? apTo.email.split("@")[0].replace(/^./, c => c.toUpperCase()) : "";
   const rows = plan.bills || [], ready = rows.filter(x => x.need === "" || x.need === "bill"), toAdd = ready.filter(x => x.need === "bill"), blocked = rows.filter(x => x.need === "vendor" || x.need === "details");
   const accts = plan.payFrom || [], a = S.acct || {}, want4 = [...new Set(ids.map(id => (billById(id) || {}).payFrom4).filter(Boolean))];
   const named = want4.length === 1 ? accts.find(x => String(x.label || "").includes(want4[0])) : null;
@@ -9496,13 +9503,29 @@ async function billPaySheet(ids){
             : x.need === "details" && x.vendorId ? (v && v.email ? `<button class="btn sm ${/^Waiting/.test(x.why || "") ? "ghost" : ""}" data-vask="${esc(x.vendorId)}">${/^Waiting/.test(x.why || "") ? "Email the form again" : "Email bank-details form"}</button>` : `<button class="btn sm ghost" data-vedit="${esc(x.vendorId)}">Add vendor email</button>`) : "<span></span>";
           return `<div class="sm-r off np-r"><span></span><div class="sm-t"><b>${esc(b ? b.vendor : "")}</b><span>${esc(x.why || "")}</span></div><span></span><b class="num">${b ? usd(cents(b.amount)) : ""}</b>${btn}</div>`; }).join("")}</div>` : ""}
       ${ready.length ? `<div class="nk-how"><b>What happens when you press Pay</b><ol>${toAdd.length ? `<li>Nickel asks you to confirm adding ${toAdd.length === 1 ? "the bill" : `each of the ${toAdd.length} bills`} (${toAdd.length} confirmation${toAdd.length === 1 ? "" : "s"}).</li>` : ""}<li>Nickel shows the payment${ready.length === 1 ? "" : "s"}. One confirmation sends ${ready.length === 1 ? "it" : "them all"}.</li><li>The bill${ready.length === 1 ? " shows" : "s show"} “Payment processing” here, then “Paid” once Nickel shows ${ready.length === 1 ? "it" : "them"} paid.</li></ol></div>` : ""}
+    ${ready.length ? `<div class="nk-how" style="margin-top:8px"><b>Or send it to ${esc(apName || "an approver")} to approve</b><p class="muted" style="margin:4px 0 0;font-size:12.5px">${apWhy ? esc(apWhy) + "." : `${esc(apName)} gets one card in Google Chat with these ${ready.length === 1 ? "bill" : ready.length + " bills"}, the account above and the total. Approving pays straight away from that account, with nothing more for you to do. Any bill changed after you send it isn't paid. The card expires in 3 days.`}</p></div>` : ""}
     </div>
-    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn primary" id="npGo" ${!ready.length || !plan.canPay || !accts.length ? "disabled" : ""}>Pay ${usd(totC)}${steps > 1 ? ` · ${steps} confirmations` : ""}</button></div>`;
+    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button>${ready.length ? `<button class="btn" id="npAp" ${apWhy || !plan.canPay || !accts.length || ready.length > 25 ? "disabled" : ""} title="${esc(apWhy || (ready.length > 25 ? "Up to 25 bills per approval" : ""))}">Send to ${esc(apName || "approver")} for approval</button>` : ""}<button class="btn primary" id="npGo" ${!ready.length || !plan.canPay || !accts.length ? "disabled" : ""}>Pay ${usd(totC)}${steps > 1 ? ` · ${steps} confirmations` : ""}</button></div>`;
   $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
   const again = () => billPaySheet(ids);
   sh.querySelectorAll("[data-vadd]").forEach(bt => bt.onclick = async () => { const v = pmVendors().find(y => y.id === bt.dataset.vadd); try{ const r = await nkRun("vendor.create", {vendorId:bt.dataset.vadd}, `Add ${v ? v.name : "vendor"} to Nickel`); if(r.ok) toast(`${v ? v.name : "Vendor"} added to Nickel`); }catch(e){ toast(e.message); } again(); });
   sh.querySelectorAll("[data-vask]").forEach(bt => bt.onclick = async () => { await vendorAskDetails(bt.dataset.vask); again(); });
   sh.querySelectorAll("[data-vedit]").forEach(bt => bt.onclick = () => vendorSheet(bt.dataset.vedit));
+  if($("#npAp")) $("#npAp").onclick = async () => {
+    const from = $("#npFrom").value, byDue = $("#npDue").checked, bt = $("#npAp");
+    if(!confirm(`Send ${ready.length} bill${ready.length === 1 ? "" : "s"} (${usd(totC)}) to ${apName} in Google Chat?\n\nWhen ${apName} taps Approve, ${ready.length === 1 ? "it's" : "they're"} paid right away from ${($("#npFrom").selectedOptions[0] || {}).textContent || "the account picked"} — you won't be asked again.`)) return;
+    bt.disabled = true; bt.textContent = "Sending…";
+    try{
+      for(const x of toAdd){
+        const b = billById(x.id);
+        const r = await nkRun("bill.create", {billId:x.id}, `Add the ${b.vendor} bill (${usd(cents(b.amount))}) to Nickel`);
+        if(!r.ok && !r.already){ toast("Stopped. Nothing was sent."); again(); return; }
+      }
+      const r = await payCall("ap.send", {billIds:ready.map(x => x.id), payFrom:from, byDue, approver:apTo.email, byName:(typeof Cloud !== "undefined" && Cloud.name) || ""});
+      ids.forEach(id => delete (S.ui.billSel || {})[id]);
+      closeSheet(); render(); toast(`Sent to ${apName} in Google Chat — ${r.bills} bill${r.bills === 1 ? "" : "s"}`, true);
+    }catch(e){ toast(e.message); again(); }
+  };
   $("#npGo").onclick = async () => {
     const from = $("#npFrom").value, byDue = $("#npDue").checked, go2 = $("#npGo");
     go2.disabled = true;
@@ -10023,6 +10046,22 @@ function paySetupInto(v){
   const st = PAY.status || {}, nk = st.nickel || {}, a = S.acct || {}, qb = nk.qbo || {};
   if(PAY.err) v.appendChild(elm("div","pm-banner", `The payments function didn't answer: ${esc(PAY.err)}`));
   const grid = elm("div","ps-grid"); v.appendChild(grid);
+
+  // bill approvals in Google Chat: what's connected, and the address the Chat app sends its events to
+  const ac = elm("div","card"); grid.appendChild(ac);
+  ac.innerHTML = `<div class="card-h"><h3>Bill approvals in Google Chat</h3><span class="tag grey">Checking…</span></div><div class="card-b ps-b"></div>`;
+  payCall("ap.status", {}).then(r => {
+    const ok = r.chat && (r.approvers || []).some(x => x.ready);
+    const line = (good, text) => `<div style="display:flex;gap:8px;align-items:baseline;margin:4px 0"><span class="tag ${good ? "green" : "grey"}">${good ? "Done" : "To do"}</span><span>${text}</span></div>`;
+    ac.querySelector(".card-h .tag").outerHTML = ok ? `<span class="tag green">Ready</span>` : `<span class="tag grey">Not set up</span>`;
+    ac.querySelector(".card-b").innerHTML = `
+      ${line(r.chat, r.chat ? `Chat app connected (${esc(r.appEmail)})` : "Connect the Chat app: save its service account key as the GCHAT_SA secret")}
+      ${line(r.ai, r.ai ? "AI answers on (Claude Haiku)" : "AI answers: save an Anthropic API key as the ANTHROPIC_API_KEY secret")}
+      ${(r.approvers || []).length ? (r.approvers || []).map(x => line(x.ready, x.ready ? `${esc(x.email)} has the app — approvals can go to them` : `${esc(x.email)} needs to open the PHD approvals app in Google Chat once`)).join("") : line(false, "Add an approver other than you")}
+      ${line(r.me && r.me.ready, r.me && r.me.ready ? "You have the app (results and questions come to you)" : "Open the app in Google Chat yourself too, so results and questions reach you")}
+      <label class="fld" style="margin-top:10px"><span>Chat app's HTTP endpoint URL</span><input type="text" readonly value="${esc(r.endpoint)}" onclick="this.select()"></label>
+      <p class="help" style="margin:0">Send bills for approval from Bills → Pay with Nickel → “Send to … for approval”.</p>`;
+  }).catch(e => { ac.querySelector(".card-b").innerHTML = `<p class="muted">${esc(e.message)}</p>`; });
 
   const nc = elm("div","card");
   const from = (nk.payFrom || []).find(x => x.id === a.nickelPayFrom) || (nk.payFrom || []).find(x => x.isDefault) || (nk.payFrom || [])[0];
