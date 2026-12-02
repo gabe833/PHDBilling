@@ -10065,8 +10065,12 @@ function paySetupInto(v){
       ${r.group ? line(true, "Approvals post in your group chat with the app") : ""}
       ${(r.approvers || []).length ? (r.approvers || []).map(x => line(x.ready, r.group ? `${esc(x.email)} approves in the group chat` : x.ready ? `${esc(x.email)} has the app — approvals can go to them` : `${esc(x.email)} needs to open the PHD approvals app in Google Chat once`)).join("") : line(false, "Add an approver other than you")}
       ${r.group ? "" : line(r.me && r.me.ready, r.me && r.me.ready ? "You have the app (results and questions come to you)" : "Open the app in Google Chat yourself too, so results and questions reach you")}
+      ${r.chat ? `<label class="ps-chk" style="margin-top:10px"><input type="checkbox" id="apAuto" ${r.auto && r.auto.on ? "checked" : ""}> Send new unpaid bills to Google Chat for approval automatically</label>
+      <p class="help" style="margin:2px 0 0">${r.auto && r.auto.on ? `On since ${esc(fdateS(String(r.auto.since || "").slice(0, 10)))}. Checked every 10 minutes; bills not in Nickel yet are added first. Older bills: ask <b>@PHD approvals</b> to show them.` : "Bills that come into the console unpaid get an approval card on their own — no button to press."}</p>` : ""}
       <label class="fld" style="margin-top:10px"><span>Chat app's HTTP endpoint URL</span><input type="text" readonly value="${esc(r.endpoint)}" onclick="this.select()"></label>
       <p class="help" style="margin:0">Send bills for approval from Bills → Pay with Nickel → “Send to … for approval”.</p>`;
+    const au = ac.querySelector("#apAuto"); if(au) au.onchange = async () => { au.disabled = true;
+      try{ await payCall("ap.autoSet", {on:au.checked}); toast(au.checked ? "New unpaid bills will go to Chat automatically" : "Automatic approvals off"); }catch(e){ toast(e.message); au.checked = !au.checked; } au.disabled = false; };
   }).catch(e => { ac.querySelector(".card-b").innerHTML = `<p class="muted">${esc(e.message)}</p>`; });
 
   const nc = elm("div","card");
