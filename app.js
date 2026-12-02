@@ -6803,6 +6803,8 @@ function pgPmProperty(){
           ? `<div class="pp-mdchk ok">✓ Matches MagicDoor's owner statement (${usd(cents(r.mdNet))}) — ${usd(cents(r.lateAfter.amount))} of it came in ${r.lateAfter.day ? fdateS(r.lateAfter.day) + ", " : ""}after this payout, so it's paid with ${monthLabel(r.lateAfter.to)}</div>`
           : (c.flags || []).some(f => f.level === "info" && (/^Matches MagicDoor's owner statement/.test(f.text) || /here is right\.$/.test(f.text)))
           ? `<div class="pp-mdchk ok">✓ ${esc((c.flags.find(f => f.level === "info" && (/^Matches MagicDoor's owner statement/.test(f.text) || /here is right\.$/.test(f.text)))).text)}</div>`
+          : (c.flags || []).some(f => f.explained)
+          ? `<div class="pp-mdchk ex">✓ ${esc((c.flags.find(f => f.explained)).text.replace(/ \(Doesn't match.*$/, "").replace(/\s*\(.*\)\s*$/, ""))}</div>`
           : `<div class="pp-mdchk off"><b>Doesn't match MagicDoor's owner statement.</b> MagicDoor: ${usd(cents(r.mdNet))} · here: ${usd(c.calcC)} (${usd(Math.abs(c.calcC - cents(r.mdNet)))} ${c.calcC > cents(r.mdNet) ? "more" : "less"}). Open the month to see which line differs.</div>`) : ""}
       <div class="pp-foot">${r.paidOut ? (r.paidOut.pending ? `<span class="tag gold">Payout pending in Nickel · ${esc(fdateS(r.paidOut.date))}${PMCore.has(r.paidOut.amount) ? " · " + usd(cents(r.paidOut.amount)) : ""}</span>` : r.paidOut.scheduled ? `<span class="tag gold">Payout scheduled in Nickel · ${esc(fdateS(r.paidOut.date))}${r.paidOut.arrives ? " · arrives " + esc(fdateS(r.paidOut.arrives)) : ""}</span>` : `<span class="tag green"${r.paidOut.group ? ` title="${esc("Paid together: " + r.paidOut.group.refs.join(", ") + " = " + usd(r.paidOut.group.totalC) + " for " + r.paidOut.group.props.join(", "))}"` : ""}>Paid out ${esc(fdateS(r.paidOut.date))}${r.paidOut.method ? " · " + esc(r.paidOut.method) : ""}${PMCore.has(r.paidOut.amount) ? " · " + usd(cents(r.paidOut.amount)) : ""}${r.paidOut.group ? ` · part of ${r.paidOut.group.refs.length} payments` : ""}</span>`)
           : r.locked ? `<span class="muted">Imported from the workbook</span>` : c.recv > 0 && c.payoutC > 0 ? `<span class="tag gold">Payout to send</span>` : ""}
@@ -6864,12 +6866,13 @@ function pgPmProperty(){
   const hc = elm("div","card pp-hist"); v.appendChild(hc);
   let inner = "";
   if(tab === "months"){
+    const maxPay = Math.max(1, ...months.map(mm => Math.max(0, pmCalc(pmRow(mm, p.id), p).payoutC)));
     inner = `<table class="tbl pp-tbl"><thead><tr><th>Month</th><th class="r">Rent</th><th class="r">Repairs</th><th class="r">PHD fees</th><th class="r">Owner payout</th><th>Payout</th></tr></thead><tbody>
       ${months.map(mm => { const rr = pmRow(mm, p.id), c = pmCalc(rr, p), s2 = stOf(mm), pend = c.dueC > 0 && !c.recv && mm >= curM && !rr.locked;
         return `<tr data-lm="${mm}" class="${mm === selM ? "on" : ""}"><td><b>${monthLabel(mm)}</b></td>
           <td class="r num">${c.recv ? usd(c.recv) : `<span class="tag ${(PM_STAT[s2] || PM_STAT.none).cls}">${(PM_STAT[s2] || PM_STAT.none).label}</span>`}</td>
           <td class="r num">${c.repairsC ? usd(c.repairsC) : `<span class="muted">—</span>`}</td><td class="r num">${c.phdC ? usd(c.phdC) : `<span class="muted">—</span>`}</td>
-          <td class="r num">${pend ? `<span class="muted">pending</span>` : `<b${c.payoutC < 0 ? ' style="color:var(--red)"' : ""}>${usd(c.payoutC)}</b>`}</td>
+          <td class="r num pp-payc">${pend ? `<span class="muted">pending</span>` : `<b${c.payoutC < 0 ? ' style="color:var(--red)"' : ""}>${usd(c.payoutC)}</b><span class="pp-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.round(c.payoutC / maxPay * 100))}%"></i></span>`}</td>
           <td>${rr.paidOut ? `<span class="muted">sent ${esc(fdateS(rr.paidOut.date))}</span>` : rr.locked ? `<span class="muted">imported</span>` : c.recv > 0 && c.payoutC > 0 ? `<span class="tag gold">To send</span>` : `<span class="muted">—</span>`}</td></tr>`; }).join("")}</tbody></table>`;
   } else if(tab === "units"){
     const unitName = id => ((md.units || []).find(u => u.id === id) || {}).name || "";
@@ -21926,3 +21929,62 @@ async function inboxApprovePhd(it, openAfter){
 }
 // a note that says it's PHD's own expense starts on "PHD Property Management — company expense"
 { const ibd0 = inboxDraft; inboxDraft = function(it, propId){ const d = ibd0(it, propId); if(!propId && it && phdSaysCompany(it)){ d.propId = PHD_EXP; d.pmPaid = it.pay_status === "to_pay" ? "topay" : "paid"; } return d; }; }
+
+
+/* =====================================================================
+   PROPERTY PAGE — a summary band on top (rent, lease, tenant balance,
+   the year so far), where the month's rent went as one bar, and the
+   smaller cards underneath in two columns.
+   ===================================================================== */
+{ const ppg0 = pgPmProperty; pgPmProperty = function(){
+  ppg0.apply(this, arguments);
+  try{
+    const p = pmProp(S.ui.pmPropId); if(!p) return;
+    const v = $("#view"), today = todayISO(), yr = today.slice(0, 4);
+    const md = typeof mdReady === "function" && mdReady() ? mdFor(p.id) : null, L = md && md.lease, bldg = !!(L && L.combined);
+    const months = pmMonths().filter(m => pmRow(m, p.id) && !pmRow(m, p.id).detailOnly);
+    const ytd = months.filter(m => m.slice(0, 4) === yr).map(m => pmCalc(pmRow(m, p.id), p)), sum = k => ytd.reduce((a, c) => a + (c[k] || 0), 0);
+    const rent = p.rent ? cents(p.rent) : L && L.rent > 0 ? cents(L.rent) : 0;
+    const ls = L && !bldg ? L.start : p.leaseStart, le = L && !bldg ? (L.monthToMonth ? null : L.end) : p.leaseEnd, m2m = L && !bldg ? L.monthToMonth : p.monthToMonth;
+    let leaseHTML = `<span class="muted">No dates</span>`;
+    if(m2m) leaseHTML = `<b>Month-to-month</b><small>since ${esc(pmDY(ls) || "—")}</small>`;
+    else if(ls && le){
+      const a = PMCore.dayNum(ls), z = PMCore.dayNum(le), t = PMCore.dayNum(today), pct = Math.max(0, Math.min(100, Math.round((t - a) / Math.max(1, z - a) * 100))), left = z - t;
+      leaseHTML = `<b>${left < 0 ? "Ended" : left + " days left"}</b><span class="pph-prog ${left < 0 ? "over" : left <= pmSettings().renewalDays ? "soon" : ""}"><i style="width:${pct}%"></i></span><small>${esc(pmDY(ls))} → ${esc(pmDY(le))}</small>`;
+    } else if(le) leaseHTML = `<b>Ends ${esc(pmDY(le))}</b>`;
+    const bal = L ? cents(L.balance || 0) : null;
+    const st = {active:["green", "Leased"], marketing:["gold", "Marketing"], vacant:["grey", "Vacant"], inactive:["grey", "Inactive"]}[p.status] || ["grey", p.status || ""];
+    const hero = elm("div", "card pph");
+    hero.innerHTML = `
+      <div class="pph-cell pph-main"><span class="tag ${st[0]}">${esc(st[1])}</span><div class="pph-rent num">${rent ? usd(rent) : "—"}<span>/mo</span></div><small>${esc(feeRuleText(p.feeRule))} PM fee · ${p.adminRate ?? 10}% admin on repairs</small></div>
+      <div class="pph-cell"><div class="label">Lease</div>${leaseHTML}</div>
+      <div class="pph-cell"><div class="label">Tenant balance${md ? " · MagicDoor" : ""}</div>${bal == null ? `<b class="muted">—</b>` : bal > 0 ? `<b class="num pph-owe">${usd(bal)} owed</b><small>${L.pastDueDays > 0 ? L.pastDueDays + " days past due" : "due now"}${L.lastPayment ? " · last paid " + esc(fdateS(L.lastPayment)) : ""}</small>` : `<b class="pph-ok">Paid up</b><small>${L && L.lastPayment ? "last paid " + esc(fdateS(L.lastPayment)) : ""}</small>`}</div>
+      <div class="pph-cell"><div class="label">${yr} collected</div><b class="num">${usd0(sum("recv"))}</b><small>${ytd.length} month${ytd.length === 1 ? "" : "s"} recorded</small></div>
+      <div class="pph-cell"><div class="label">${yr} to the owner</div><b class="num">${usd0(sum("payoutC"))}</b><small>PHD fees ${usd0(sum("phdC"))} · repairs ${usd0(sum("repairsC"))}</small></div>`;
+    const alerts = v.querySelector(".pp-alerts"), grid = v.querySelector(".pp-grid");
+    v.insertBefore(hero, alerts ? alerts.nextSibling : grid);
+    // the side card no longer repeats the year so far (it's in the band)
+    const yd = v.querySelector(".pp-side .pp-ytd"); if(yd) yd.remove();
+
+    // where this month's rent went: owner / PHD / repairs
+    const r = pmRow(S.ui.pmPropM, p.id), lines = v.querySelector(".pp-month .pp-lines");
+    if(r && lines){
+      const c = pmCalc(r, p), recv = c.recv;
+      if(recv > 0){
+        const rep = Math.max(0, c.repairsC + (c.adminC || 0)), fees = Math.max(0, (c.pmFeeC || 0) + (c.leasingC || 0)), own = Math.max(0, c.payoutC), other = Math.max(0, recv - rep - fees - own);
+        const seg = (cls, val, label) => val > 0 ? `<i class="${cls}" style="flex:${val}" title="${esc(label)} ${usd(val)}"></i>` : "";
+        const key = (cls, val, label) => val > 0 ? `<span><i class="${cls}"></i>${esc(label)} <b class="num">${usd(val)}</b></span>` : "";
+        const split = elm("div", "pp-split");
+        split.innerHTML = `<div class="pp-split-bar">${seg("o", own, "Owner")}${seg("f", fees, "PM fees")}${seg("r", rep, "Repairs + admin")}${seg("x", other, "Held / adjusted")}</div>
+          <div class="pp-split-key">${key("o", own, "Owner")}${key("f", fees, "PM fees")}${key("r", rep, "Repairs + admin")}${key("x", other, c.adjC < 0 ? "Withheld" : "Other")}</div>`;
+        lines.parentNode.insertBefore(split, lines);
+      }
+    }
+    // the smaller cards (renovating, fee credits, payouts, tasks, inspections) side by side
+    const hist = v.querySelector(".pp-hist");
+    if(hist){
+      const rest = []; let n = hist.nextElementSibling; while(n){ rest.push(n); n = n.nextElementSibling; }
+      if(rest.length > 1){ const more = elm("div", "pp-more"); rest.forEach(x => more.appendChild(x)); v.appendChild(more); }
+    }
+  }catch(e){ console.error("property page:", e); }
+}; }
