@@ -4716,7 +4716,12 @@ const PMCore = (function(){
                detail:`Repairs and fees exceeded rent in ${monthLabel(m)}. It carries into next month automatically, or bill ${own || "the owner"} directly.`, action:"openRow"});
         c.flags.filter(f => f.level === "warn" && /Recorded payout/.test(f.text)).forEach(f =>
           add({key:`mismatch|${p.id}|${m}`, type:"mismatch", level:"info", propId:p.id, month:m, title:`Payout doesn't match the formula · ${p.name}`, detail:f.text, action:"openRow"}));
-        c.flags.filter(f => f.level === "warn" && /^Doesn't match MagicDoor/.test(f.text)).forEach(f =>
+        // explained on Reconcile against these same numbers → not an alert; the current month only once payouts are near
+        // (early in the month MagicDoor's statement has no rent or fee on it yet, so every rental would "differ")
+        const rvw = ((meta[m] || {}).recon || {})[p.id], rvSig = rvw && rvw.sig ? String(rvw.sig).split("|") : null;
+        const explained = !!rvSig && rvSig[0] === String(c.dueC) && rvSig[1] === String(c.recv) && rvSig[2] === String(c.calcC) && rvSig[3] === (r.mdNet != null && r.mdNet !== "" ? String(Math.round(Number(r.mdNet) * 100)) : "");
+        const tooEarly = m === curM && day < Math.max(1, (Number(S.payoutDay) || 15) - 5);
+        if(!explained && !tooEarly) c.flags.filter(f => f.level === "warn" && /^Doesn't match MagicDoor/.test(f.text)).forEach(f =>
           add({key:`mdstmt|${p.id}|${m}|${Math.round(c.calcC)}`, type:"mismatch", level:"warn", propId:p.id, month:m, title:`Doesn't match MagicDoor · ${p.name}`, detail:f.text.replace(/^Doesn't match MagicDoor's owner statement: /, "") + ` — ${monthLabel(m)}.`, action:"openRow"}));
       });
     });
@@ -18937,7 +18942,7 @@ function pgActivity(){
     if(dk !== day){ day = dk; html += `<div class="act-day">${esc(dk === todayISO() ? "Today" : fdateS(dk))}</div>`; }
     const who = actIsAuto(e.by) ? `<span class="act-auto">${esc(actWhoName(e.by))}</span>` : `<b class="act-person">${esc(actWhoName(e.by))}</b>`;
     const ref = e.ref || {}, L = e.lines || [], open = !!ACTV.open[e.id], show = open ? L : L.slice(0, 3);
-    html += `<div class="act-r${L.length ? " has-d" : ""}"><span class="act-t">${esc(d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}))}</span><span class="act-s act-${esc(e.src)}">${esc(ACT_SRC[e.src] || e.src)}</span>
+    html += `<div class="act-r${L.length ? " has-d" : ""}"><span class="act-t">${esc(d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}))}</span><span class="act-s act-${esc(e.src || "edit")}">${esc(ACT_SRC[e.src] || e.src || "Change")}</span>
       <span class="act-w">${esc(e.what)}${L.length ? `<ul class="act-d">${show.map(l => `<li>${esc(l.t)}</li>`).join("")}${L.length > 3 ? `<li class="act-more"><a href="#" data-amore="${esc(e.id)}">${open ? "Show less" : `+ ${L.length - 3} more change${L.length - 3 === 1 ? "" : "s"}`}</a></li>` : ""}</ul>` : ""}</span><span class="act-by">${who}</span>
       <span class="act-l">${ref.file ? `<a href="${esc(ref.file)}" target="_blank" rel="noopener">Receipt</a>` : ""}${ref.pid ? `<a href="#" data-ap="${esc(ref.pid)}" data-as="${esc(ref.side || "")}">Open</a>` : ""}${ref.bill ? `<a href="#" data-ab="${esc(ref.bill)}">Bill</a>` : ""}</span></div>`;
   });
