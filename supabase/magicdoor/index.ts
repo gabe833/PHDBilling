@@ -206,6 +206,11 @@ async function mdClaim(ref: string): Promise<boolean> {
   if (r.ok) return true; if (r.status === 409) return false;
   throw new Error(`Couldn't lock the bill (${r.status})`);
 }
+async function mdClaimKey(key: string): Promise<boolean> {
+  const r = await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/private_settings", { method: "POST", headers: srvHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ key, value: new Date().toISOString() }) });
+  if (r.ok) return true; if (r.status === 409) return false; throw new Error(`Couldn't lock it (${r.status})`);
+}
+async function mdUnclaimKey(key: string) { try { await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/private_settings?key=eq." + encodeURIComponent(key), { method: "DELETE", headers: srvHeaders() }); } catch { /* stays locked */ } }
 async function mdUnclaim(ref: string) { try { await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/private_settings?key=eq." + encodeURIComponent("mdadd:" + ref), { method: "DELETE", headers: srvHeaders() }); } catch { /* stays locked: a person checks */ } }
 async function billAdd(body: Obj, who: string) {
   const ref = S(body.claim || (body.consoleRef as Obj)?.bill || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60);
@@ -281,6 +286,74 @@ async function chargeAdd(body: Obj, who: string) {
   return { ok: true, id, leaseId, amount, date, account: S(acct.name) };
 }
 const ACCOUNTING = "https://accounting.magicdoor.com/company-portal";   // owner statements and other reports live here
+
+/* ---------- write-back: keep MagicDoor's books in step with what the console paid (api-docs.magicdoor.com) ----------
+   Only "manual" records — a payment already made elsewhere (Nickel). paymentType is fixed to "manual" here, never
+   "ach" or "printCheck", so nothing in this section can move money. Each record is locked per console reference (it
+   can't be made twice), needs confirm:true from a person on the team, and goes in the activity log. */
+// MagicDoor's "Nickel Rental Income" bank account and its cash account (Nickel is where the console pays from)
+const MD_PAY_BANK = "1552431114883809280", MD_PAY_CASH = "1552431114619568128";
+const MD_SERVICES_ACCT = "https://services.magicdoor.com/accounting/company-portal";
+async function mdWrite(method: string, url: string, body: unknown): Promise<{ status: number; json: Obj; text: string }> {
+  const t = await mdWriteToken();
+  const r = await fetch(url, { method, headers: { Authorization: "Bearer " + t, "Content-Type": "application/json", Accept: "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+  const text = await r.text(); let json: Obj = {}; try { json = JSON.parse(text); } catch { /* empty or not JSON */ }
+  return { status: r.status, json, text };
+}
+const mdErr = (r: { status: number; json: Obj; text: string }, what: string) => { const j = r.json; const e = j.errors ? Object.entries(j.errors as Obj).map(([k, v]) => `${k}: ${[].concat(v as never).join(" ")}`).join("; ") : S(j.title || j.detail || j.message || r.text).slice(0, 300); return new Error(`MagicDoor didn't take the ${what} (${r.status}): ${e}`); };
+async function mdLog(who: string, kind: string, id: string, action: string, data: Obj) {
+  try { await rest("audit_log", { method: "POST", headers: srvHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ actor: who || "console", kind, doc_id: id, action, data }) }); } catch { /* recorded in MagicDoor either way */ }
+}
+const refOk = (x: unknown) => S(x).replace(/[^A-Za-z0-9_|.-]/g, "").slice(0, 90);
+// an owner payout the console sent through Nickel, recorded in MagicDoor as a distribution paid outside it
+async function distRecord(body: Obj, who: string) {
+  if (body.confirm !== true) throw new Error("Confirm it first");
+  const ownerId = S(body.ownerId), propertyId = S(body.propertyId), amount = Math.round(Number(body.amount) * 100) / 100, date = D(body.date), ref = refOk(body.ref);
+  if (!/^\d+$/.test(ownerId) || !/^\d+$/.test(propertyId)) throw new Error("Missing the MagicDoor owner or property");
+  if (!(amount >= 1) || amount > 100000) throw new Error("MagicDoor records distributions of $1.00 or more");
+  if (!date || date > new Date().toISOString().slice(0, 10)) throw new Error("The payout date has to be today or earlier");
+  if (!ref) throw new Error("Missing the payout's reference");
+  if (!(await mdClaimKey("mddist:" + ref))) throw new Error("This payout was already recorded in MagicDoor");
+  try {
+    const memo = S(body.memo || `Paid through Nickel from the PHD console · ${ref}`).slice(0, 250);
+    const r = await mdWrite("POST", API + "/company-app/owners/distributions", { groups: [{ ownerId, bankAccountId: MD_PAY_BANK, cashChartOfAccountId: MD_PAY_CASH, paymentType: "manual", paymentMethod: "ach",
+      externalTransactionId: ref.slice(0, 100), distributionDate: date, memo, distributions: [{ propertyId, distributionAmount: amount, memo }] }] });
+    if (r.status < 200 || r.status > 299) throw mdErr(r, "distribution");
+    const paid = ((r.json.manual as Obj[]) || []);
+    if (!paid.length) throw new Error("MagicDoor answered but didn't record it: " + r.text.slice(0, 200));
+    await mdLog(who, "md_distribution", ref, "record", { ownerId, propertyId, amount, date, console: body.consoleRef || null });
+    return { ok: true, ref, amount, date };
+  } catch (e) { await mdUnclaimKey("mddist:" + ref); throw e; }
+}
+// a vendor bill the console paid through Nickel, marked paid in MagicDoor (a manual settlement — no money moves)
+async function billSettle(body: Obj, who: string) {
+  if (body.confirm !== true) throw new Error("Confirm it first");
+  const billId = S(body.billId), vendorId = S(body.vendorId), amount = Math.round(Number(body.amount) * 100) / 100, date = D(body.date), ref = refOk(body.ref);
+  if (!/^\d+$/.test(billId) || !/^\d+$/.test(vendorId)) throw new Error("Missing the MagicDoor bill or vendor");
+  if (!(amount > 0)) throw new Error("No amount");
+  if (!date || date > new Date().toISOString().slice(0, 10)) throw new Error("The payment date has to be today or earlier");
+  if (!(await mdClaimKey("mdsettle:" + billId))) throw new Error("This bill was already marked paid from the console");
+  try {
+    const r = await mdWrite("POST", API + "/company-app/vendors/bills/settle", { groups: [{ vendorId, bankAccountId: MD_PAY_BANK, cashChartOfAccountId: MD_PAY_CASH, paymentType: "manual", paymentMethod: "ach",
+      externalTransactionId: (ref || billId).slice(0, 100), paymentDate: date, memo: `Paid through Nickel from the PHD console${ref ? " · " + ref : ""}`.slice(0, 250), payments: [{ vendorBillId: billId, amount }] }] });
+    if (r.status < 200 || r.status > 299) throw mdErr(r, "payment");
+    const st = ((r.json.settlements as Obj[]) || [])[0] || {};
+    if (S(st.status) !== "succeeded") throw new Error("MagicDoor didn't record it: " + S(st.failureMessage || r.text).slice(0, 200));
+    await mdLog(who, "md_bill", billId, "settle", { vendorId, amount, date, ref, console: body.consoleRef || null });
+    return { ok: true, billId, amount, date };
+  } catch (e) { await mdUnclaimKey("mdsettle:" + billId); throw e; }
+}
+// a duplicate vendor bill in MagicDoor, deleted (MagicDoor keeps it as deleted). Never a bill with a payment on it.
+async function billDelete(body: Obj, who: string) {
+  if (body.confirm !== true) throw new Error("Confirm it first");
+  const billId = S(body.billId); if (!/^\d+$/.test(billId)) throw new Error("Missing the MagicDoor bill");
+  const r = await mdWrite("DELETE", `${MD_SERVICES_ACCT}/vendor-bills/${billId}`, { adjustPayments: false });
+  if (r.status === 422) throw new Error("MagicDoor has a payment on that bill, so it wasn't deleted — remove the payment in MagicDoor first");
+  if (r.status === 404) throw new Error("MagicDoor doesn't have that bill (already deleted?)");
+  if (r.status !== 204 && (r.status < 200 || r.status > 299)) throw mdErr(r, "delete");
+  await mdLog(who, "md_bill", billId, "delete", { why: S(body.why).slice(0, 200), keep: S(body.keep), console: body.consoleRef || null });
+  return { ok: true, billId };
+}
 // the read-only key on its own: used when the full-access key is refused something (a permission taken off it in MagicDoor
 // shows up as 404/403), so one key's settings never stop the sync
 let rtoken = "", rtokenUntil = 0;
@@ -1030,6 +1103,9 @@ Deno.serve(async (req) => {
     if (mode === "billPreview") return json(await billPreview(body));
     if (mode === "billAdd") return json(await billAdd(body, await whoAmI(req)));
     if (mode === "chargeAdd") return json(await chargeAdd(body, await whoAmI(req)));
+    if (mode === "distRecord") return json(await distRecord(body, await whoAmI(req)));
+    if (mode === "billSettle") return json(await billSettle(body, await whoAmI(req)));
+    if (mode === "billDelete") return json(await billDelete(body, await whoAmI(req)));
     return json({ error: "Unknown mode" }, 400);
   } catch (e) {
     return json({ error: String((e as Error).message || e) }, 502);
