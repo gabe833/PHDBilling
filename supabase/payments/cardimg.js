@@ -19,7 +19,7 @@ function field(f, grow) {
   return el("div", { flexDirection: "column", flexGrow: grow ? 1 : 0, flexBasis: grow ? 0 : "auto", minWidth: 0, gap: 8 }, [
     txt(f.label, { fontSize: 15, fontWeight: 500, color: C.muted }),
     el("div", { flexDirection: "column", background: C.field, border: `1.5px solid ${C.fieldLine}`, borderRadius: 18, padding: "16px 20px", gap: 4,
-      boxShadow: "inset 0 1px 0 rgba(255,255,255,.9)" }, [
+    }, [
       txt(f.value, { fontSize: 21, fontWeight: 600, color: f.tone ? fg : C.ink, lineHeight: 1.25 }),
       ...(f.sub ? [txt(f.sub, { fontSize: 16, color: f.tone === "red" ? C.red : C.muted, lineHeight: 1.3 })] : []),
     ]),
@@ -56,10 +56,10 @@ export function cardTree(d) {
       el("div", { width: 14, height: 10, borderRadius: 3, background: C.faint }, []) ]),
     txt(d.foot || "", { fontSize: 15, color: C.muted }),
   ]));
-  return el("div", { width: "100%", padding: 22, background: "linear-gradient(160deg,#E7EEF5 0%,#DCE5EE 100%)" }, [
+  return el("div", { width: "100%", padding: 22, background: "#E3EAF2" }, [
     el("div", { flexDirection: "column", width: "100%", gap: 22, padding: "38px 40px 30px", borderRadius: 32,
-      background: "linear-gradient(165deg,#F7FAFD 0%,#EEF3F8 100%)", border: "1.5px solid rgba(255,255,255,.95)",
-      boxShadow: "0 22px 48px -22px rgba(40,64,92,.35), 0 2px 6px rgba(40,64,92,.08)" }, kids),
+      background: "#F3F7FB", border: "1.5px solid rgba(255,255,255,.95)",
+      boxShadow: "0 3px 0 rgba(40,64,92,.06)" }, kids),
   ]);
 }
 // rough height so the picture is tight around the panel

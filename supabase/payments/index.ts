@@ -1853,25 +1853,11 @@ async function linkProject(body: Obj) {
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 const later = (p: Promise<unknown>) => { const q = p.catch((e) => console.error("approval background:", e)); try { EdgeRuntime ? EdgeRuntime.waitUntil(q) : null; } catch { /* runs anyway */ } };
 const GCHAT_URL = SB + "/functions/v1/payments/gchat";
-const CARD_IMG = SB + "/functions/v1/payments/card/";
+const CARD_IMG = SB + "/functions/v1/chatcard/";
 
 /* ---------- the card's picture: a frosted checkout panel, drawn on request (satori → resvg) ----------
    Google Chat fetches it from CARD_IMG/<approval id>-<random key>.png?v=<content hash>; the key is per approval and random,
    the address carries no vendor or amount, and a new hash means Chat never shows an old picture. */
-let IMG: Obj | null = null;
-async function imgKit() {
-  if (IMG) return IMG;
-  // the deploy stub preloads satori and resvg (npm: works there); a remote module falls back to esm.sh
-  const pre = (globalThis as Obj).__cardKit as Obj | undefined;
-  const satori = pre ? pre.satori : (await import("https://esm.sh/satori@0.12.2")).default;
-  const rv = pre ? pre.rv : await import("https://esm.sh/@resvg/resvg-wasm@2.6.2");
-  const { cardTree } = await import("./cardimg.js");
-  await rv.initWasm(fetch("https://cdn.jsdelivr.net/npm/@resvg/resvg-wasm@2.6.2/index_bg.wasm"));
-  const font = async (w: number) => ({ name: "Inter", weight: w, style: "normal", data: await (await fetch(`https://cdn.jsdelivr.net/npm/@fontsource/inter@5.1.0/files/inter-latin-${w}-normal.woff`)).arrayBuffer() });
-  const fonts = await Promise.all([400, 500, 600, 700].map(font));
-  IMG = { satori, Resvg: rv.Resvg, cardTree, fonts };
-  return IMG;
-}
 const daysLate = (due: string) => due ? Math.floor((Date.parse(today()) - Date.parse(due)) / 864e5) : 0;
 function apPicture(a: Obj): Obj {
   const st = (x: Obj) => x.state === "needs-bank" ? { tag: "Needs bank details", tone: "amber" } : x.state === "paid" || x.state === "paying" ? { tag: x.state === "paid" ? "Paid" : "Paying", tone: "green" }
@@ -1893,20 +1879,12 @@ function apPicture(a: Obj): Obj {
     lines: a.items.map((x: Obj) => { const d = due(x), s2 = st(x); return { left: x.vendor, sub: [x.property, x.due ? "due " + d.v : "", d.late].filter(Boolean).join(" · "), right: money(x.amountC), tag: s2.tag || "", tone: s2.tag ? s2.tone : d.red ? "red" : "" }; }), rows: [] };
 }
 const hash36 = (str: string) => { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
-async function cardImage(req: Request): Promise<Response> {
-  const m = /\/card\/(\w{8,24})-([A-Za-z0-9]{16,40})\.png$/.exec(new URL(req.url).pathname); if (!m) return new Response("not found", { status: 404 });
-  const a = await apGet(m[1]); if (!a || !a.imgKey || a.imgKey !== m[2]) return new Response("not found", { status: 404 });
-  try {
-    const k = await imgKit();
-    const svg = await k.satori(k.cardTree(apPicture(a)), { width: 900, fonts: k.fonts });
-    const png = new k.Resvg(svg, { fitTo: { mode: "width", value: 1800 } }).render().asPng();
-    return new Response(png, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400, immutable" } });
-  } catch (e) { console.error("card picture:", e); return new Response("render failed", { status: 500 }); }
-}
 const AP_DAYS = 3, AP_MAX = 25;
 const apKey = (id: string) => "ap:" + id;
 async function apGet(id: string): Promise<Obj | null> { const v = await getSetting(apKey(id)); try { return v ? JSON.parse(v) : null; } catch { return null; } }
-async function apSave(a: Obj) { a.updatedAt = new Date().toISOString(); await setSetting(apKey(a.id), JSON.stringify(a)); }
+async function apSave(a: Obj) { a.updatedAt = new Date().toISOString(); await setSetting(apKey(a.id), JSON.stringify(a)); await apPicStore(a); }
+// what the chatcard function draws for this approval (it only reads this; the key in the picture's address must match)
+async function apPicStore(a: Obj) { if (!a.imgKey) return; try { await setSetting("apimg:" + a.id, JSON.stringify({ k: a.imgKey, d: apPicture(a) })); } catch (e) { console.error("card picture data:", e); } }
 async function apIndex(): Promise<string[]> { try { return JSON.parse(S(await getSetting("ap_index")) || "[]"); } catch { return []; } }
 async function apIndexAdd(id: string) { const ix = (await apIndex()).filter((x) => x !== id); ix.unshift(id); await setSetting("ap_index", JSON.stringify(ix.slice(0, 200))); }
 const apExpired = (a: Obj) => Date.now() > Date.parse(a.expiresAt);
@@ -2095,7 +2073,7 @@ function apCardPic(a: Obj): Obj[] {
   return [{ cardId: "ap-" + a.id, card: { sections } }];
 }
 const apText = (a: Obj) => `Bill approval: ${a.items.length} bill${a.items.length === 1 ? "" : "s"}, ${money(a.items.reduce((t: number, x: Obj) => t + x.amountC, 0))}`;
-async function apRefreshCard(a: Obj) { if (!a.message) return; await apAccts(a); try { await chatApi("PATCH", `${a.message}?updateMask=text,cardsV2`, { text: apText(a), cardsV2: apCard(a) }); } catch (e) { console.error("card update:", e); } }
+async function apRefreshCard(a: Obj) { if (!a.message) return; await apAccts(a); await apPicStore(a); try { await chatApi("PATCH", `${a.message}?updateMask=text,cardsV2`, { text: apText(a), cardsV2: apCard(a) }); } catch (e) { console.error("card update:", e); } }
 
 /* ---------- from the console ---------- */
 // one console bill → a line on an approval card, or the reason it can't be one. With create, a bill that isn't in Nickel
@@ -2129,7 +2107,7 @@ async function apCreate(ids: string[], o: Obj): Promise<{ a: Obj | null; problem
   const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16), now = new Date();
   const a: Obj = { id, imgKey: crypto.randomUUID().replace(/-/g, ""), by: o.by, byName: S(o.byName).slice(0, 60) || o.by, approver: o.to, from: acct.id, fromLabel: acctName(acct.label), byDue: o.byDue === true, items, status: "open", group: !!o.group,
     createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + AP_DAYS * 864e5).toISOString(), space: o.space, questions: [], log: [{ at: now.toISOString(), by: o.by, did: o.did || "sent" }] };
-  await apAccts(a);
+  await apAccts(a); await apPicStore(a);
   if (o.post !== false) { const msg = await chatSend(o.space, { text: apText(a), cardsV2: apCard(a) }, o.thread || ""); a.message = S(msg.name); a.thread = S((msg.thread || {}).name); }
   else { a.message = S(o.message); a.thread = S(o.thread); }
   await apSave(a); await apIndexAdd(id);
@@ -2360,6 +2338,7 @@ async function apResend(body: Obj, by: string): Promise<Obj> {
   const space = (await groupSpace()) || await dmSpace(a.approver); if (!space) throw new Error("The PHD approvals app isn't in a chat with " + a.approver);
   if (a.message) await chatApi("DELETE", a.message).catch(() => {});   // the old card, if it's still there
   if (!a.imgKey) a.imgKey = crypto.randomUUID().replace(/-/g, "");
+  await apPicStore(a);
   a.expiresAt = new Date(Date.now() + AP_DAYS * 864e5).toISOString(); a.space = space; a.group = space === (await groupSpace());
   await apAccts(a);
   const msg = await chatSend(space, { text: apText(a), cardsV2: apCard(a) });
@@ -2636,7 +2615,6 @@ Deno.serve((req) => ctx.run({ touched: new Set(), session: "", nextId: 1, opened
 async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method === "POST" && new URL(req.url).pathname.endsWith("/gchat")) return chatHandle(req);
-  if (req.method === "GET" && new URL(req.url).pathname.includes("/card/")) return cardImage(req);
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   if (!SRV) return json({ error: "SUPABASE_SERVICE_ROLE_KEY isn't available to the function" }, 500);
   try {
