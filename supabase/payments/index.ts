@@ -2512,7 +2512,8 @@ async function chatEvent(ev: Obj): Promise<Obj> {
       if (q) { await chatSend(a.space, { text: `*${a.byName || a.by}:* ${text.slice(0, 2000)}` }, a.thread); q.answers = [...(q.answers || []), { at: new Date().toISOString(), by: email, text: text.slice(0, 2000) }]; await apSave(a); return { text: `Sent to ${a.approver}.` }; }
     }
     if (text && email && ((await payers()).includes(email) || (await approvers()).includes(email))) {
-      later(aiChat(S(space.name), th, email, text.slice(0, 1500)));
+      // answer where they asked: in the main chat, or in the thread if they asked inside one
+      later(aiChat(S(space.name), (ev.message || {}).threadReply ? th : "", email, text.slice(0, 1500)));
       return {};
     }
     return { text: "Use the buttons on an approval card to approve or decline. Typed messages aren't read as approvals." };
