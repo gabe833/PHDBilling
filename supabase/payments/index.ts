@@ -2675,6 +2675,13 @@ async function handle(req: Request): Promise<Response> {
         }
         return done(await act(S(body.op), body, who.email, runId));
       }
+      case "bill.forget": {   // paid outside Nickel or deleted there: stop treating the bill as in Nickel (nothing changes in Nickel)
+        const id = S(body.billId), b = await docData("pm_bill", id); if (!b) throw new Error("Bill not found");
+        if (!(b.nickel && b.nickel.billId)) return done({ ok: true, already: true });
+        if (b.status === "paying") throw new Error("A Nickel payment is in progress on this bill — cancel it first");
+        await patch("pm_bill", id, (x) => { x.nickelOld = [...nkOldList(x), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Taken off Nickel in the console", by: who.email }].slice(-5); delete x.nickel; });
+        return done({ ok: true });
+      }
       case "nk.pending": {
         const raw = await getSetting(pendKey(S(body.runId))); if (!raw) return json({ pending: null });
         const p = JSON.parse(raw); if (p.by !== who.email) return json({ pending: null });

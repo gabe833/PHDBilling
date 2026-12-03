@@ -5298,10 +5298,11 @@ function mdTwinTag(tw){ return `<span class="tag gold md-twin" title="${esc(`Mag
 // the MagicDoor column on the Bills page
 // the Nickel column: in Nickel (✓), can be added (+ Add), or nothing to do
 // the last Nickel copy of this bill was deleted in Nickel (the console noticed on its sync)
-function billNkGone(b){ const r = b && b.nickelOld, o = Array.isArray(r) ? r : r ? [{removed: r.removed || r.deleted, why: r.why || (r.deleted ? "Deleted in Nickel" : "")}] : []; return !(b && b.nickel && b.nickel.billId) && o.length > 0 && /Deleted in Nickel/.test(o[o.length - 1].why || ""); }
+const esc0why = b => { const r = b.nickelOld, w = Array.isArray(r) ? (r[r.length - 1] || {}).why : r && (r.why || "Deleted in Nickel"); return String(w || "Removed from Nickel").replace(/[<>"&]/g, ""); };
+function billNkGone(b){ const r = b && b.nickelOld, o = Array.isArray(r) ? r : r ? [{removed: r.removed || r.deleted, why: r.why || (r.deleted ? "Deleted in Nickel" : "")}] : []; return !(b && b.nickel && b.nickel.billId) && o.length > 0 && /Nickel/.test(o[o.length - 1].why || ""); }
 function billNkCell(b){
   if(b.nickel && b.nickel.billId) return `<span class="bl-ok" title="In Nickel">${icon("check")} In Nickel</span>`;
-  if(billNkGone(b)) return `<span class="muted" title="Deleted in Nickel on ${String((Array.isArray(b.nickelOld) ? b.nickelOld[b.nickelOld.length - 1].removed : (b.nickelOld.removed || b.nickelOld.deleted)) || "").slice(0, 10).replace(/[^0-9-]/g, "")} — it won't be added back automatically. Void it here if it isn't owed, or open it to add it to Nickel again.">Deleted in Nickel</span>`;
+  if(billNkGone(b)) return `<span class="muted" title="${esc0why(b)} on ${String((Array.isArray(b.nickelOld) ? b.nickelOld[b.nickelOld.length - 1].removed : (b.nickelOld.removed || b.nickelOld.deleted)) || "").slice(0, 10).replace(/[^0-9-]/g, "")} — it won't be added back automatically. Void it here if it isn't owed, or open it to add it to Nickel again.">Not in Nickel</span>`;
   if(billNkAddable(b) && typeof nickelOn === "function" && nickelOn()) return `<button class="bl-add" type="button" data-bnk="${b.id}" title="Create it in Nickel as an unpaid bill">${icon("plus")} Add</button>`;
   return `<span class="muted">—</span>`;
 }
@@ -9447,7 +9448,7 @@ function billNkDrift(b){
 }
 function billPayBlock(b){
   const p = b.pay || {}, nb = b.nickel || {};
-  const inNk = nb.billId ? `<div class="bl-nk"><span class="tag acc">In Nickel</span>${nb.linked ? `<span class="muted">matched to the bill already in Nickel</span>` : ""}${nb.qb ? `<span class="muted">QuickBooks is updated by Nickel</span>` : ""}${payOnline() ? `<a href="#" id="bpSync" class="muted" style="margin-left:auto">Check Nickel</a>` : ""}</div>` : "";
+  const inNk = nb.billId ? `<div class="bl-nk"><span class="tag acc">In Nickel</span>${nb.linked ? `<span class="muted">matched to the bill already in Nickel</span>` : ""}${nb.qb ? `<span class="muted">QuickBooks is updated by Nickel</span>` : ""}${payOnline() ? `<a href="#" id="bpSync" class="muted" style="margin-left:auto">Check Nickel</a><a href="#" id="bpForget" class="muted" title="Paid outside Nickel or deleted there: stop treating this bill as in Nickel. Nothing changes in Nickel.">Not in Nickel</a>` : ""}</div>` : "";
   if(b.status === "paid") return `<div class="sectl">Payment</div><div class="bl-paid"><b>Paid ${esc(p.date ? docShort(p.date) : "")}</b> · ${esc(p.method || "")}${p.ref ? ` · ${esc(p.ref)}` : ""}${p.by ? `<span class="muted"> · ${esc(cloudWhoSafe(p.by))}</span>` : ""}
       ${p.method !== "Nickel" ? `<button class="btn sm ghost" id="bpUndo" style="margin-left:auto">Undo</button>` : ""}</div>${billReceiptLine(p)}${inNk}
       ${nb.billId && p.method !== "Nickel" && !nb.recorded && String(nb.status || "") !== "PAID" && nickelOn() ? `<div class="bl-pay"><button class="btn sm" id="bpRecord">Record this payment in Nickel</button><span class="help">Marks the Nickel bill paid so QuickBooks matches. You'll confirm it.</span></div>` : ""}`;
@@ -9478,6 +9479,10 @@ function billWirePay(sh, b, redraw){
   };
   const up = sh.querySelector("#bpUpd"); if(up) up.onclick = async () => {
     try{ const r = await nkRun("bill.update", {billId:b.id}, `Update the ${b.vendor} bill in Nickel`); if(r.ok) toast("Updated in Nickel"); billSheet(b.id); }catch(e){ toast(e.message); }
+  };
+  const fg = sh.querySelector("#bpForget"); if(fg) fg.onclick = async e => {
+    e.preventDefault(); if(!confirm(`Take ${b.vendor} ${usd(cents(b.amount))} off Nickel in the console?\n\nUse this when it was paid outside Nickel or deleted there. Nothing is changed or paid in Nickel, and the console won't add it back automatically.`)) return;
+    try{ await payCall("bill.forget", {billId:b.id}); toast("Marked as not in Nickel"); billSheet(b.id); render(); }catch(er){ toast(er.message); }
   };
   const sy = sh.querySelector("#bpSync"); if(sy) sy.onclick = async e => {
     e.preventDefault(); sy.textContent = "Checking…";
