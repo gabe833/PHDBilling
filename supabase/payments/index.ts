@@ -1395,6 +1395,7 @@ async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
       delete x.nickel;
     });
   }
+  console.log("nickel get_bill", nbId, JSON.stringify({ keys: Object.keys(nb), paidStatus: nb.paidStatus, status: nb.status, state: nb.state, deletedAt: nb.deletedAt, archivedAt: nb.archivedAt, isDeleted: nb.isDeleted, voidedAt: nb.voidedAt }));
   if (nb.deletedAt || nb.isDeleted || /DELET/.test(S(nb.status || nb.state).toUpperCase())) {
     return patch("pm_bill", id, (x) => { if (x.status === "void" || S((x.nickel || {}).billId) !== nbId) return; x.nickelOld = [...(x.nickelOld || []), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel" }].slice(-5); delete x.nickel; });
   }
