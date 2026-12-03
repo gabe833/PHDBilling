@@ -2505,7 +2505,12 @@ async function chatEvent(ev: Obj): Promise<Obj> {
     // a DM to the app also tells us where to post that person's cards (in case the "added" event was missed)
     if (email && isDm(space) && space.name && !(await getSetting("gchat_dm:" + email))) await setSetting("gchat_dm:" + email, S(space.name));
     // the sender answering a question: a reply in the thread of the question message goes to the approver
-    const th = S(((ev.message || {}).thread || {}).name), text = S((ev.message || {}).argumentText || (ev.message || {}).text).trim();
+    const th = S(((ev.message || {}).thread || {}).name);
+    // commands: 1 = /ask <question>, 2 = /bills [which ones], 3 = the "Unpaid bills" quick command
+    const cmd = S(ev.command || ((ev.message || {}).slashCommand || {}).commandId);
+    let text = S((ev.message || {}).argumentText || (cmd ? "" : (ev.message || {}).text)).trim();
+    if (cmd === "2" || cmd === "3") text = "Show the unpaid bills" + (text ? ": " + text : "");
+    if (cmd === "1" && !text) return { text: "Type your question after /ask — for example: /ask how much have we paid Jay Buchholz this year?" };
     if (th && text) for (const id of (await apIndex()).slice(0, 40)) {
       const a = await apGet(id); if (!a || a.by !== email) continue;
       const q = (a.questions || []).find((x: Obj) => x.askerThread === th);
@@ -2577,8 +2582,9 @@ async function chatHandle(req: Request): Promise<Response> {
 function fromAddon(raw: Obj): Obj {
   const c = raw.chat || {}, ce = raw.commonEventObject || {};
   const p = c.messagePayload || c.addedToSpacePayload || c.removedFromSpacePayload || c.buttonClickedPayload || c.appCommandPayload || {};
-  const type = c.buttonClickedPayload ? "CARD_CLICKED" : c.messagePayload ? "MESSAGE" : c.addedToSpacePayload ? "ADDED_TO_SPACE" : c.removedFromSpacePayload ? "REMOVED_FROM_SPACE" : "OTHER";
-  return { type, user: c.user || {}, space: p.space || (p.message || {}).space || {}, message: p.message || {}, common: { invokedFunction: ce.invokedFunction, parameters: ce.parameters || {}, formInputs: ce.formInputs || {} }, isDialogEvent: !!p.isDialogEvent };
+  // a slash command (/ask, /bills) or a quick command arrives as appCommandPayload: handle it like a message to the app
+  const type = c.buttonClickedPayload ? "CARD_CLICKED" : c.messagePayload || c.appCommandPayload ? "MESSAGE" : c.addedToSpacePayload ? "ADDED_TO_SPACE" : c.removedFromSpacePayload ? "REMOVED_FROM_SPACE" : "OTHER";
+  return { type, user: c.user || {}, space: p.space || (p.message || {}).space || {}, message: p.message || {}, command: S((p.appCommandMetadata || {}).appCommandId || ((p.message || {}).slashCommand || {}).commandId), common: { invokedFunction: ce.invokedFunction, parameters: ce.parameters || {}, formInputs: ce.formInputs || {} }, isDialogEvent: !!p.isDialogEvent };
 }
 function toAddon(r: Obj): Obj {
   const ar = r.actionResponse || {}, t = S(ar.type);
