@@ -18777,7 +18777,7 @@ function actEntries(){
    with what differs from the version before; the code below turns that into plain lines:
    "Rent received $2,200.00 → $2,300.00", "Added repair: Lowes $51.76 — Refrigerator water filter". */
 const ACTV = {team:null, teamAt:0, more:true, busy:false, open:{}};
-const ACT_SKIP = /^(updatedAt|updatedBy|version|wbVals|wbKept|md|mdNet|mdFunds|nkOpen|mdCarried|mdFilled|mdAdj|mdBill|mdLine|mdAdded|inboxDone|wbAt|auto|seq|rev|touched|syncedAt|at|by|id|_|log)$/;
+const ACT_SKIP = /^(updatedAt|updatedBy|feeCreditMd|version|wbVals|wbKept|md|mdNet|mdFunds|nkOpen|mdCarried|mdFilled|mdAdj|mdBill|mdLine|mdAdded|inboxDone|wbAt|auto|seq|rev|touched|syncedAt|at|by|id|_|log)$/;
 const ACT_MONEY = /amount|rent|fee|filters|reimburs|applications|payout|total|price|cost|paid|owed|balance|deposit|credit|income|charge|budget|target|^c$|C$/i;
 const ACT_LBL = {rentDue:"Rent due", rentReceived:"Rent received", otherIncome:"Other owner income", pmFee:"PM fee", leasingFee:"Leasing fee", adminFee:"Admin fee on repairs", feeCredit:"Fee credit", credits:"Credits to the tenant",
   lateFee:"Late fees", applications:"Application fees", reimbursement:"Reimbursements", filters:"Filters", notes:"Notes", note:"Note", locked:"Locked", ownerPayout:"Owner payout (typed in)", partialOk:"Partial rent expected",
@@ -18872,7 +18872,10 @@ function actTeamBuild(rows){
       prev.firstAt = r.at; prev.saves++;
       return;
     }
-    out.push({id:"au" + r.id, at:r.at, firstAt:r.at, by:r.actor, src:"team", side:actDocSide(r.kind, r.doc_id), kind:r.kind, docKey:r.kind + "/" + r.doc_id, verb:head.verb, what:`${head.verb}${head.verb.includes(" ") && !head.what ? "" : " " + head.what}`, lines, saves:1,
+    // a save the console made on its own (fee credit worked out from MagicDoor) is Automatic, not the person whose browser made it
+    // (a month's fee credit has no box anyone types in — it's always worked out from the rental's credit — so those saves are Automatic, old ones included)
+    const auto = r.kind === "pm_row" && r.action === "UPDATE" && lines.length > 0 && lines.every(l => l.k === "feeCredit");
+    out.push({id:"au" + r.id, at:r.at, firstAt:r.at, by:auto ? "Automatic" : r.actor, src:"team", side:actDocSide(r.kind, r.doc_id), kind:r.kind, docKey:r.kind + "/" + r.doc_id, verb:head.verb, what:`${head.verb}${head.verb.includes(" ") && !head.what ? "" : " " + head.what}`, lines, saves:1,
       ref:r.kind === "pm_row" ? {pid:r.doc_id.split("|")[1], side:"pm"} : r.kind === "pm_property" ? {pid:r.doc_id, side:"pm"} : r.kind === "pj_property" ? {pid:r.doc_id, side:"projects"} : r.kind === "pm_bill" && r.action !== "DELETE" ? {bill:r.doc_id} : null});
   });
   // the same single field flipping back and forth on one record (two open browsers overwriting each other) is one
@@ -19856,9 +19859,14 @@ function fcApply(){
     const L = fcList(p).length ? fcLedger(p) : {months:{}, unknown:{}};
     const want = {};
     Object.entries(L.months).forEach(([m, xs]) => { const s = xs.filter(x => x.planned).reduce((a, x) => a + x.usedC, 0); if(s) want[m] = s / 100; });
-    const touch = r => { pmTouch(r); n++; };
-    rowsWith.forEach(r => { if(!(r.month in want) && !(L.unknown || {})[r.month] && !r.locked && !r.paidOut) { delete r.feeCredit; touch(r); } });
-    Object.entries(want).forEach(([m, v]) => { const r = pmRow(m, p.id); if(!r || r.locked || r.paidOut || (pmState().meta[m] || {}).closed || (L.unknown || {})[m]) return; if(cents(r.feeCredit) !== cents(v)){ r.feeCredit = v; touch(r); } });
+    // a month's credit only changes on NEWER MagicDoor data than the figure was worked out from: a browser holding
+    // older or the same data (another person's tab, a tab opened earlier) can't flip it back. The save is marked
+    // Automatic so the activity log doesn't show it as someone's edit.
+    const mdAt = String((S.md && S.md.syncedAt) || "");
+    const mayChange = r => !!mdAt && (!r.feeCreditMd || mdAt > String(r.feeCreditMd));
+    const touch = r => { r.feeCreditMd = mdAt; r.updatedAt = new Date().toISOString(); r.updatedBy = "Automatic"; n++; };
+    rowsWith.forEach(r => { if(!(r.month in want) && !(L.unknown || {})[r.month] && !r.locked && !r.paidOut && mayChange(r)) { delete r.feeCredit; touch(r); } });
+    Object.entries(want).forEach(([m, v]) => { const r = pmRow(m, p.id); if(!r || r.locked || r.paidOut || (pmState().meta[m] || {}).closed || (L.unknown || {})[m]) return; if(cents(r.feeCredit) !== cents(v) && mayChange(r)){ r.feeCredit = v; touch(r); } });
   });
   return n;
 }
