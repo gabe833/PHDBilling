@@ -2471,13 +2471,15 @@ async function aiRun(system: string, question: string, a: Obj | null, ctx: Obj =
   return "";
 }
 // a question typed to the app (DM, or @PHD approvals in the group): answered from the console, Nickel and MagicDoor data
-async function aiChat(space: string, thread: string, email: string, text: string): Promise<void> {
+// asked: set for slash commands — Chat shows the command only to the person who typed it, so the answer repeats the question for everyone
+async function aiChat(space: string, thread: string, email: string, text: string, asked = ""): Promise<void> {
   let ans = ""; const ctx: Obj = { space, thread, email };
   try { ans = await aiRun(`You are PHD approvals, the bill assistant for PHD Properties (a property manager in Charleston, SC), talking with ${email} in Google Chat about vendor bills, payments, bank balances and rental properties. Today is ${today()}. Use the lookups to answer with facts.
 When they want to see, list, pick, pay or send bills for approval, call show_bills: it posts a card with checkboxes and Pay / Send for approval buttons, and the person taps those to pay. After show_bills, reply with at most one short sentence and don't repeat the bills. You can never pay yourself — only the buttons can.
 ${AI_RULES}`, text, null, ctx); }
   catch (e) { console.error("AI chat:", e); ans = /ANTHROPIC_API_KEY/.test(S((e as Error).message)) ? "AI answers aren't switched on yet (the ANTHROPIC_API_KEY secret isn't saved in Supabase)." : "I couldn't look that up just now: " + S((e as Error).message).slice(0, 160); }
-  if (ans || !ctx.posted) await chatSend(space, { text: ans || "I couldn't find an answer to that." }, thread).catch((e) => console.error(e));
+  const head = asked ? `*${asked} asked:* ${text.slice(0, 300)}\n\n` : "";
+  if (ans || !ctx.posted || head) await chatSend(space, { text: head + (ans || (ctx.posted ? "" : "I couldn't find an answer to that.")) }, thread).catch((e) => console.error(e));
 }
 async function apAnswer(id: string, qi: number): Promise<void> {
   const a = await apGet(id); if (!a) return; const q = a.questions[qi]; if (!q) return;
@@ -2538,7 +2540,8 @@ async function chatEvent(ev: Obj): Promise<Obj> {
     }
     if (text && email && ((await payers()).includes(email) || (await approvers()).includes(email))) {
       // answer where they asked: in the main chat, or in the thread if they asked inside one
-      later(aiChat(S(space.name), (ev.message || {}).threadReply ? th : "", email, text.slice(0, 1500)));
+      const who = S((ev.user || {}).displayName).split(/\s+/)[0] || email.split("@")[0];
+      later(aiChat(S(space.name), (ev.message || {}).threadReply ? th : "", email, text.slice(0, 1500), cmd && !isDm(space) ? who : ""));
       return {};
     }
     return { text: "Use the buttons on an approval card to approve or decline. Typed messages aren't read as approvals." };
