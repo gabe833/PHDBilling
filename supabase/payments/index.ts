@@ -2536,7 +2536,7 @@ async function chatEvent(ev: Obj): Promise<Obj> {
     if (email && space.name && !isDm(space)) {   // a group chat: only someone who sends or approves payments can point approvals here
       const home = await groupSpace();
       // approval cards have one home; any other space just gets /ask and /bills
-      if (home && home !== S(space.name)) return { text: "Hi! Use /ask or /bills here to look up bills, payments and balances (answers are for people on PHD's payments list). Approval cards keep going to the PHD approvals space." };
+      if (home && home !== S(space.name)) return {};   // join quietly: in other spaces it only answers /ask and /bills
       if (!(await payers()).includes(email) && !(await approvers()).includes(email)) return { text: "Only people who send or approve payments can add this app to a chat." };
       await setSetting("gchat_group", S(space.name));
       return { text: "Bill approvals from the PHD console will be posted here from now on. Only the approver can tap Approve or Decline; anyone here can see them and answer questions in the thread." };
