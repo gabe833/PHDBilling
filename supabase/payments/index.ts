@@ -1379,7 +1379,25 @@ async function findBillPayment(nb: Obj): Promise<string> {
 }
 async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
   const nbId = S((b.nickel || {}).billId); if (!nbId || !spend(bud)) return false;
-  let nb: Obj; try { nb = (await read("get_bill", { billId: nbId })) || {}; } catch { return false; }
+  let nb: Obj;
+  try { nb = (await read("get_bill", { billId: nbId })) || {}; }
+  catch (e) {
+    // deleted in Nickel? Only believe it when Nickel says so, or when a working search for the bill's reference no longer finds it
+    const msg = S((e as Error).message); console.log("nickel get_bill", nbId, msg.slice(0, 200));
+    let gone = /not ?found|no longer|deleted|does not exist|doesn't exist|404/i.test(msg);
+    const ref = S((b.nickel || {}).ref);
+    if (!gone && ref && spend(bud)) { try { const hits = await readAll("search_bills", { query: ref }, 2); gone = !hits.some((h) => S(h.id) === nbId); } catch { /* Nickel down: decide next time */ } }
+    if (!gone) return false;
+    return patch("pm_bill", id, (x) => {
+      if (x.status === "void" || S((x.nickel || {}).billId) !== nbId) return;
+      if (x.status === "paying" && !(x.pay && x.pay.receipt && x.pay.receipt.final)) { x.status = "open"; x.pay = { ...(x.pay || {}), canceled: true }; }
+      x.nickelOld = [...(x.nickelOld || []), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel" }].slice(-5);
+      delete x.nickel;
+    });
+  }
+  if (nb.deletedAt || nb.isDeleted || /DELET/.test(S(nb.status || nb.state).toUpperCase())) {
+    return patch("pm_bill", id, (x) => { if (x.status === "void" || S((x.nickel || {}).billId) !== nbId) return; x.nickelOld = [...(x.nickelOld || []), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel" }].slice(-5); delete x.nickel; });
+  }
   const ps = S(nb.paidStatus).toUpperCase(), sched = (nb.scheduledPayments || [])[0] || null;
   const extC = (nb.externalPayments || []).reduce((a: number, e: Obj) => a + cIn(e.amount || e), 0), paidC = cIn(nb.amountPaid);
   const viaNickel = paidC > extC || !!sched;

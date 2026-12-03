@@ -5297,8 +5297,11 @@ function mdItemTwin(it, prop){
 function mdTwinTag(tw){ return `<span class="tag gold md-twin" title="${esc(`MagicDoor already has a ${tw.bill.vendor} bill for this amount (${fdateS(tw.bill.date)}), and it was charged on ${tw.prop ? tw.prop.name + "'s " : "the "}${monthLabel(tw.month)} payout. If this is the same bill, remove this one so the owner isn't charged twice.`)}">Charged twice? Also on ${esc(monthShort(tw.month))}</span>`; }
 // the MagicDoor column on the Bills page
 // the Nickel column: in Nickel (✓), can be added (+ Add), or nothing to do
+// the last Nickel copy of this bill was deleted in Nickel (the console noticed on its sync)
+function billNkGone(b){ const o = (b && b.nickelOld) || []; return !(b && b.nickel && b.nickel.billId) && o.length > 0 && /Deleted in Nickel/.test(o[o.length - 1].why || ""); }
 function billNkCell(b){
   if(b.nickel && b.nickel.billId) return `<span class="bl-ok" title="In Nickel">${icon("check")} In Nickel</span>`;
+  if(billNkGone(b)) return `<span class="muted" title="Deleted in Nickel on ${String(b.nickelOld[b.nickelOld.length - 1].removed || "").slice(0, 10).replace(/[^0-9-]/g, "")} — it won't be added back automatically. Void it here if it isn't owed, or open it to add it to Nickel again.">Deleted in Nickel</span>`;
   if(billNkAddable(b) && typeof nickelOn === "function" && nickelOn()) return `<button class="bl-add" type="button" data-bnk="${b.id}" title="Create it in Nickel as an unpaid bill">${icon("plus")} Add</button>`;
   return `<span class="muted">—</span>`;
 }
@@ -18316,7 +18319,8 @@ function nkAutoQueue(){
       out.txns.push({p, t});
     });
   });
-  billList().forEach(b => { if(b.status === "open" && !(b.nickel && b.nickel.billId) && cents(b.amount) > 0 && !base["b:" + b.id]) out.bills.push(b); });
+  // never put a bill back into Nickel automatically after someone deleted it there
+  billList().forEach(b => { if(b.status === "open" && !(b.nickel && b.nickel.billId) && !billNkGone(b) && cents(b.amount) > 0 && !base["b:" + b.id]) out.bills.push(b); });
   return out;
 }
 const nkExactVendor = name => {
