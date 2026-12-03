@@ -4035,7 +4035,10 @@ function inboxPmDupes(p, d, it){
   // the same invoice again (a past-due reminder resends it): same file, same invoice number, or same vendor and amount
   // within 3 days. Vendors who bill the same amount every visit (lawn care every 2 weeks) aren't flagged a visit apart.
   billList().forEach(b => { if(b.status === "void" || b.propertyId !== p.id || out.some(o => o.id === b.id)) return;
-    if((it.file_url && b.receipt && b.receipt.url === it.file_url) || (no && b.billNo && String(b.billNo).trim() === no && sameV(b.vendor)) || (cents(b.amount) === c && sameV(b.vendor) && near(b.date, d.date, 3)))
+    // a reminder of the same invoice can show a different amount (late fee, or the statement's whole balance), but the
+    // invoice date stays the same: same vendor, same invoice date and the same due date (when both have one) is the same bill
+    const sameInvoiceDate = sameV(b.vendor) && b.date && d.date && b.date === d.date && (!b.due || !it.due_date || b.due === it.due_date);
+    if((it.file_url && b.receipt && b.receipt.url === it.file_url) || (no && b.billNo && String(b.billNo).trim() === no && sameV(b.vendor)) || (cents(b.amount) === c && sameV(b.vendor) && near(b.date, d.date, 3)) || sameInvoiceDate)
       out.push({id:b.id, vendor:b.vendor, amount:b.amount, date:b.date, where:"Bills"}); });
   Object.values(pmState().rows).filter(r => r.propertyId === p.id && !r.deleted).forEach(r => (r.repairItems || []).forEach(x => {
     if(x.billId && out.some(o => o.id === x.billId)) return;
@@ -4269,7 +4272,7 @@ async function inboxApprovePm(it, openAfter){
     // receipts and vendor invoices become bills: paid already, or waiting to be paid; the owner side follows the bill
     const rec = d.pmRec || (p.ownerId ? "deduct" : "phd"), paid = d.pmPaid !== "topay";
     bill = billNew({propertyId:p.id, vendor:d.vendor, amount:amt, date:d.date, memo:d.desc, recover:p.ownerId ? rec : "phd", deductMonth:m,
-      receipt:it.file_url ? {url:it.file_url, name:fileName} : null, source:"Receipt inbox", inbox:it.id, payNote:paid ? "" : ibPayNote(it), due:paid ? "" : (it.due_date || ""),
+      receipt:it.file_url ? {url:it.file_url, name:fileName} : null, source:"Receipt inbox", inbox:it.id, billNo:String(it.order_no || "").trim().slice(0, 60), payNote:paid ? "" : ibPayNote(it), due:paid ? "" : (it.due_date || ""),
       status:paid ? "paid" : "open", pay:paid ? {method:"Card / receipt", date:d.date, ref:"", by:billWho(), at:new Date().toISOString()} : null});
     if(!paid && ibPayAccount(it)) bill.payFrom4 = ibPayAccount(it);
     billSave(bill, true);
@@ -18657,7 +18660,7 @@ if(typeof pgInbox === "function"){
 
 
 /* the receipt-inbox Apps Script is code you deploy by hand: when the console needs a newer copy, it says so */
-const IB_SCRIPT_NEED = 15;
+const IB_SCRIPT_NEED = 19;
 const IBV = {checked:0, version:null};
 async function ibScriptCheck(){
   if(!inboxConn() || Date.now() - IBV.checked < 30 * 60 * 1000) return;
