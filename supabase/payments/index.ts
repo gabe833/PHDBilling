@@ -1970,107 +1970,90 @@ async function apAccts(a: Obj) {
   const cur = (a.accounts || []).find((x: Obj) => x.id === a.from); if (cur) a.fromLabel = cur.name;
 }
 const nyTime = (iso: string) => { try { return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }); } catch { return ""; } };
-// The approval card, laid out like a checkout: what's being paid and to whom up top, plain label-over-value fields,
-// one main button, a quiet footer. Google Chat draws the styling; this sets the structure.
+// The approval card, drawn entirely with Google Chat's own widgets so every word is real text (crisp at any size).
+// Layout: header (who/where) → the amount and its status → the details with icons → pay from + balance → actions → footer.
 function apCard(a: Obj): Obj[] {
-  if (a.imgKey) return apCardPic(a);
-  const GREY = "#5f6368";
+  const GREY = "#5f6368", RED = "#b3261e", AMBER = "#8a5a00", GREEN = "#137333";
   const btn = (text: string, fn: string, params: Obj, style: "filled" | "outline" | "text" = "outline", icon = "") => ({ text, ...(icon ? { icon: ICON(icon) } : {}), type: style === "filled" ? "FILLED" : style === "text" ? "BORDERLESS" : "OUTLINED",
     onClick: { action: { function: GCHAT_URL, ...(fn === "ap_ask" ? { interaction: "OPEN_DIALOG" } : {}), parameters: Object.entries({ fn, id: a.id, ...params }).map(([key, value]) => ({ key, value: S(value) })) } },
     ...(style === "filled" ? { color: { red: 0.11, green: 0.36, blue: 0.34, alpha: 1 } } : {}) });
-  const field = (label: string, value: string, extra: Obj = {}) => ({ decoratedText: { topLabel: label, text: value, wrapText: true, ...extra } });
+  const link = (text: string, url: string, icon = "") => ({ text, ...(icon ? { icon: ICON(icon) } : {}), type: "BORDERLESS", onClick: { openLink: { url } } });
+  const row = (icon: string, label: string, text: string, bottom = "") => ({ decoratedText: { startIcon: ICON(icon), topLabel: label, text, ...(bottom ? { bottomLabel: bottom } : {}), wrapText: true } });
   const open = apOpen(a), pend = a.items.filter((x: Obj) => x.state === "pending");
   const totC = a.items.reduce((t: number, x: Obj) => t + x.amountC, 0), pendC = pend.reduce((t: number, x: Obj) => t + x.amountC, 0);
-  const accts: Obj[] = a.accounts || [], cur = accts.find((x) => x.id === a.from);
-  const one = a.items.length === 1 ? a.items[0] : null;
+  const accts: Obj[] = a.accounts || [], cur = accts.find((x) => x.id === a.from), one = a.items.length === 1 ? a.items[0] : null;
+  const dueTxt = (x: Obj) => { if (!x.due) return { t: "On receipt", late: "" }; const n = daysLate(S(x.due)); return { t: fd(S(x.due)), late: n > 0 ? `<font color="${RED}"><b>${n} day${n === 1 ? "" : "s"} overdue</b></font>` : n === 0 ? `<font color="${AMBER}"><b>Due today</b></font>` : "" }; };
+  const stateTxt = (x: Obj) => {
+    if (x.state === "pending") return "";
+    const col = ["paid", "paying", "approving"].includes(x.state) ? GREEN : x.state === "needs-bank" || x.state === "nickel-approval" ? AMBER : RED;
+    const t = x.state === "needs-bank" ? (x.requested ? "Waiting for their bank details" : "Needs bank details") : S(AP_STATE[x.state] || x.state).replace(/^[^\w]+/, "");
+    return `<font color="${col}"><b>${t}</b></font>${x.decidedName ? ` <font color="${GREY}">· ${x.decidedName}</font>` : ""}`;
+  };
+  const payTo = (x: Obj) => x.state === "needs-bank"
+    ? `<font color="${AMBER}">No bank account in Nickel</font>`
+    : S(x.payoutLabel).replace(/^Bank\s*·\s*/i, "") || "The vendor's bank";
   const sections: Obj[] = [];
 
-  // pay to — and the bills
-  a.items.forEach((x: Obj, i: number) => {
-    const w: Obj[] = [];
-    w.push({ columns: { columnItems: [
-      { horizontalSizeStyle: "FILL_AVAILABLE_SPACE", horizontalAlignment: "START", verticalAlignment: "CENTER", widgets: [field("PAY TO", `<b>${x.vendor}</b>`)] },
-      { horizontalSizeStyle: "FILL_MINIMUM_SPACE", horizontalAlignment: "END", verticalAlignment: "CENTER", widgets: [{ textParagraph: { text: `<b>${money(x.amountC)}</b>` } }] }] } });
-    w.push({ columns: { columnItems: [
-      { horizontalSizeStyle: "FILL_AVAILABLE_SPACE", horizontalAlignment: "START", verticalAlignment: "TOP", widgets: [field("For", `${x.property || "PHD Property Management"}${x.memo ? `<br><font color="${GREY}">${x.memo}</font>` : ""}`)] },
-      { horizontalSizeStyle: "FILL_MINIMUM_SPACE", horizontalAlignment: "END", verticalAlignment: "TOP", widgets: [field("Due", x.due ? fd(x.due) : "On receipt")] }] } });
-    if (x.state === "needs-bank") {
-      w.push(field("Pays to", x.requested ? `<font color="#8a5a00">Waiting for their bank details</font> <font color="${GREY}">· asked ${fd(S(x.requested).slice(0, 10))}</font>` : `<font color="#b3261e">No bank account in Nickel</font> <font color="${GREY}">· PHD doesn't pay by check</font>`));
-      if (open) w.push({ buttonList: { buttons: [btn(x.requested ? "Ask again" : "Request bank details", "ap_bank", { n: i }, x.requested ? "outline" : "filled", "mail")] } });
-      w.push({ textParagraph: { text: `<font color="${GREY}">I'll post here when they've added it — then it can be approved.</font>` } });
-    } else {
-      w.push(field("Pays to", x.payoutLabel || "The vendor's bank", x.invoiceUrl ? { button: { text: "Invoice", type: "BORDERLESS", onClick: { openLink: { url: x.invoiceUrl } } } } : {}));
-      if (x.state === "pending" && open && a.items.length > 1) w.push({ buttonList: { buttons: [btn("Approve", "ap_one", { n: i, v: "approve" }, "filled"), btn("Decline", "ap_one", { n: i, v: "decline" }, "text")] } });
-      else if (x.state !== "pending") w.push(field("Status", `<b>${AP_STATE[x.state] || x.state}</b>${x.decidedName ? ` <font color="${GREY}">· ${x.decidedName}</font>` : ""}${x.why ? `<br><font color="${GREY}">${x.why}</font>` : ""}`));
-    }
-    if (x.state === "needs-bank" && x.invoiceUrl) w.push({ buttonList: { buttons: [{ text: "Invoice", type: "BORDERLESS", onClick: { openLink: { url: x.invoiceUrl } } }] } });
-    sections.push({ ...(a.items.length > 1 ? { header: `Bill ${i + 1} of ${a.items.length}` } : {}), widgets: w });
-  });
-
-  // pay from (a picker while there's something to approve) and the balance
-  const fromW: Obj[] = [];
-  if (open && pend.length && accts.length > 1) {
-    fromW.push({ selectionInput: { name: "payFrom", label: "Pay from", type: "DROPDOWN",
-      items: accts.map((x) => ({ text: `${x.name}${x.balC != null ? " — " + money(x.balC) + " available" : ""}`, value: x.id, selected: x.id === a.from })),
-      onChangeAction: { function: GCHAT_URL, parameters: [{ key: "fn", value: "ap_acct" }, { key: "id", value: a.id }] } } });
-  } else fromW.push(field("Pay from", `<b>${a.fromLabel}</b>`));
-  if (cur && cur.balC != null && open && pend.length) {
-    const after = cur.balC - pendC, short = after < 0;
-    fromW.push(field(`Available${a.balAt ? " · " + nyTime(a.balAt) : ""}`, `${money(cur.balC)}  →  ${short ? `<font color="#b3261e"><b>${money(after)}</b> · not enough</font>` : `<font color="${GREY}">${money(after)} after</font>`}`));
-  }
-  if (a.byDue) fromW.push({ textParagraph: { text: `<font color="${GREY}">Paid on each bill's due date — Nickel holds the money until then.</font>` } });
-  sections.push({ widgets: fromW });
-
-  // the one main action, then the quiet ones
-  const acts: Obj[] = [];
-  if (open && pend.length) acts.push(btn(pend.length === 1 ? `Approve ${money(pendC)}` : `Approve all · ${money(pendC)}`, "ap_all", { v: "approve" }, "filled"), btn(pend.length === 1 ? "Decline" : "Decline all", "ap_all", { v: "decline" }, "text"));
-  if (open) acts.push(btn("Ask a question", "ap_ask", {}, "text"));
-  const note = a.status === "cancelled" ? "Withdrawn by " + (a.byName || a.by) : apExpired(a) && a.status === "open" ? "Expired — nothing more will be paid from this request" : a.status === "done" ? "Finished" : `Approvers only · expires ${fd(a.expiresAt.slice(0, 10))} · sent by ${a.byName || a.by}`;
-  sections.push({ widgets: [...(acts.length ? [{ buttonList: { buttons: acts } }] : []), { decoratedText: { startIcon: ICON("lock"), text: `<font color="${GREY}">${note}</font>`, wrapText: true } }] });
-
-  const title = one ? `${money(totC)}` : `${money(totC)} · ${a.items.length} bills`;
-  const sub = one ? `Pay ${one.vendor}` : `Pay ${[...new Set(a.items.map((x: Obj) => x.vendor))].slice(0, 3).join(", ")}`;
-  return [{ cardId: "ap-" + a.id, card: { header: { title, subtitle: sub }, sections } }];
-}
-// the picture carries the look; under it only the things you tap
-function apCardPic(a: Obj): Obj[] {
-  const GREY = "#5f6368";
-  const btn = (text: string, fn: string, params: Obj, style: "filled" | "outline" | "text" = "outline", icon = "") => ({ text, ...(icon ? { icon: ICON(icon) } : {}), type: style === "filled" ? "FILLED" : style === "text" ? "BORDERLESS" : "OUTLINED",
-    onClick: { action: { function: GCHAT_URL, ...(fn === "ap_ask" ? { interaction: "OPEN_DIALOG" } : {}), parameters: Object.entries({ fn, id: a.id, ...params }).map(([key, value]) => ({ key, value: S(value) })) } },
-    ...(style === "filled" ? { color: { red: 0.11, green: 0.36, blue: 0.34, alpha: 1 } } : {}) });
-  const link = (text: string, url: string) => ({ text, type: "BORDERLESS", onClick: { openLink: { url } } });
-  const open = apOpen(a), pend = a.items.filter((x: Obj) => x.state === "pending"), pendC = pend.reduce((t: number, x: Obj) => t + x.amountC, 0);
-  const accts: Obj[] = a.accounts || [], cur = accts.find((x) => x.id === a.from), one = a.items.length === 1 ? a.items[0] : null;
-  const pic = apPicture(a);
-  const sections: Obj[] = [{ widgets: [{ image: { imageUrl: `${CARD_IMG}${a.id}-${a.imgKey}.png?v=${hash36(JSON.stringify(pic) + S(a.status))}`, altText: apText(a).slice(0, 300) } }] }];
-  // several bills: approve or decline one at a time, each with its invoice
-  if (!one) a.items.forEach((x: Obj, i: number) => {
+  if (one) {
+    const x = one, d = dueTxt(x), s2 = stateTxt(x);
+    // the amount, big and first
+    sections.push({ widgets: [
+      { decoratedText: { topLabel: "Amount", startIcon: ICON("payments"), text: `<b>${money(x.amountC)}</b>`, wrapText: true } },
+      ...(s2 ? [{ textParagraph: { text: s2 } }] : []),
+    ] });
+    const w: Obj[] = [
+      row("home_work", "For", x.property || "PHD Property Management", x.memo || ""),
+      row("event", "Due", `${d.t}${d.late ? "  " + d.late : ""}`),
+      row("account_balance", "Pays to", payTo(x), x.state === "needs-bank" ? (x.requested ? `Asked ${fd(S(x.requested).slice(0, 10))} — I'll post here when they add it` : "PHD doesn't pay by check — ask them for it") : ""),
+    ];
+    if (x.why) w.push({ textParagraph: { text: `<font color="${GREY}">${x.why}</font>` } });
     const bs: Obj[] = [];
-    if (open && x.state === "pending") bs.push(btn("Approve", "ap_one", { n: i, v: "approve" }, "outline", "check"), btn("Decline", "ap_one", { n: i, v: "decline" }, "text"));
-    if (open && x.state === "needs-bank") bs.push(btn(x.requested ? "Ask again for bank details" : "Request bank details", "ap_bank", { n: i }, "outline", "mail"));
-    if (x.invoiceUrl) bs.push(link("Invoice", x.invoiceUrl));
-    if (bs.length) sections.push({ widgets: [{ decoratedText: { text: `<b>${x.vendor}</b> <font color="${GREY}">· ${money(x.amountC)}</font>`, wrapText: true } }, { buttonList: { buttons: bs } }] });
-  });
-  // one bill waiting on bank details
-  if (one && open && one.state === "needs-bank") sections.push({ widgets: [{ buttonList: { buttons: [btn(one.requested ? "Ask again for bank details" : "Request bank details", "ap_bank", { n: 0 }, one.requested ? "outline" : "filled", "mail")] } }] });
-  // pay from + balance
+    if (open && x.state === "needs-bank") bs.push(btn(x.requested ? "Ask again for bank details" : "Request bank details", "ap_bank", { n: 0 }, x.requested ? "outline" : "filled", "mail"));
+    if (x.invoiceUrl) bs.push(link("View invoice", x.invoiceUrl, "description"));
+    if (bs.length) w.push({ buttonList: { buttons: bs } });
+    sections.push({ widgets: w });
+  } else {
+    // several bills: one row each, with its own approve / decline
+    const w: Obj[] = [];
+    a.items.forEach((x: Obj, i: number) => {
+      const d = dueTxt(x), s2 = stateTxt(x);
+      if (i) w.push({ divider: {} });
+      w.push({ decoratedText: { startIcon: ICON("receipt_long"), topLabel: x.property || "PHD Property Management", text: `<b>${x.vendor}</b>  ·  <b>${money(x.amountC)}</b>`,
+        bottomLabel: [x.due ? "Due " + d.t : "Due on receipt", x.state === "needs-bank" ? "no bank account yet" : ""].filter(Boolean).join(" · "), wrapText: true } });
+      if (d.late || s2) w.push({ textParagraph: { text: [s2, d.late].filter(Boolean).join("  ") } });
+      const bs: Obj[] = [];
+      if (open && x.state === "pending") bs.push(btn("Approve", "ap_one", { n: i, v: "approve" }, "outline", "check"), btn("Decline", "ap_one", { n: i, v: "decline" }, "text"));
+      if (open && x.state === "needs-bank") bs.push(btn(x.requested ? "Ask again" : "Request bank details", "ap_bank", { n: i }, "outline", "mail"));
+      if (x.invoiceUrl) bs.push(link("Invoice", x.invoiceUrl));
+      if (bs.length) w.push({ buttonList: { buttons: bs } });
+    });
+    sections.push({ header: `${a.items.length} bills · ${money(totC)}`, collapsible: a.items.length > 3, uncollapsibleWidgetsCount: 9, widgets: w });
+  }
+
+  // pay from + what's available
   if (open && pend.length) {
     const w: Obj[] = [];
     if (accts.length > 1) w.push({ selectionInput: { name: "payFrom", label: "Pay from", type: "DROPDOWN",
       items: accts.map((x) => ({ text: `${x.name}${x.balC != null ? " — " + money(x.balC) + " available" : ""}`, value: x.id, selected: x.id === a.from })),
       onChangeAction: { function: GCHAT_URL, parameters: [{ key: "fn", value: "ap_acct" }, { key: "id", value: a.id }] } } });
-    else w.push({ decoratedText: { topLabel: "Pay from", text: `<b>${a.fromLabel}</b>` } });
-    if (cur && cur.balC != null) { const after = cur.balC - pendC; w.push({ decoratedText: { topLabel: `Available${a.balAt ? " · " + nyTime(a.balAt) : ""}`, text: `${money(cur.balC)}  →  ${after < 0 ? `<font color="#b3261e"><b>${money(after)}</b> · not enough</font>` : `<font color="${GREY}">${money(after)} after</font>`}`, wrapText: true } }); }
+    else w.push(row("account_balance_wallet", "Pay from", `<b>${a.fromLabel}</b>`));
+    if (cur && cur.balC != null) { const after = cur.balC - pendC;
+      w.push(row("savings", `Available${a.balAt ? " · as of " + nyTime(a.balAt) : ""}`, `<b>${money(cur.balC)}</b>`, after < 0 ? `Not enough — ${money(-after)} short` : `${money(after)} left after this`)); }
     if (a.byDue) w.push({ textParagraph: { text: `<font color="${GREY}">Paid on each bill's due date — Nickel holds the money until then.</font>` } });
     sections.push({ widgets: w });
   }
-  // the main action
+
+  // the main action, then the quiet ones and the footer
   const acts: Obj[] = [];
-  if (open && pend.length) acts.push(btn(pend.length === 1 ? `Approve ${money(pendC)}` : `Approve all · ${money(pendC)}`, "ap_all", { v: "approve" }, "filled"), btn(pend.length === 1 ? "Decline" : "Decline all", "ap_all", { v: "decline" }, "text"));
-  if (open) acts.push(btn("Ask a question", "ap_ask", {}, "text"));
-  if (one && one.invoiceUrl) acts.push(link("Invoice", one.invoiceUrl));
-  sections.push({ widgets: [...(acts.length ? [{ buttonList: { buttons: acts } }] : []), { decoratedText: { startIcon: ICON("lock"), text: `<font color="${GREY}">${pic.foot}</font>`, wrapText: true } }] });
-  return [{ cardId: "ap-" + a.id, card: { sections } }];
+  if (open && pend.length) acts.push(btn(pend.length === 1 ? `Approve ${money(pendC)}` : `Approve all · ${money(pendC)}`, "ap_all", { v: "approve" }, "filled", "check_circle"), btn(pend.length === 1 ? "Decline" : "Decline all", "ap_all", { v: "decline" }, "text"));
+  if (open) acts.push(btn("Ask a question", "ap_ask", {}, "text", "chat"));
+  const note = a.status === "cancelled" ? "Withdrawn by " + (a.byName || a.by) : apExpired(a) && a.status === "open" ? "Expired — nothing more will be paid from this request" : a.status === "done" ? `Finished · sent by ${a.byName || a.by}` : `Approvers only · expires ${fd(S(a.expiresAt).slice(0, 10))} · sent by ${a.byName || a.by}`;
+  sections.push({ widgets: [...(acts.length ? [{ buttonList: { buttons: acts } }] : []), { decoratedText: { startIcon: ICON("lock"), text: `<font color="${GREY}">${note}</font>`, wrapText: true } }] });
+
+  const header = one
+    ? { title: `Pay ${one.vendor}`, subtitle: `${money(one.amountC)} · ${one.property || "PHD Property Management"}`, imageUrl: "https://phdbilling.vercel.app/chat-icon.png", imageType: "SQUARE" }
+    : { title: `Pay ${a.items.length} bills · ${money(totC)}`, subtitle: [...new Set(a.items.map((x: Obj) => x.vendor))].slice(0, 3).join(", "), imageUrl: "https://phdbilling.vercel.app/chat-icon.png", imageType: "SQUARE" };
+  return [{ cardId: "ap-" + a.id, card: { header, sections } }];
 }
 const apText = (a: Obj) => `Bill approval: ${a.items.length} bill${a.items.length === 1 ? "" : "s"}, ${money(a.items.reduce((t: number, x: Obj) => t + x.amountC, 0))}`;
 async function apRefreshCard(a: Obj) { if (!a.message) return; await apAccts(a); await apPicStore(a); try { await chatApi("PATCH", `${a.message}?updateMask=text,cardsV2`, { text: apText(a), cardsV2: apCard(a) }); } catch (e) { console.error("card update:", e); } }
@@ -2105,7 +2088,7 @@ async function apCreate(ids: string[], o: Obj): Promise<{ a: Obj | null; problem
   if (!items.length) return { a: null, problems };
   const pf = await payFrom(), acct = pf.find((m) => m.id === o.from) || pf.find((m) => m.isDefault) || pf[0]; if (!acct) throw new Error("No account to pay from in Nickel");
   const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16), now = new Date();
-  const a: Obj = { id, imgKey: crypto.randomUUID().replace(/-/g, ""), by: o.by, byName: S(o.byName).slice(0, 60) || o.by, approver: o.to, from: acct.id, fromLabel: acctName(acct.label), byDue: o.byDue === true, items, status: "open", group: !!o.group,
+  const a: Obj = { id, by: o.by, byName: S(o.byName).slice(0, 60) || o.by, approver: o.to, from: acct.id, fromLabel: acctName(acct.label), byDue: o.byDue === true, items, status: "open", group: !!o.group,
     createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + AP_DAYS * 864e5).toISOString(), space: o.space, questions: [], log: [{ at: now.toISOString(), by: o.by, did: o.did || "sent" }] };
   await apAccts(a); await apPicStore(a);
   if (o.post !== false) { const msg = await chatSend(o.space, { text: apText(a), cardsV2: apCard(a) }, o.thread || ""); a.message = S(msg.name); a.thread = S((msg.thread || {}).name); }
@@ -2337,7 +2320,7 @@ async function apResend(body: Obj, by: string): Promise<Obj> {
   if (a.status !== "open" || !a.items.some((x: Obj) => ["pending", "needs-bank"].includes(x.state))) throw new Error("Nothing on this approval is still waiting");
   const space = (await groupSpace()) || await dmSpace(a.approver); if (!space) throw new Error("The PHD approvals app isn't in a chat with " + a.approver);
   if (a.message) await chatApi("DELETE", a.message).catch(() => {});   // the old card, if it's still there
-  if (!a.imgKey) a.imgKey = crypto.randomUUID().replace(/-/g, "");
+  delete a.imgKey;
   await apPicStore(a);
   a.expiresAt = new Date(Date.now() + AP_DAYS * 864e5).toISOString(); a.space = space; a.group = space === (await groupSpace());
   await apAccts(a);
