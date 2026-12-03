@@ -972,7 +972,7 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       if (b.status === "paid" || b.status === "paying") throw new Error("A paid bill can't be deleted in Nickel");
       const r = await tool("delete_bill", { billId: nbId }, ask(`Delete the ${b.vendor} bill (${money(cents(b.amount))}) in Nickel`));
       if (!r.ok) return refused(r, "Deleting the bill");
-      await patch("pm_bill", id, (x) => { x.nickelOld = { ...(x.nickel || {}), deleted: new Date().toISOString() }; delete x.nickel; });
+      await patch("pm_bill", id, (x) => { x.nickelOld = [...nkOldList(x), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel", by }].slice(-5); delete x.nickel; });
       return { ok: true };
     }
     if (b.status !== "paying") throw new Error("There's no payment in progress to cancel");
@@ -1377,6 +1377,8 @@ async function findBillPayment(nb: Obj): Promise<string> {
     return hit ? S(hit.entityId) : "";
   } catch { return ""; }
 }
+// earlier Nickel copies of a bill (older records kept a single object)
+const nkOldList = (x: Obj): Obj[] => Array.isArray(x.nickelOld) ? x.nickelOld : x.nickelOld ? [{ ...x.nickelOld, removed: x.nickelOld.removed || x.nickelOld.deleted, why: x.nickelOld.why || (x.nickelOld.deleted ? "Deleted in Nickel" : "") }] : [];
 async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
   const nbId = S((b.nickel || {}).billId); if (!nbId || !spend(bud)) return false;
   let nb: Obj;
@@ -1391,13 +1393,12 @@ async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
     return patch("pm_bill", id, (x) => {
       if (x.status === "void" || S((x.nickel || {}).billId) !== nbId) return;
       if (x.status === "paying" && !(x.pay && x.pay.receipt && x.pay.receipt.final)) { x.status = "open"; x.pay = { ...(x.pay || {}), canceled: true }; }
-      x.nickelOld = [...(x.nickelOld || []), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel" }].slice(-5);
+      x.nickelOld = [...nkOldList(x), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel" }].slice(-5);
       delete x.nickel;
     });
   }
-  console.log("nickel get_bill", nbId, JSON.stringify({ keys: Object.keys(nb), paidStatus: nb.paidStatus, status: nb.status, state: nb.state, deletedAt: nb.deletedAt, archivedAt: nb.archivedAt, isDeleted: nb.isDeleted, voidedAt: nb.voidedAt }));
   if (nb.deletedAt || nb.isDeleted || /DELET/.test(S(nb.status || nb.state).toUpperCase())) {
-    return patch("pm_bill", id, (x) => { if (x.status === "void" || S((x.nickel || {}).billId) !== nbId) return; x.nickelOld = [...(x.nickelOld || []), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel" }].slice(-5); delete x.nickel; });
+    return patch("pm_bill", id, (x) => { if (x.status === "void" || S((x.nickel || {}).billId) !== nbId) return; x.nickelOld = [...nkOldList(x), { ...(x.nickel || {}), removed: new Date().toISOString(), why: "Deleted in Nickel" }].slice(-5); delete x.nickel; });
   }
   const ps = S(nb.paidStatus).toUpperCase(), sched = (nb.scheduledPayments || [])[0] || null;
   const extC = (nb.externalPayments || []).reduce((a: number, e: Obj) => a + cIn(e.amount || e), 0), paidC = cIn(nb.amountPaid);
