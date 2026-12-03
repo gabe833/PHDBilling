@@ -1853,6 +1853,56 @@ async function linkProject(body: Obj) {
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 const later = (p: Promise<unknown>) => { const q = p.catch((e) => console.error("approval background:", e)); try { EdgeRuntime ? EdgeRuntime.waitUntil(q) : null; } catch { /* runs anyway */ } };
 const GCHAT_URL = SB + "/functions/v1/payments/gchat";
+const CARD_IMG = SB + "/functions/v1/payments/card/";
+
+/* ---------- the card's picture: a frosted checkout panel, drawn on request (satori → resvg) ----------
+   Google Chat fetches it from CARD_IMG/<approval id>-<random key>.png?v=<content hash>; the key is per approval and random,
+   the address carries no vendor or amount, and a new hash means Chat never shows an old picture. */
+let IMG: Obj | null = null;
+async function imgKit() {
+  if (IMG) return IMG;
+  // the deploy stub preloads satori and resvg (npm: works there); a remote module falls back to esm.sh
+  const pre = (globalThis as Obj).__cardKit as Obj | undefined;
+  const satori = pre ? pre.satori : (await import("https://esm.sh/satori@0.12.2")).default;
+  const rv = pre ? pre.rv : await import("https://esm.sh/@resvg/resvg-wasm@2.6.2");
+  const { cardTree } = await import("./cardimg.js");
+  await rv.initWasm(fetch("https://cdn.jsdelivr.net/npm/@resvg/resvg-wasm@2.6.2/index_bg.wasm"));
+  const font = async (w: number) => ({ name: "Inter", weight: w, style: "normal", data: await (await fetch(`https://cdn.jsdelivr.net/npm/@fontsource/inter@5.1.0/files/inter-latin-${w}-normal.woff`)).arrayBuffer() });
+  const fonts = await Promise.all([400, 500, 600, 700].map(font));
+  IMG = { satori, Resvg: rv.Resvg, cardTree, fonts };
+  return IMG;
+}
+const daysLate = (due: string) => due ? Math.floor((Date.parse(today()) - Date.parse(due)) / 864e5) : 0;
+function apPicture(a: Obj): Obj {
+  const st = (x: Obj) => x.state === "needs-bank" ? { tag: "Needs bank details", tone: "amber" } : x.state === "paid" || x.state === "paying" ? { tag: x.state === "paid" ? "Paid" : "Paying", tone: "green" }
+    : x.state === "approving" ? { tag: "Approved · sending", tone: "green" } : x.state === "declined" ? { tag: "Declined", tone: "red" } : ["failed", "changed", "expired", "removed"].includes(x.state) ? { tag: AP_STATE[x.state] ? S(AP_STATE[x.state]).replace(/^[—\s]+/, "").slice(0, 28) : x.state, tone: "red" } : {};
+  const due = (x: Obj) => { const n = daysLate(S(x.due)); return x.due ? { v: fd(S(x.due)), late: n > 0 ? `${n} day${n === 1 ? "" : "s"} overdue` : n === 0 ? "due today" : "", red: n > 0 } : { v: "On receipt", late: "", red: false }; };
+  const totC = a.items.reduce((t: number, x: Obj) => t + x.amountC, 0), pend = a.items.filter((x: Obj) => x.state === "pending").length;
+  const foot = a.status === "cancelled" ? "Withdrawn" : apExpired(a) && a.status === "open" ? "Expired — nothing more will be paid from this request" : a.status === "done" ? `Finished · sent by ${a.byName || a.by}` : `Approvers only · expires ${fd(S(a.expiresAt).slice(0, 10))} · sent by ${a.byName || a.by}`;
+  if (a.items.length === 1) {
+    const x = a.items[0], d = due(x), s2 = st(x);
+    return { title: x.vendor, amount: money(x.amountC), foot, pill: s2.tag ? { text: s2.tag + (x.decidedName ? " · " + x.decidedName : ""), tone: s2.tone } : null,
+      rows: [{ label: "For", value: x.property || "PHD Property Management", sub: x.memo || "" },
+        { label: "Due", value: d.v, sub: d.late, tone: d.red ? "red" : "" },
+        x.state === "needs-bank" ? { label: "Pays to", value: "No bank account yet", sub: x.requested ? `Asked ${fd(S(x.requested).slice(0, 10))} — waiting` : "PHD doesn't pay by check", tone: "amber" }
+          : { label: "Pays to", value: S(x.payoutLabel).replace(/^Bank\s*·\s*/i, "").replace(/^(.*?)\s*(····\d{4})$/, "Bank $2") || "Vendor's bank", sub: (S(x.payoutLabel).match(/·\s*(.*?)\s*····/) || [])[1] ? S((S(x.payoutLabel).match(/·\s*(.*?)\s*····/) || [])[1]).replace(/\b(\w)(\w*)/g, (_m: string, f: string, r: string) => f + r.toLowerCase()) : "" }] };
+  }
+  const names = [...new Set(a.items.map((x: Obj) => S(x.vendor).split(/\s+/).slice(0, 3).join(" ")))];
+  return { kicker: `${a.items.length} BILLS`, title: names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2}` : ""), amount: money(totC), foot,
+    pill: a.status === "open" && pend < a.items.length && pend > 0 ? { text: `${pend} of ${a.items.length} ready to approve`, tone: "green" } : null,
+    lines: a.items.map((x: Obj) => { const d = due(x), s2 = st(x); return { left: x.vendor, sub: [x.property, x.due ? "due " + d.v : "", d.late].filter(Boolean).join(" · "), right: money(x.amountC), tag: s2.tag || "", tone: s2.tag ? s2.tone : d.red ? "red" : "" }; }), rows: [] };
+}
+const hash36 = (str: string) => { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+async function cardImage(req: Request): Promise<Response> {
+  const m = /\/card\/(\w{8,24})-([A-Za-z0-9]{16,40})\.png$/.exec(new URL(req.url).pathname); if (!m) return new Response("not found", { status: 404 });
+  const a = await apGet(m[1]); if (!a || !a.imgKey || a.imgKey !== m[2]) return new Response("not found", { status: 404 });
+  try {
+    const k = await imgKit();
+    const svg = await k.satori(k.cardTree(apPicture(a)), { width: 900, fonts: k.fonts });
+    const png = new k.Resvg(svg, { fitTo: { mode: "width", value: 1800 } }).render().asPng();
+    return new Response(png, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400, immutable" } });
+  } catch (e) { console.error("card picture:", e); return new Response("render failed", { status: 500 }); }
+}
 const AP_DAYS = 3, AP_MAX = 25;
 const apKey = (id: string) => "ap:" + id;
 async function apGet(id: string): Promise<Obj | null> { const v = await getSetting(apKey(id)); try { return v ? JSON.parse(v) : null; } catch { return null; } }
@@ -1945,6 +1995,7 @@ const nyTime = (iso: string) => { try { return new Date(iso).toLocaleTimeString(
 // The approval card, laid out like a checkout: what's being paid and to whom up top, plain label-over-value fields,
 // one main button, a quiet footer. Google Chat draws the styling; this sets the structure.
 function apCard(a: Obj): Obj[] {
+  if (a.imgKey) return apCardPic(a);
   const GREY = "#5f6368";
   const btn = (text: string, fn: string, params: Obj, style: "filled" | "outline" | "text" = "outline", icon = "") => ({ text, ...(icon ? { icon: ICON(icon) } : {}), type: style === "filled" ? "FILLED" : style === "text" ? "BORDERLESS" : "OUTLINED",
     onClick: { action: { function: GCHAT_URL, ...(fn === "ap_ask" ? { interaction: "OPEN_DIALOG" } : {}), parameters: Object.entries({ fn, id: a.id, ...params }).map(([key, value]) => ({ key, value: S(value) })) } },
@@ -2003,6 +2054,46 @@ function apCard(a: Obj): Obj[] {
   const sub = one ? `Pay ${one.vendor}` : `Pay ${[...new Set(a.items.map((x: Obj) => x.vendor))].slice(0, 3).join(", ")}`;
   return [{ cardId: "ap-" + a.id, card: { header: { title, subtitle: sub }, sections } }];
 }
+// the picture carries the look; under it only the things you tap
+function apCardPic(a: Obj): Obj[] {
+  const GREY = "#5f6368";
+  const btn = (text: string, fn: string, params: Obj, style: "filled" | "outline" | "text" = "outline", icon = "") => ({ text, ...(icon ? { icon: ICON(icon) } : {}), type: style === "filled" ? "FILLED" : style === "text" ? "BORDERLESS" : "OUTLINED",
+    onClick: { action: { function: GCHAT_URL, ...(fn === "ap_ask" ? { interaction: "OPEN_DIALOG" } : {}), parameters: Object.entries({ fn, id: a.id, ...params }).map(([key, value]) => ({ key, value: S(value) })) } },
+    ...(style === "filled" ? { color: { red: 0.11, green: 0.36, blue: 0.34, alpha: 1 } } : {}) });
+  const link = (text: string, url: string) => ({ text, type: "BORDERLESS", onClick: { openLink: { url } } });
+  const open = apOpen(a), pend = a.items.filter((x: Obj) => x.state === "pending"), pendC = pend.reduce((t: number, x: Obj) => t + x.amountC, 0);
+  const accts: Obj[] = a.accounts || [], cur = accts.find((x) => x.id === a.from), one = a.items.length === 1 ? a.items[0] : null;
+  const pic = apPicture(a);
+  const sections: Obj[] = [{ widgets: [{ image: { imageUrl: `${CARD_IMG}${a.id}-${a.imgKey}.png?v=${hash36(JSON.stringify(pic) + S(a.status))}`, altText: apText(a).slice(0, 300) } }] }];
+  // several bills: approve or decline one at a time, each with its invoice
+  if (!one) a.items.forEach((x: Obj, i: number) => {
+    const bs: Obj[] = [];
+    if (open && x.state === "pending") bs.push(btn("Approve", "ap_one", { n: i, v: "approve" }, "outline", "check"), btn("Decline", "ap_one", { n: i, v: "decline" }, "text"));
+    if (open && x.state === "needs-bank") bs.push(btn(x.requested ? "Ask again for bank details" : "Request bank details", "ap_bank", { n: i }, "outline", "mail"));
+    if (x.invoiceUrl) bs.push(link("Invoice", x.invoiceUrl));
+    if (bs.length) sections.push({ widgets: [{ decoratedText: { text: `<b>${x.vendor}</b> <font color="${GREY}">· ${money(x.amountC)}</font>`, wrapText: true } }, { buttonList: { buttons: bs } }] });
+  });
+  // one bill waiting on bank details
+  if (one && open && one.state === "needs-bank") sections.push({ widgets: [{ textParagraph: { text: `<font color="${GREY}">${one.vendor} has no bank account in Nickel. I'll post here when they've added it.</font>` } }, { buttonList: { buttons: [btn(one.requested ? "Ask again" : "Request bank details", "ap_bank", { n: 0 }, one.requested ? "outline" : "filled", "mail")] } }] });
+  // pay from + balance
+  if (open && pend.length) {
+    const w: Obj[] = [];
+    if (accts.length > 1) w.push({ selectionInput: { name: "payFrom", label: "Pay from", type: "DROPDOWN",
+      items: accts.map((x) => ({ text: `${x.name}${x.balC != null ? " — " + money(x.balC) + " available" : ""}`, value: x.id, selected: x.id === a.from })),
+      onChangeAction: { function: GCHAT_URL, parameters: [{ key: "fn", value: "ap_acct" }, { key: "id", value: a.id }] } } });
+    else w.push({ decoratedText: { topLabel: "Pay from", text: `<b>${a.fromLabel}</b>` } });
+    if (cur && cur.balC != null) { const after = cur.balC - pendC; w.push({ decoratedText: { topLabel: `Available${a.balAt ? " · " + nyTime(a.balAt) : ""}`, text: `${money(cur.balC)}  →  ${after < 0 ? `<font color="#b3261e"><b>${money(after)}</b> · not enough</font>` : `<font color="${GREY}">${money(after)} after</font>`}`, wrapText: true } }); }
+    if (a.byDue) w.push({ textParagraph: { text: `<font color="${GREY}">Paid on each bill's due date — Nickel holds the money until then.</font>` } });
+    sections.push({ widgets: w });
+  }
+  // the main action
+  const acts: Obj[] = [];
+  if (open && pend.length) acts.push(btn(pend.length === 1 ? `Approve ${money(pendC)}` : `Approve all · ${money(pendC)}`, "ap_all", { v: "approve" }, "filled"), btn(pend.length === 1 ? "Decline" : "Decline all", "ap_all", { v: "decline" }, "text"));
+  if (open) acts.push(btn("Ask a question", "ap_ask", {}, "text"));
+  if (one && one.invoiceUrl) acts.push(link("Invoice", one.invoiceUrl));
+  if (acts.length) sections.push({ widgets: [{ buttonList: { buttons: acts } }] });
+  return [{ cardId: "ap-" + a.id, card: { sections } }];
+}
 const apText = (a: Obj) => `Bill approval: ${a.items.length} bill${a.items.length === 1 ? "" : "s"}, ${money(a.items.reduce((t: number, x: Obj) => t + x.amountC, 0))}`;
 async function apRefreshCard(a: Obj) { if (!a.message) return; await apAccts(a); try { await chatApi("PATCH", `${a.message}?updateMask=text,cardsV2`, { text: apText(a), cardsV2: apCard(a) }); } catch (e) { console.error("card update:", e); } }
 
@@ -2036,7 +2127,7 @@ async function apCreate(ids: string[], o: Obj): Promise<{ a: Obj | null; problem
   if (!items.length) return { a: null, problems };
   const pf = await payFrom(), acct = pf.find((m) => m.id === o.from) || pf.find((m) => m.isDefault) || pf[0]; if (!acct) throw new Error("No account to pay from in Nickel");
   const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16), now = new Date();
-  const a: Obj = { id, by: o.by, byName: S(o.byName).slice(0, 60) || o.by, approver: o.to, from: acct.id, fromLabel: acctName(acct.label), byDue: o.byDue === true, items, status: "open", group: !!o.group,
+  const a: Obj = { id, imgKey: crypto.randomUUID().replace(/-/g, ""), by: o.by, byName: S(o.byName).slice(0, 60) || o.by, approver: o.to, from: acct.id, fromLabel: acctName(acct.label), byDue: o.byDue === true, items, status: "open", group: !!o.group,
     createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + AP_DAYS * 864e5).toISOString(), space: o.space, questions: [], log: [{ at: now.toISOString(), by: o.by, did: o.did || "sent" }] };
   await apAccts(a);
   if (o.post !== false) { const msg = await chatSend(o.space, { text: apText(a), cardsV2: apCard(a) }, o.thread || ""); a.message = S(msg.name); a.thread = S((msg.thread || {}).name); }
@@ -2268,6 +2359,7 @@ async function apResend(body: Obj, by: string): Promise<Obj> {
   if (a.status !== "open" || !a.items.some((x: Obj) => ["pending", "needs-bank"].includes(x.state))) throw new Error("Nothing on this approval is still waiting");
   const space = (await groupSpace()) || await dmSpace(a.approver); if (!space) throw new Error("The PHD approvals app isn't in a chat with " + a.approver);
   if (a.message) await chatApi("DELETE", a.message).catch(() => {});   // the old card, if it's still there
+  if (!a.imgKey) a.imgKey = crypto.randomUUID().replace(/-/g, "");
   a.expiresAt = new Date(Date.now() + AP_DAYS * 864e5).toISOString(); a.space = space; a.group = space === (await groupSpace());
   await apAccts(a);
   const msg = await chatSend(space, { text: apText(a), cardsV2: apCard(a) });
@@ -2544,6 +2636,7 @@ Deno.serve((req) => ctx.run({ touched: new Set(), session: "", nextId: 1, opened
 async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method === "POST" && new URL(req.url).pathname.endsWith("/gchat")) return chatHandle(req);
+  if (req.method === "GET" && new URL(req.url).pathname.includes("/card/")) return cardImage(req);
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   if (!SRV) return json({ error: "SUPABASE_SERVICE_ROLE_KEY isn't available to the function" }, 500);
   try {
