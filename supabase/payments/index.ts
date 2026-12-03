@@ -2261,7 +2261,8 @@ function blCard(L: Obj): Obj[] {
 }
 async function blPost(space: string, thread: string, f: Obj, email: string): Promise<Obj> {
   const L = await blBuild(f, email); L.space = space;
-  const msg = await chatSend(space, { text: L.rows.length ? `${L.rows.length} unpaid bill(s)` : "No unpaid bills match", cardsV2: blCard(L) }, thread);
+  if (!L.rows.length && !L.off.length && !L.offMore) { L.empty = true; return L; }   // nothing to show: no empty card
+  const msg = await chatSend(space, { cardsV2: blCard(L) }, thread);
   L.message = S(msg.name); L.thread = S((msg.thread || {}).name); await blSave(L);
   return L;
 }
@@ -2403,7 +2404,7 @@ async function apExecute(id: string): Promise<void> {
 /* ---------- questions: an AI that can only read ---------- */
 const AI_MODEL = "claude-haiku-5-5";
 const AI_TOOLS = [
-  { name: "show_bills", description: "Post a card in the chat listing unpaid bills with checkboxes, a pay-from picker with balances, and Pay selected / Send for approval buttons. Use it whenever the person wants to see, list, pick, pay or send bills for approval. Filters are optional; select_all pre-ticks every bill (use it when they asked to pay or send specific bills).", input_schema: { type: "object", properties: { vendor: { type: "string" }, property: { type: "string" }, due_before: { type: "string", description: "YYYY-MM-DD" }, bill_ids: { type: "array", items: { type: "string" } }, select_all: { type: "boolean" }, title: { type: "string", description: "Short description of what's listed, e.g. 'B and D Heating and Air'" } } } },
+  { name: "show_bills", description: "Post a card in the chat listing unpaid bills with checkboxes, a pay-from picker with balances, and Pay selected / Send for approval buttons. Use it only for UNPAID bills: when the person wants to pick, pay or send bills for approval, or asks to see their unpaid/open bills. Don't use it for \"all bills\", paid bills, history or totals: look those up (vendor_history, unpaid_bills) and answer with a list instead. Filters are optional; select_all pre-ticks every bill (use it when they asked to pay or send specific bills).", input_schema: { type: "object", properties: { vendor: { type: "string" }, property: { type: "string" }, due_before: { type: "string", description: "YYYY-MM-DD" }, bill_ids: { type: "array", items: { type: "string" } }, select_all: { type: "boolean" }, title: { type: "string", description: "Short description of what's listed, e.g. 'B and D Heating and Air'" } } } },
   { name: "unpaid_bills", description: "Open (unpaid) bills in the console, newest first, optionally only for a vendor or property. Shows amount, due date, property, memo, whether it's in Nickel and any approval in progress.", input_schema: { type: "object", properties: { vendor: { type: "string" }, property: { type: "string" } } } },
   { name: "bills_on_card", description: "The bills on this approval card: vendor, amount, due date, property, memo, invoice link, how it's paid, and each bill's console record (category, who it's billed to, notes).", input_schema: { type: "object", properties: {} } },
   { name: "vendor_history", description: "Past bills and payments to a vendor: from Nickel (amounts, paid dates, how they were booked in QuickBooks) and from the console.", input_schema: { type: "object", properties: { vendor: { type: "string" } }, required: ["vendor"] } },
@@ -2416,6 +2417,7 @@ async function aiTool(a: Obj | null, name: string, input: Obj, ctx: Obj = {}): P
     if (name === "show_bills") {
       if (!ctx.space) return "Can't post a card here.";
       const L = await blPost(ctx.space, ctx.thread || "", input, ctx.email || "");
+      if (L.empty) return "No unpaid bills match, so no card was posted. If they asked for all bills or paid ones, look them up with vendor_history and answer with a list.";
       ctx.posted = true;
       return clip({ posted: true, readyToPay: L.rows.length, total: money(L.rows.reduce((t: number, x: Obj) => t + x.amountC, 0)), cantPayYet: L.off.length + (L.offMore || 0), notShown: L.more });
     }
@@ -2476,13 +2478,13 @@ async function aiRun(system: string, question: string, a: Obj | null, ctx: Obj =
 // asked: set for slash commands — Chat shows the command only to the person who typed it, so the answer repeats the question for everyone
 async function aiChat(space: string, thread: string, email: string, text: string, asked = ""): Promise<void> {
   let ans = ""; const ctx: Obj = { space, thread, email };
+  if (asked) await chatSend(space, { text: `*${asked} asked:* ${text.slice(0, 300)}` }, thread).catch((e) => console.error(e));
   try { ans = await aiRun(`You are PHD approvals, the bill assistant for PHD Properties (a property manager in Charleston, SC), talking with ${email} in Google Chat about vendor bills, payments, bank balances and rental properties. Today is ${today()}. Use the lookups to answer with facts.
 When they want to see, list, pick, pay or send bills for approval, call show_bills: it posts a card with checkboxes and Pay / Send for approval buttons, and the person taps those to pay. After show_bills, reply with at most one short sentence and don't repeat the bills. You can never pay yourself — only the buttons can.
 ${AI_RULES}`, text, null, ctx); }
   catch (e) { console.error("AI chat:", e); ans = /ANTHROPIC_API_KEY/.test(S((e as Error).message)) ? "AI answers aren't switched on yet (the ANTHROPIC_API_KEY secret isn't saved in Supabase)." : "I couldn't look that up just now: " + S((e as Error).message).slice(0, 160); }
   ans = chatTidy(ans);
-  const head = asked ? `*${asked} asked:* ${text.slice(0, 300)}\n\n` : "";
-  if (ans || !ctx.posted || head) await chatSend(space, { text: head + (ans || (ctx.posted ? "" : "I couldn't find an answer to that.")) }, thread).catch((e) => console.error(e));
+  if (ans || !ctx.posted) await chatSend(space, { text: ans || "I couldn't find an answer to that." }, thread).catch((e) => console.error(e));
 }
 async function apAnswer(id: string, qi: number): Promise<void> {
   const a = await apGet(id); if (!a) return; const q = a.questions[qi]; if (!q) return;
