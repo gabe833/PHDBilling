@@ -2,7 +2,7 @@
 // Its own function on purpose: drawing takes real CPU, and the payments function must never share that budget.
 // It only reads what payments saved for the approval ("apimg:<id>": the key and the card's fields) — no bank details,
 // nothing else — and draws it if the address carries the right random key. GET /functions/v1/chatcard/<id>-<key>.png
-import { cardTree } from "../payments/cardimg.js";
+import { cardTree, CARD_W } from "../payments/cardimg.js";
 
 type Obj = Record<string, any>;
 const SB = Deno.env.get("SUPABASE_URL")!, KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -27,8 +27,8 @@ Deno.serve(async (req) => {
   if (!v || v.k !== m[2] || !v.d) return notFound();
   try {
     const k = await kit();
-    const svg = await k.satori(cardTree(v.d), { width: 900, fonts: k.fonts });
-    const png = new k.Resvg(svg, { fitTo: { mode: "width", value: 1350 } }).render().asPng();
+    const svg = await k.satori(cardTree(v.d), { width: CARD_W, fonts: k.fonts });
+    const png = new k.Resvg(svg, { fitTo: { mode: "width", value: CARD_W * 2 } }).render().asPng();
     return new Response(png, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400, immutable" } });
   } catch (e) { console.error("chatcard:", e); return new Response("couldn't draw it", { status: 500 }); }
 });

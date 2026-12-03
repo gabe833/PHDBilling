@@ -2052,7 +2052,7 @@ function apCardPic(a: Obj): Obj[] {
     if (bs.length) sections.push({ widgets: [{ decoratedText: { text: `<b>${x.vendor}</b> <font color="${GREY}">· ${money(x.amountC)}</font>`, wrapText: true } }, { buttonList: { buttons: bs } }] });
   });
   // one bill waiting on bank details
-  if (one && open && one.state === "needs-bank") sections.push({ widgets: [{ textParagraph: { text: `<font color="${GREY}">${one.vendor} has no bank account in Nickel. I'll post here when they've added it.</font>` } }, { buttonList: { buttons: [btn(one.requested ? "Ask again" : "Request bank details", "ap_bank", { n: 0 }, one.requested ? "outline" : "filled", "mail")] } }] });
+  if (one && open && one.state === "needs-bank") sections.push({ widgets: [{ buttonList: { buttons: [btn(one.requested ? "Ask again for bank details" : "Request bank details", "ap_bank", { n: 0 }, one.requested ? "outline" : "filled", "mail")] } }] });
   // pay from + balance
   if (open && pend.length) {
     const w: Obj[] = [];
@@ -2069,7 +2069,7 @@ function apCardPic(a: Obj): Obj[] {
   if (open && pend.length) acts.push(btn(pend.length === 1 ? `Approve ${money(pendC)}` : `Approve all · ${money(pendC)}`, "ap_all", { v: "approve" }, "filled"), btn(pend.length === 1 ? "Decline" : "Decline all", "ap_all", { v: "decline" }, "text"));
   if (open) acts.push(btn("Ask a question", "ap_ask", {}, "text"));
   if (one && one.invoiceUrl) acts.push(link("Invoice", one.invoiceUrl));
-  if (acts.length) sections.push({ widgets: [{ buttonList: { buttons: acts } }] });
+  sections.push({ widgets: [...(acts.length ? [{ buttonList: { buttons: acts } }] : []), { decoratedText: { startIcon: ICON("lock"), text: `<font color="${GREY}">${pic.foot}</font>`, wrapText: true } }] });
   return [{ cardId: "ap-" + a.id, card: { sections } }];
 }
 const apText = (a: Obj) => `Bill approval: ${a.items.length} bill${a.items.length === 1 ? "" : "s"}, ${money(a.items.reduce((t: number, x: Obj) => t + x.amountC, 0))}`;
