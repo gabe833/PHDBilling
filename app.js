@@ -9067,6 +9067,8 @@ function billStatus(b){
 function billOwnerTag(b){
   if(b.status === "void") return "";
   if(b.recover === "phd") return `<span class="muted">PHD expense</span>`;
+  // already charged on a statement (MagicDoor or an earlier payout): say where, not "not deducted yet"
+  if(b.charged && b.charged.month) return `<span class="muted" title="${esc(b.charged.note || "")}">Charged on ${esc(monthShort(b.charged.month))} payout</span>`;
   if(b.recover === "deduct") return b.deduct && b.deduct.month ? `<span class="muted">From ${esc(monthShort(b.deduct.month))} payout</span>` : `<span class="tag gold">Not deducted yet</span>`;
   if(b.recover === "tenant"){ const it = billTenantItem(b); return it && it.tenantCharge ? `<span class="muted">Tenant pays · on their MagicDoor ledger</span>` : `<span class="tag gold">Tenant pays · not charged yet</span>`; }
   const v = b.invoiceId && invById(b.invoiceId);
