@@ -3074,7 +3074,7 @@ table.tbl.bl-tbl{width:100%;table-layout:auto}
 .up-tbl tr.picked td{background:color-mix(in srgb, var(--accent) 6%, transparent)}
 .up-cardacts{font-size:12px;margin-top:4px;white-space:nowrap}
 .up-cardacts a{color:var(--ink-2,inherit)}
-.up-note{font-style:italic}
+.up-note{max-width:100%;white-space:normal}
 /* Approval cards */
 .apv-c{margin-bottom:12px;padding:0;overflow:hidden}
 .apv-h{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line-2)}
@@ -3084,4 +3084,4 @@ table.tbl.bl-tbl{width:100%;table-layout:auto}
 .apv-r + .apv-r{border-top:1px solid var(--line-2)}
 .apv-r em{display:block;font-style:normal;color:var(--muted);font-size:12px}
 .apv-r a{font-size:12.5px}
-@media (max-width:720px){ .apv-r{grid-template-columns:1fr auto;} .apv-h{flex-direction:column} }
+@media (max-width:720px){ .apv-r{grid-template-columns:1fr auto;} .apv-h{flex-direction:column} .up-tbl td:nth-child(6){grid-column:1 / -1} .up-tbl td:nth-child(1){min-width:0} }
