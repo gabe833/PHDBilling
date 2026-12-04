@@ -19120,6 +19120,79 @@ function unpaidMarkPaid(x){
   else { const p = S.properties.find(y => y.id === x.pid), t = p && p.transactions.find(y => y.id === x.id); if(t){ t.vendorPaid = {date:todayISO(), by:billWho()}; actLog("bills", `Vendor marked paid: ${t.vendor || "Vendor"} ${usd(cents(t.amount))} · ${p.name}`, {pid:p.id}); } }
   commit(); toast(`${x.vendor} marked paid`, true);
 }
+// project bills picked on the Unpaid bills page ("<project id>:<expense id>"), still on the list
+function pjSelKeys(list){ const sel = S.ui.pjSel || {}; return list.filter(x => x.kind === "txn" && sel[x.pid + ":" + x.id] && !pjApWaiting(x.t)).map(x => x.pid + ":" + x.id); }
+const pjApWaiting = t => !!(t && t.approval && ["open", "approving"].includes(t.approval.status));
+// a project bill's Nickel payee: the vendor it's filed under in Nickel, or the one picked / named the same
+function pjPayee(t){
+  const L = typeof nkVendorList === "function" ? nkVendorList() : [];
+  if(t.nickelBill && t.nickelBill.vendorId) return L.find(v => v.id === t.nickelBill.vendorId) || {id:t.nickelBill.vendorId, name:t.nickelBill.vendor || t.vendor, payout:[]};
+  return typeof nkExactVendor === "function" ? nkExactVendor(t.vendor) : null;
+}
+/* Pay project bills through Nickel, or send them to the approver in Google Chat — the same as rental bills (the chat
+   card's Approve pays them; a vendor without a bank account gets the payment-details email from the card). */
+async function pjPaySheet(keys){
+  const sh = $("#sheet");
+  sh.innerHTML = `<div class="sheet-h"><h3>Pay project bills</h3><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div><div class="sheet-b"><p class="muted">Checking Nickel…</p></div>`;
+  $("#shClose").onclick = closeSheet; openPanel();
+  let plan = null, apSt = null;
+  try{ [plan, apSt] = await Promise.all([payCall("nk.plan", {billIds:[]}), payCall("ap.status", {}).catch(() => null)]); }catch(e){ sh.querySelector(".sheet-b").innerHTML = `<div class="pm-banner">${esc(e.message)}</div>`; return; }
+  const rows = keys.map(k => { const [pid, tid] = k.split(":"), p = S.properties.find(y => y.id === pid), t = p && (p.transactions || []).find(y => y.id === tid); if(!t || !pjVendorOpen(t)) return null;
+    const v = pjPayee(t), bank = v && (v.payout || []).find(m => String(m.type).toUpperCase() !== "CHECK");
+    return {k, pid, tid, p, t, v, bank, need:!v ? "vendor" : !bank ? "details" : ""}; }).filter(Boolean);
+  const ready = rows.filter(x => !x.need), blocked = rows.filter(x => x.need);
+  const apTo = apSt && (apSt.approvers || []).find(x => x.ready), apWhy = !apSt || !apSt.chat ? "Google Chat approvals aren't set up (Payments setup)" : !(apSt.approvers || []).length ? "No approver other than you (Payments setup → approvers)" : !apTo ? `${apSt.approvers[0].email} hasn't added the PHD approvals app in Google Chat yet` : "";
+  const apName = apTo ? apTo.email.split("@")[0].replace(/^./, c => c.toUpperCase()) : "";
+  const accts = plan.payFrom || [], a = S.acct || {}, acct = accts.find(x => x.id === a.nickelPayFrom) || accts.find(x => x.isDefault) || accts[0];
+  const totC = ready.reduce((n, x) => n + cents(x.t.amount), 0), toAdd = ready.filter(x => !(x.t.nickelBill && x.t.nickelBill.billId));
+  // a vendor without a bank account still goes on the approval card: the card asks them for their bank details
+  const apRows = rows.filter(x => x.need !== "vendor");
+  const line = x => `<b>${esc(x.t.vendor || "Vendor")}</b><span>${esc(x.p.name)}${x.t.desc ? " · " + esc(x.t.desc) : ""}${x.t.vendorDue && x.t.vendorDue.due ? " · due " + esc(fdateS(x.t.vendorDue.due)) : ""}</span>`;
+  sh.innerHTML = `<div class="sheet-h"><div><h3>Pay project bills</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${ready.length} ready · ${usd(totC)}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+    <div class="sheet-b">
+      ${!plan.canPay ? `<div class="pm-banner">Only people on the payments list can send money (${esc((plan.payers || []).join(", ") || "nobody yet")}).</div>` : ""}
+      <label class="fld"><span>Pay from</span><select id="ppFrom">${accts.map(x => `<option value="${esc(x.id)}" ${acct && x.id === acct.id ? "selected" : ""}>${esc(x.label)}</option>`).join("") || "<option value=''>No account in Nickel</option>"}</select></label>
+      <label class="ps-chk"><input type="checkbox" id="ppDue"> Pay by each bill's due date (Nickel keeps the money until then)</label>
+      ${ready.length ? `<div class="sm-list" style="margin-top:12px">${ready.map(x => `<div class="sm-r np-r"><span></span><div class="sm-t">${line(x)}</div><span class="muted" style="font-size:12px">${esc(String(x.bank.label || "").replace(/^Bank\s*·\s*/i, ""))}</span><b class="num">${usd(cents(x.t.amount))}</b></div>`).join("")}</div>` : ""}
+      ${blocked.length ? `<div class="label" style="margin:14px 0 6px">Not ready yet · ${blocked.length}</div><div class="sm-list">${blocked.map(x => `<div class="sm-r off np-r"><span></span><div class="sm-t">${line(x)}<span>${x.need === "vendor" ? "Pick the vendor from Nickel's list on the expense" : "No bank account in Nickel — PHD doesn't pay by check"}</span></div><b class="num">${usd(cents(x.t.amount))}</b>${x.need === "vendor" ? `<button class="btn sm ghost" data-popen="${esc(x.k)}">Open</button>` : `<button class="btn sm" data-pask="${esc(x.k)}">Send payment-details email</button>`}</div>`).join("")}</div>` : ""}
+      ${apRows.length ? `<div class="nk-how" style="margin-top:12px"><b>Send to ${esc(apName || "an approver")} to approve</b><p class="muted" style="margin:4px 0 0;font-size:12.5px">${apWhy ? esc(apWhy) + "." : `${esc(apName)} gets one card in Google Chat with ${apRows.length === 1 ? "this bill" : `these ${apRows.length} bills`}. Approve pays from the account above${blocked.some(x => x.need === "details") ? "; a vendor without a bank account can be asked for it from the card" : ""}.`}</p></div>` : ""}
+    </div>
+    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button>${apRows.length ? `<button class="btn" id="ppAp" ${apWhy || !plan.canPay || !accts.length || apRows.length > 25 ? "disabled" : ""} title="${esc(apWhy)}">Send to ${esc(apName || "approver")}</button>` : ""}${ready.length ? `<button class="btn primary" id="ppGo" ${!plan.canPay || !accts.length ? "disabled" : ""}>Pay ${usd(totC)} now</button>` : ""}</div>`;
+  $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
+  const again = () => pjPaySheet(keys);
+  sh.querySelectorAll("[data-popen]").forEach(b => b.onclick = () => { const [pid, tid] = b.dataset.popen.split(":"); closeSheet(); go("txns", pid); setTimeout(() => openSheet(tid), 40); });
+  sh.querySelectorAll("[data-pask]").forEach(b => b.onclick = async () => { const x = rows.find(y => y.k === b.dataset.pask); if(!x) return; b.disabled = true;
+    try{ const r = await nkRun("payee.ask", {nickelVendorId:x.v.id}, `Email ${x.v.name} the link to add their bank details`); if(r.ok) toast(r.via === "PHD Billing" ? `PHD Billing will email ${x.v.name} their bank-details link in the next few minutes` : `Nickel emailed its form to ${x.v.name}`, true); }catch(e){ toast(e.message); } again(); });
+  const from = () => $("#ppFrom").value, byDue = () => $("#ppDue").checked;
+  if($("#ppAp")) $("#ppAp").onclick = async () => {
+    if(!confirm(`Send ${apRows.length} project bill${apRows.length === 1 ? "" : "s"} to ${apName} in Google Chat?\n\nWhen ${apName} taps Approve, ${apRows.length === 1 ? "it's" : "they're"} paid right away from ${($("#ppFrom").selectedOptions[0] || {}).textContent || "the account picked"}.`)) return;
+    const bt = $("#ppAp"); bt.disabled = true; bt.textContent = "Sending…";
+    try{
+      // a vendor picked from Nickel's list by name: remember it, so the card files the bill under that vendor
+      apRows.forEach(x => { if(x.v && !(x.t.nickelBill && x.t.nickelBill.billId) && typeof nkRememberVendor === "function") nkRememberVendor(x.t.vendor, x.v); });
+      const r = await payCall("ap.send", {billIds:apRows.map(x => "pj:" + x.pid + ":" + x.tid), payFrom:from(), byDue:byDue(), approver:apTo.email, byName:(typeof Cloud !== "undefined" && Cloud.name) || ""});
+      S.ui.pjSel = {}; persistUi(); closeSheet(); render();
+      toast(`Sent to ${apName} in Google Chat — ${r.bills} bill${r.bills === 1 ? "" : "s"}${(r.skipped || []).length ? ` · not sent: ${r.skipped.join("; ")}` : ""}`, true);
+    }catch(e){ toast(e.message); again(); }
+  };
+  if($("#ppGo")) $("#ppGo").onclick = async () => {
+    const bt = $("#ppGo"); bt.disabled = true;
+    if(from() !== a.nickelPayFrom){ snapshot(); S.acct = Object.assign({}, S.acct || {}, {nickelPayFrom:from()}); commit(); }
+    let paid = 0;
+    try{
+      for(const x of toAdd){
+        const r = await nkRun("txn.bill", {propertyId:x.pid, txnId:x.tid, nickelVendorId:x.v.id, dueDate:(x.t.vendorDue && x.t.vendorDue.due) || todayISO()}, `Add the ${x.v.name} bill (${usd(cents(x.t.amount))}) to Nickel`);
+        if(!r.ok && !r.already){ toast("Stopped. Nothing more was paid."); again(); return; }
+        if(typeof nkRememberVendor === "function") nkRememberVendor(x.t.vendor, x.v);
+      }
+      for(const x of ready){
+        const r = await nkRun("txn.pay", {propertyId:x.pid, txnId:x.tid, payFrom:from(), arrivalDate:byDue() && x.t.vendorDue && x.t.vendorDue.due > todayISO() ? x.t.vendorDue.due : ""}, `Pay ${x.v.name} ${usd(cents(x.t.amount))} (${x.p.name})`);
+        if(!r.ok){ toast(r.error || "Stopped."); break; } paid++;
+      }
+      S.ui.pjSel = {}; persistUi(); closeSheet(); render(); toast(paid ? `${paid} payment${paid === 1 ? "" : "s"} on the way` : "Nothing was paid", true);
+    }catch(e){ toast(e.message); again(); }
+  };
+}
 function pgUnpaid(){
   // rentals: the Bills page is the unpaid list (To pay), so the old Unpaid bills link lands there
   if(S.ui.mode === "pm"){ S.ui.view = "pmBills"; S.ui.billF = "open"; persistUi(); fixActive(); return pgPmBills(); }
@@ -19131,7 +19204,9 @@ function pgUnpaid(){
   const pmSel = list.filter(x => x.kind === "bill" && !x.paying).map(x => x.id), nkOn = typeof nickelOn === "function" && nickelOn();
   const toAdd = list.filter(x => x.kind === "bill" && billNkAddable(x.b)).map(x => x.id);
   actions([...(nkOn && toAdd.length ? [[`Add ${toAdd.length} to Nickel`, () => { if(confirm(`Add ${toAdd.length} unpaid bill${toAdd.length === 1 ? "" : "s"} to Nickel (not paid)? You'll confirm each one in Nickel.`)) billAddToNickel(toAdd); }]] : []),
-    ...(pmSide && nkOn && pmSel.length ? [[`Pay in Nickel (${pmSel.length})`, () => billPaySheet(pmSel), "primary"]] : [])]);
+    ...(pmSide && nkOn && pmSel.length ? [[`Pay in Nickel (${pmSel.length})`, () => billPaySheet(pmSel), "primary"]] : []),
+    // projects: pay through Nickel or send to Google Chat for approval, the same as rental bills
+    ...(!pmSide && nkOn && list.some(x => x.kind === "txn") ? [[pjSelKeys(list).length ? `Pay or send for approval (${pjSelKeys(list).length})` : "Pay or send for approval", () => pjPaySheet(pjSelKeys(list).length ? pjSelKeys(list) : list.filter(x => x.kind === "txn" && !pjApWaiting(x.t)).map(x => x.pid + ":" + x.id)), "primary"]] : [])]);
   const v = $("#view");
   const hero = elm("div", "card pf-hero");
   hero.innerHTML = [["all", "Still to pay", usd(all.reduce((a, x) => a + x.amountC, 0)), `${all.length} bill${all.length === 1 ? "" : "s"}`, ""],
@@ -19151,12 +19226,12 @@ function pgUnpaid(){
   const groups = G === "vendor" ? [...list.reduce((m, x) => m.set(x.vendor, [...(m.get(x.vendor) || []), x]), new Map())] : [["", list]];
   const card = elm("div", "card");
   card.innerHTML = groups.map(([g, xs]) => `${g ? `<div class="up-g"><b>${esc(g)}</b><span>${xs.length} · ${usd(xs.reduce((a, x) => a + x.amountC, 0))}</span></div>` : ""}
-    <div class="tbl-wrap"><table class="tbl up-tbl"><thead><tr><th>Vendor</th><th>For</th><th>Property</th><th>Due</th><th class="r">Amount</th><th></th></tr></thead><tbody>
-    ${xs.map((x, i) => `<tr data-ui="${esc(x.kind + ":" + x.id)}">
+    <div class="tbl-wrap"><table class="tbl up-tbl"><thead><tr>${!pmSide ? `<th style="width:28px"></th>` : ""}<th>Vendor</th><th>For</th><th>Property</th><th>Due</th><th class="r">Amount</th><th></th></tr></thead><tbody>
+    ${xs.map((x, i) => `<tr data-ui="${esc(x.kind + ":" + x.id)}">${!pmSide ? `<td>${x.kind === "txn" && !pjApWaiting(x.t) ? `<input type="checkbox" data-usel ${(S.ui.pjSel || {})[x.pid + ":" + x.id] ? "checked" : ""} aria-label="Pick">` : ""}</td>` : ""}
       <td><div class="item-t">${esc(x.vendor)}${x.kind === "bill" && billDupOf(x.b) ? ` <span class="tag gold" title="Same vendor, rental, amount and date as another bill">possible duplicate</span>` : ""}${x.file ? ` <a class="att" href="${esc(x.file)}" target="_blank" rel="noopener" data-nos title="Open the invoice">${icon("clip")}</a>` : ""}</div>${x.note ? `<div class="up-note">${icon("card")} ${esc(x.note)}</div>` : ""}</td>
       <td><div class="item-s" style="margin:0">${esc(x.what || "—")}</div><div class="item-s">${x.date ? "Billed " + esc(fdateS(x.date)) : ""}</div></td>
       <td><span class="item-s" style="display:inline">${esc(x.where)}</span></td>
-      <td>${x.due ? `<span class="${x.late ? "up-late" : x.soon ? "up-soon" : ""}">${esc(fdateS(x.due))}${x.late ? " · late" : ""}</span>` : `<span class="muted">—</span>`}${x.nickel ? `<div class="item-s">${esc(x.nickel)}</div>` : ""}</td>
+      <td>${x.due ? `<span class="${x.late ? "up-late" : x.soon ? "up-soon" : ""}">${esc(fdateS(x.due))}${x.late ? " · late" : ""}</span>` : `<span class="muted">—</span>`}${x.nickel ? `<div class="item-s">${esc(x.nickel)}</div>` : ""}${x.kind === "txn" && pjApWaiting(x.t) ? `<div class="item-s"><span class="tag grey">Waiting for approval in Chat</span></div>` : ""}</td>
       <td class="r num"><b>${usd(x.amountC)}</b></td>
       <td class="act up-act">${!x.nickel && !x.paying && typeof nickelOn === "function" && nickelOn() ? `<button class="btn sm" data-unk>Add to Nickel</button>` : ""}<button class="btn sm" data-uo>Open</button>${x.paying ? "" : `<button class="btn sm ghost" data-up>Mark paid</button>`}</td></tr>`).join("")}
     </tbody></table></div>`).join("");
@@ -19167,6 +19242,7 @@ function pgUnpaid(){
     const o = tr.querySelector("[data-uo]"); if(o) o.onclick = e => { e.stopPropagation(); if(x.kind === "bill"){ billSheet(x.id); } else { go("txns", x.pid); setTimeout(() => openSheet(x.id), 40); } };
     const pd = tr.querySelector("[data-up]"); if(pd) pd.onclick = e => { e.stopPropagation(); if(confirm(`Mark ${x.vendor} ${usd(x.amountC)} as paid?`)) unpaidMarkPaid(x); };
     const nk = tr.querySelector("[data-unk]"); if(nk) nk.onclick = async e => { e.stopPropagation(); nk.disabled = true; if(x.kind === "bill") await billAddToNickel([x.id]); else await txnAddToNickel(x.pid, x.id); };
+    const cb = tr.querySelector("[data-usel]"); if(cb){ cb.onclick = e => e.stopPropagation(); cb.onchange = () => { S.ui.pjSel = Object.assign({}, S.ui.pjSel || {}); if(cb.checked) S.ui.pjSel[x.pid + ":" + x.id] = 1; else delete S.ui.pjSel[x.pid + ":" + x.id]; render(); }; }
   });
 }
 
