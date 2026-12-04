@@ -3682,10 +3682,10 @@ async function inboxFetch(url, opt, ms){
     throw e;
   } finally { if(t) clearTimeout(t); }
 }
-async function inboxGet(params){
+async function inboxGet(params, ms){
   const c = inboxConn(); if(!c) throw new Error("Not connected");
   const q = new URLSearchParams(Object.assign({token:c.token}, params || {}));
-  const j = await inboxFetch(c.url + (c.url.includes("?") ? "&" : "?") + q.toString(), {method:"GET"}, 30000);
+  const j = await inboxFetch(c.url + (c.url.includes("?") ? "&" : "?") + q.toString(), {method:"GET"}, ms || 30000);
   if(!j.ok) throw new Error(j.error === "unauthorized" ? "The inbox key was not accepted — paste it again from the script log" : (j.error || "Inbox error"));
   return j;
 }
@@ -3732,11 +3732,35 @@ async function ibAuditLoad(){
   IBX.busy = true; IBX.err = ""; ibAuditDraw();
   try{
     await inboxSyncConfig(true).catch(() => {});
-    const j = await inboxGet({action:"audit", days:String(IBX.days)});
+    // reading a month of Gmail (every message's attachments) can take Google a couple of minutes; Apps Script allows up to 6
+    const j = await inboxGet({action:"audit", days:String(IBX.days)}, IBX.days > 14 ? 300000 : 120000);
     if(!j || j.ok === false) throw new Error((j && j.error) || "The inbox script didn't answer");
-    IBX.data = j;
+    ibAuditTidy(j); IBX.data = j;
   }catch(e){ IBX.err = /unknown action/i.test(e.message) ? "The receipt inbox script needs updating first (see the note on the Receipt inbox page)." : e.message; }
   IBX.busy = false; ibAuditDraw();
+}
+/* What Check Gmail lists, made accurate on our side:
+   - "known vendor" also when the sender's NAME is one of our vendors (they bill through Joist, Housecall Pro,
+     QuickBooks, Service Autopilot…, so the address is the app's, not theirs)
+   - Nickel's own notices and appointment reminders aren't bills: they go with the "didn't look like bills" count
+   - a bill already in the console (same vendor and invoice number or amount in the subject) shows as in the console */
+const IB_NOT_BILL = /(wants to pay you via nickel|visit reminder|appointment (reminder|confirm)|is on (the|their) way|scheduled for|rate (us|your)|review us|newsletter)/i;
+function ibAuditTidy(j){
+  const norm = v => String(v || "").toLowerCase().replace(/\b(llc|inc|co|company|services?|lawn care|heating and air)\b/g, "").replace(/[^a-z0-9]/g, "");
+  let names = [];
+  try{ names = nkVendorList().map(v => v.name).concat(pmVendors().map(v => v.name), billList().map(b => b.vendor)).map(norm).filter(n => n.length >= 4); }catch(e){}
+  const known = it => { const n = norm(it.name), sb = norm(String(it.subject || "").replace(/^(re|fwd?):\s*/i, "")); return names.some(v => n.includes(v) || v.includes(n) && n.length >= 4 || sb.includes(v)); };
+  const nums = s => (String(s || "").match(/\b\d{2,}\b/g) || []);
+  const amt = s => { const m = String(s || "").match(/\$\s?([\d,]+\.\d{2})/); return m ? cents(m[1].replace(/,/g, "")) : 0; };
+  const inConsole = it => { const vn = norm(it.name), ns = nums(it.subject), a = amt(it.subject);
+    return billList().find(b => b.status !== "void" && (norm(b.vendor).includes(vn) || vn.includes(norm(b.vendor))) && norm(b.vendor).length >= 4 &&
+      ((b.billNo && ns.includes(String(b.billNo).trim())) || (a && cents(b.amount) === a))); };
+  (j.items || []).forEach(it => {
+    if(!it.known && known(it)) it.known = true;
+    if((it.status === "missing" || it.status === "skipped") && IB_NOT_BILL.test(it.subject || "")){ it.status = "other"; j.other = (j.other || 0) + 1; }
+    else if(it.status === "missing" || it.status === "skipped"){ const b = inConsole(it); if(b){ it.status = "in"; it.inBill = b.id; } }
+  });
+  j.items = (j.items || []).filter(it => it.status !== "other");
 }
 function ibAuditOpen(){ IBX.sel = new Set(); openPanel(); ibAuditDraw(); ibAuditLoad(); }
 function ibAuditDraw(){
