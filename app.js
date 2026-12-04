@@ -22304,15 +22304,21 @@ function rcMdWhy(m, row, prop){
 
   // 1 · rent: MagicDoor's statement counts payments by the day they arrived; its tenant ledger says which month they paid
   const leases = (S.md.leases || []).filter(l => l.propertyId === mp && (!x.unit || !l.unitId || l.unitId === x.unit.id || !shared));
-  const lm = mm => leases.reduce((a, l) => { const o = (l.months || {})[mm]; if(o){ a.paid += cents(o.paid); a.pays.push(...(o.pays || [])); } return a; }, {paid:0, pays:[]});
-  const L0 = lm(m), stRent = cents(st.rentIn), rentD = c.recv - stRent;
+  // what MagicDoor's ledger applied to a month's rent: its allocation of every payment (oldest charge first), so rent paid
+  // ahead in an earlier month counts for the month it paid (16 Duncan: Oct 23 and Nov 1 payments covered December)
+  const lm = mm => leases.reduce((a, l) => {
+    if(Array.isArray(l.alloc) && l.alloc.length){ l.alloc.forEach(([d, , parts]) => (parts || []).forEach(([pm2, k, cC]) => { if(pm2 === mm && k === "rent" && cC){ a.paid += Number(cC) || 0; a.pays.push([d, (Number(cC) || 0) / 100]); } })); }
+    else { const o = (l.months || {})[mm]; if(o){ a.paid += cents(o.paid); a.pays.push(...(o.pays || [])); } }
+    return a; }, {paid:0, pays:[]});
+  const merge = P => { const g = {}; P.forEach(([d, a]) => { g[d] = (g[d] || 0) + cents(a); }); return Object.entries(g).sort().map(([d, aC]) => [d, aC / 100]); };
+  const L0 = lm(m); L0.pays = merge(L0.pays); const stRent = cents(st.rentIn), rentD = c.recv - stRent;
   if(Math.abs(rentD) > 1){
     const m0 = m + "-01", early = L0.pays.filter(([d]) => d < m0), early$ = early.reduce((a, p) => a + cents(p[1]), 0);
-    const nextPays = lm(PMCore.monthAdd(m, 1)).pays.filter(([d]) => d.slice(0, 7) === m), prevPays = lm(PMCore.monthAdd(m, -1)).pays.filter(([d]) => d.slice(0, 7) === m);
+    const nextPays = merge(lm(PMCore.monthAdd(m, 1)).pays.filter(([d]) => d.slice(0, 7) === m)), prevPays = merge(lm(PMCore.monthAdd(m, -1)).pays.filter(([d]) => d.slice(0, 7) === m));
     const list = P => P.map(([d, a]) => `${fd(d)} ${usd(cents(a))}`).join(", ");
     const rentRight = Math.abs(L0.paid - c.recv) <= 1;
     if(rentRight) add({k:"rent", label:"Rent", conC:c.recv, mdC:stRent, diffC:rentD, kind:"timing",
-      why:`Both say ${usd(c.recv)} was paid toward ${monthLabel(m)}'s rent. MagicDoor's statement puts a payment in the month it arrived${early.length ? `, so ${usd(early$)} paid early (${list(early)}) is on ${monthLabel(PMCore.monthAdd(m, -1))}'s statement` : ""}${nextPays.length ? `; ${list(nextPays)} paid now for next month is on this one` : ""}${prevPays.length ? `; ${list(prevPays)} paid now for last month is on this one` : ""}.`});
+      why:`Both say ${usd(c.recv)} was paid toward ${monthLabel(m)}'s rent. MagicDoor's statement puts a payment in the month it arrived${early.length ? `, so ${usd(early$)} paid ahead (${list(early)}) is on ${early.every(([d]) => d.slice(0, 7) === PMCore.monthAdd(m, -1)) ? monthLabel(PMCore.monthAdd(m, -1)) + "'s statement" : "earlier months' statements"}` : ""}${nextPays.length ? `; ${list(nextPays)} paid now for next month is on this one` : ""}${prevPays.length ? `; ${list(prevPays)} paid now for last month is on this one` : ""}.`});
     else {
       const can = !row.locked && !row.paidOut && open !== null;
       add({k:"rent", label:"Rent", conC:c.recv, mdC:stRent, diffC:rentD, kind:"fix",
