@@ -10096,19 +10096,22 @@ async function apSendSheet(items, title){
       ${apWhy ? `<div class="pm-banner">${esc(apWhy)}.</div>` : ""}
       <label class="fld"><span>Pay from (when approved)</span><select id="asFrom">${accts.map(x => `<option value="${esc(x.id)}" ${acct && x.id === acct.id ? "selected" : ""}>${esc(x.label)}</option>`).join("") || "<option value=''>No account in Nickel</option>"}</select></label>
       <label class="ps-chk"><input type="checkbox" id="asDue"> Pay by each bill's due date (Nickel keeps the money until then)</label>
-      <div class="sm-list" style="margin-top:12px">${L.map(x => `<div class="sm-r np-r"><span></span><div class="sm-t"><b>${esc(x.where)}</b><span>${esc(x.side)}${x.what ? " · " + esc(x.what) : ""}${x.due ? " · due " + esc(fdateS(x.due)) : ""}</span></div><span></span><b class="num">${usd(x.amountC)}</b></div>`).join("")}</div>
+      <div class="sm-list" style="margin-top:12px">${L.map((x, i) => `<label class="sm-r np-r" style="cursor:pointer"><input type="checkbox" data-asi="${i}" checked><div class="sm-t"><b>${esc(x.vendor ? x.vendor + " · " + x.where : x.where)}</b><span>${esc(x.side)}${x.what ? " · " + esc(x.what) : ""}${x.due ? " · due " + esc(fdateS(x.due)) : ""}</span></div><span></span><b class="num">${usd(x.amountC)}</b></label>`).join("")}</div>
       ${items.length > 25 ? `<p class="help">Up to 25 bills per card — the 25 due soonest are sent; send the rest after.</p>` : ""}
       <div class="nk-how" style="margin-top:12px"><b>What happens</b><p class="muted" style="margin:4px 0 0;font-size:12.5px">${esc(apName)} gets one card in Google Chat with ${L.length === 1 ? "this bill" : `all ${L.length} bills`} — rental and project. Any not in Nickel yet are added first. Approve pays right away from the account above. If the vendor has no bank account in Nickel, the card says so and can email them the bank-details link.</p></div>
     </div>
     <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn primary" id="asGo" ${apWhy || !plan.canPay || !accts.length ? "disabled" : ""}>Send ${usd(totC)} to ${esc(apName)}</button></div>`;
   $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
+  sh.querySelectorAll("[data-asi]").forEach(c => c.onchange = () => { const k = L.filter((x, i) => { const y = sh.querySelector(`[data-asi="${i}"]`); return !y || y.checked; }); const b2 = $("#asGo"); if(b2){ b2.textContent = `Send ${usd(k.reduce((n, x) => n + x.amountC, 0))} to ${apName}`; b2.disabled = !k.length || !!apWhy || !plan.canPay || !accts.length; } });
   $("#asGo").onclick = async () => {
     const bt = $("#asGo"); bt.disabled = true; bt.textContent = "Sending…";
     try{
       // a project vendor matched to Nickel by name: remember it so the bill is filed under that vendor
       L.filter(x => x.t && !(x.t.nickelBill && x.t.nickelBill.billId)).forEach(x => { const nv = pjPayee(x.t); if(nv && typeof nkRememberVendor === "function") nkRememberVendor(x.t.vendor, nv); });
-      const r = await payCall("ap.send", {billIds:L.map(x => x.key), payFrom:$("#asFrom").value, byDue:$("#asDue").checked, approver:apTo.email, byName:(typeof Cloud !== "undefined" && Cloud.name) || ""});
-      closeSheet(); render();
+      const keep = L.filter((x, i) => { const c = sh.querySelector(`[data-asi="${i}"]`); return !c || c.checked; });
+      if(!keep.length){ toast("Tick at least one bill"); bt.disabled = false; bt.textContent = `Send ${usd(totC)} to ${apName}`; return; }
+      const r = await payCall("ap.send", {billIds:keep.map(x => x.key), payFrom:$("#asFrom").value, byDue:$("#asDue").checked, approver:apTo.email, byName:(typeof Cloud !== "undefined" && Cloud.name) || ""});
+      S.ui.upSel = {}; closeSheet(); render(); if(typeof apvRefresh === "function") apvRefresh();
       toast(`Sent to ${apName} in Google Chat — ${r.bills} bill${r.bills === 1 ? "" : "s"}${(r.skipped || []).length ? ` · not sent: ${r.skipped.join("; ")}` : ""}`, true);
     }catch(e){ toast(e.message); bt.disabled = false; bt.textContent = `Send ${usd(totC)} to ${apName}`; }
   };
@@ -10642,6 +10645,15 @@ const pjVendorOpen = t => !!(t && t.vendorDue && !t.vendorPaid && !(t.nickelPay 
 function pjVendorDueBlock(p, t){
   const box = elm("div", "pj-vdue"), live = () => (P().transactions || []).find(x => x.id === t.id);
   const reopen = () => { closeSheet(); render(); setTimeout(() => openSheet(t.id), 30); };
+  if(pjVendorOpen(t) && pjApWaiting(t)){
+    // on an approval card in Google Chat: say so, with Withdraw and Post again right here
+    const key = "pj:" + ((p && p.id) || (P() || {}).id) + ":" + t.id, note = elm("div", "pm-banner", `<b>On an approval card in Google Chat</b> · sent ${esc(fdateS(String(t.approval.at || "").slice(0, 10)))}<span class="pj-vdue-a"><button type="button" class="btn sm" data-ars>Post card again</button><button type="button" class="btn sm ghost" data-awd>Withdraw</button><button type="button" class="btn sm ghost" data-aall>All cards</button></span>`);
+    box.appendChild(note);
+    const card = async () => { await apvLoad(true); return (apvFor(key) || {}).a || (APV.list || []).find(a => a.id === t.approval.id); };
+    note.querySelector("[data-ars]").onclick = async () => { const a = await card(); if(a) apvResend(a); else toast("Couldn't find the card"); };
+    note.querySelector("[data-awd]").onclick = async () => { const a = await card(); if(a){ await apvWithdraw(a, [key]); reopen(); } else toast("Couldn't find the card"); };
+    note.querySelector("[data-aall]").onclick = () => { closeSheet(); go("approvals"); };
+  }
   if(pjVendorOpen(t)){
     const v = t.vendorDue, late = v.due && v.due < todayISO();
     box.innerHTML = `<div class="pm-banner ${late ? "late" : ""}"><b>${esc(t.vendor || "The vendor")} hasn't been paid yet</b>${v.due ? ` · due ${esc(fdateS(v.due))}${late ? " (past due)" : ""}` : ""}${v.note ? ` · <i>${esc(v.note)}</i>` : ""}
@@ -14064,7 +14076,7 @@ function todayPm(v){
 function sideNow(){ return S.ui && S.ui.mode === "pm" ? "pm" : "projects"; }
 const sideName = k => k === "pm" ? "Property management" : "Projects";
 /* Shared pages show only the side you're on (Projects or Property management); PM_VIEWS are rentals-only. */
-const SHARED_VIEWS = new Set(["owners","inbox","team","payments","today","connections","unpaid","activity","help"]);
+const SHARED_VIEWS = new Set(["owners","inbox","team","payments","today","connections","unpaid","approvals","activity","help"]);
 const PM_VIEWS = new Set(["payouts","money","recover","pmBills","pmInvoices","pmStatements","pmVendors","pmPaySetup","pmHome","pmPays","pmAlerts","pmMonth","pmRecon","pmProps","pmProperty","pmDeposits","pmIncome","pmSettings","pmMd"]);
 const PM_RR = new Set(["pmHome","pmPays","pmAlerts","pmMonth","pmRecon","pmProps","pmProperty","pmDeposits","pmIncome","pmSettings","pmMd"]);   // Rent & reporting
 function setMode(mode){
@@ -14093,10 +14105,14 @@ function navMk(n, cur){
   };
 }
 const navBadge = (t, kind, title) => t === "" || t == null || t === 0 ? null : `<i class="badge${kind === "alert" ? " alert" : ""}"${kind === "gold" ? ' style="color:var(--gold)"' : kind === "goldfill" ? ' style="background:var(--gold);color:#fff"' : ""}${title ? ` title="${esc(title)}"` : ""}>${t}</i>`;
+// cards waiting in Google Chat (from the last load of the approvals list)
+function navApBadge(){
+  if(!APV.list && !APV.busy && !APV.tried && (typeof payOnline !== "function" || payOnline())){ APV.tried = true; setTimeout(() => apvLoad().then(() => { try{ renderNav(); }catch(e){} }), 1500); }
+  const n = (APV.list || []).filter(a => a.status === "open" && !a.expired).length; return n ? navBadge(n, null, `${n} card${n === 1 ? "" : "s"} waiting in Google Chat`) : null; }
 function navMoney(n, mk){
   n.appendChild(elm("div","nav-head","Money"));
   if(S.ui.mode === "pm"){ const fb = typeof finNavBadge === "function" ? finNavBadge() : null; mk("money", "Cash &amp; payouts", "card", fb, null, b => b.dataset.fin = "1"); }
-  if(S.ui.mode !== "pm"){ const u = unpaidAll(sideNow()), late = u.filter(x => x.late).length; mk("unpaid", "Unpaid bills", "receipt", u.length ? navBadge(u.length, late ? "alert" : null, late ? `${late} past due` : "Vendors still to pay") : null); }
+  if(S.ui.mode !== "pm"){ const u = unpaidAll(sideNow()), late = u.filter(x => x.late).length; mk("unpaid", "Unpaid bills", "receipt", u.length ? navBadge(u.length, late ? "alert" : null, late ? `${late} past due` : "Vendors still to pay") : null); mk("approvals", "Approval cards", "check", navApBadge()); }
   if(S.ui.mode === "pm"){
     const nOpen = billList().filter(b => b.status === "open").length, nInv = billList().filter(b => b.status !== "void" && b.recover === "invoice" && !b.invoiceId).length + invList().filter(x => x.status === "sent" && invTotals(x).dueC > 0).length;
     { const u = billList().filter(b => b.status === "open"), late = u.filter(b => b.due && b.due < todayISO()).length; mk("pmBills", "Bills", "receipt", u.length ? navBadge(u.length, late ? "alert" : null, late ? `${late} past due · ${u.length} to pay` : `${u.length} to pay`) : null, () => { S.ui.billF = "open"; go("pmBills"); }); } void nOpen;
@@ -19236,58 +19252,157 @@ async function pjPaySheet(keys){
     }catch(e){ toast(e.message); again(); }
   };
 }
+/* ---------- approval cards (Google Chat) — what's on each, so every page can show it and act on it ---------- */
+const APV = {list:null, at:0, busy:false, err:""};
+async function apvLoad(force){
+  if(APV.busy || (!force && APV.list && Date.now() - APV.at < 45000)) return APV.list;
+  if(typeof payOnline === "function" && !payOnline()) return null;
+  APV.busy = true;
+  try{ const r = await payCall("ap.list", {}); APV.list = r.approvals || []; APV.at = Date.now(); APV.err = ""; }catch(e){ APV.err = e.message; }
+  APV.busy = false; return APV.list;
+}
+function apvRefresh(){ apvLoad(true).then(() => { if(["unpaid", "approvals"].includes(S.ui.view)) render(); }); }
+// a bill's place on a card: the card and the bill's line on it (rental id, or "pj:<project>:<expense>")
+function apvFor(key){
+  for(const a of APV.list || []){ if(a.status !== "open" || a.expired) continue; const x = (a.items || []).find(y => y.billId === key && ["pending", "approving", "needs-bank", "nickel-approval"].includes(y.state)); if(x) return {a, x}; }
+  return null;
+}
+const apvWho = a => String(a.approver || "").split("@")[0].replace(/^./, c => c.toUpperCase()) || "the approver";
+async function apvWithdraw(a, keys){
+  const n = keys && keys.length ? keys.length : (a.items || []).filter(x => ["pending", "needs-bank"].includes(x.state)).length;
+  if(!confirm(keys && keys.length ? `Take ${n === 1 ? "this bill" : n + " bills"} off the card in Google Chat? ${n === 1 ? "It stays" : "They stay"} unpaid and can be sent again.` : `Withdraw this card in Google Chat? Its ${n} bill${n === 1 ? "" : "s"} stay unpaid and can be sent again.`)) return;
+  try{ await payCall("ap.cancel", {id:a.id, billIds:keys || []}); toast(keys && keys.length ? "Taken off the card" : "Card withdrawn", true); }catch(e){ toast(e.message); }
+  apvRefresh();
+}
+async function apvResend(a){
+  if(!confirm(`Post this card again in the approvals space? The old card is deleted and the new one gets 3 more days.`)) return;
+  try{ await payCall("ap.resend", {id:a.id}); toast("Card posted again in Google Chat", true); }catch(e){ toast(e.message); }
+  apvRefresh();
+}
+
+/* =====================================================================
+   UNPAID BILLS — one page, the same on both sides: every vendor still to pay (rental bills, project bills, or both),
+   ticked and sent for approval, paid, added to Nickel or marked paid in one go; each bill shows whether it's on a
+   Google Chat card, with Withdraw and Post again right there.
+   ===================================================================== */
 function pgUnpaid(){
-  // rentals: the Bills page is the unpaid list (To pay), so the old Unpaid bills link lands there
-  if(S.ui.mode === "pm"){ S.ui.view = "pmBills"; S.ui.billF = "open"; persistUi(); fixActive(); return pgPmBills(); }
-  const pmSide = S.ui.mode === "pm", all = unpaidAll(sideNow()), G = S.ui.upG || "due", F = ["all", "late", "nickel"].includes(S.ui.upF) ? S.ui.upF : "all";
-  const list = all.filter(x => F === "all" || (F === "late" && x.late) || (F === "nickel" && !x.nickel));
-  const tot = list.reduce((a, x) => a + x.amountC, 0), late = all.filter(x => x.late), soon = all.filter(x => x.soon);
-  $("#pgCrumb").textContent = sideName(sideNow()); $("#pgTitle").textContent = pmSide ? "Unpaid bills · rentals" : "Unpaid bills · projects";
-  $("#pgSub").textContent = all.length ? `${all.length} to pay · ${usd(all.reduce((a, x) => a + x.amountC, 0))}` : "Every vendor is paid";
-  const pmSel = list.filter(x => x.kind === "bill" && !x.paying).map(x => x.id), nkOn = typeof nickelOn === "function" && nickelOn();
-  const toAdd = list.filter(x => x.kind === "bill" && billNkAddable(x.b)).map(x => x.id);
-  actions([...(nkOn && toAdd.length ? [[`Add ${toAdd.length} to Nickel`, () => { if(confirm(`Add ${toAdd.length} unpaid bill${toAdd.length === 1 ? "" : "s"} to Nickel (not paid)? You'll confirm each one in Nickel.`)) billAddToNickel(toAdd); }]] : []),
-    ...(pmSide && nkOn && pmSel.length ? [[`Pay in Nickel (${pmSel.length})`, () => billPaySheet(pmSel), "primary"]] : []),
-    // projects: pay through Nickel or send to Google Chat for approval, the same as rental bills
-    ...(!pmSide && nkOn && list.some(x => x.kind === "txn") ? [[pjSelKeys(list).length ? `Pay or send for approval (${pjSelKeys(list).length})` : "Pay or send for approval", () => pjPaySheet(pjSelKeys(list).length ? pjSelKeys(list) : list.filter(x => x.kind === "txn" && !pjApWaiting(x.t)).map(x => x.pid + ":" + x.id)), "primary"]] : [])]);
+  const sc = ["rent", "proj", "both"].includes(S.ui.upScope) ? S.ui.upScope : (S.ui.mode === "pm" ? "rent" : "proj");
+  if(!APV.list && !APV.busy) apvRefresh();
+  const all = unpaidAll(sc === "rent" ? "pm" : sc === "proj" ? "projects" : "both").map(x => Object.assign(x, {key:x.kind === "bill" ? x.id : "pj:" + x.pid + ":" + x.id}));
+  all.forEach(x => { x.card = apvFor(x.key); x.waiting = !!x.card || (x.kind === "bill" ? !!(x.b.approval && ["open", "approving"].includes(x.b.approval.status)) && !APV.list : !!(x.t && pjApWaiting(x.t)) && !APV.list); });
+  const G = S.ui.upG || "due", F = ["all", "late", "nickel", "waiting", "ready"].includes(S.ui.upF) ? S.ui.upF : "all";
+  const list = all.filter(x => F === "all" || (F === "late" && x.late) || (F === "nickel" && !x.nickel) || (F === "waiting" && x.waiting) || (F === "ready" && !x.waiting && !x.paying));
+  const late = all.filter(x => x.late), soon = all.filter(x => x.soon), wait = all.filter(x => x.waiting);
+  const sel = S.ui.upSel = S.ui.upSel || {}, picked = list.filter(x => sel[x.key] && !x.waiting && !x.paying);
+  const nkOn = typeof nickelOn === "function" && nickelOn(), scName = {rent:"rentals", proj:"projects", both:"rentals and projects"}[sc];
+  $("#pgCrumb").textContent = "Bills"; $("#pgTitle").textContent = "Unpaid bills";
+  $("#pgSub").textContent = all.length ? `${all.length} to pay · ${usd(all.reduce((n, x) => n + x.amountC, 0))} · ${scName}` : `Every vendor is paid · ${scName}`;
+  actions([["Approval cards", () => go("approvals"), "ghost"], ...(nkOn ? [["Send bills for approval", () => apSendSheet(all.filter(x => !x.waiting && !x.paying).map(unpApItem), `Unpaid ${scName}`), "primary"]] : [])]);
   const v = $("#view");
   const hero = elm("div", "card pf-hero");
-  hero.innerHTML = [["all", "Still to pay", usd(all.reduce((a, x) => a + x.amountC, 0)), `${all.length} bill${all.length === 1 ? "" : "s"}`, ""],
-    ["late", "Past due", usd(late.reduce((a, x) => a + x.amountC, 0)), late.length ? `${late.length} bill${late.length === 1 ? "" : "s"} — pay these first` : "Nothing late", late.length ? "color:var(--red)" : ""],
-    ["all", "Due in 7 days", usd(soon.reduce((a, x) => a + x.amountC, 0)), `${soon.length} bill${soon.length === 1 ? "" : "s"}`, soon.length ? "color:var(--gold)" : ""],
-    ["nickel", "Not in Nickel yet", String(all.filter(x => !x.nickel).length), "add them to pay through Nickel", ""]]
+  hero.innerHTML = [["all", "Still to pay", usd(all.reduce((n, x) => n + x.amountC, 0)), `${all.length} bill${all.length === 1 ? "" : "s"}`, ""],
+    ["late", "Past due", usd(late.reduce((n, x) => n + x.amountC, 0)), late.length ? `${late.length} bill${late.length === 1 ? "" : "s"} — pay these first` : "Nothing late", late.length ? "color:var(--red)" : ""],
+    ["all", "Due in 7 days", usd(soon.reduce((n, x) => n + x.amountC, 0)), `${soon.length} bill${soon.length === 1 ? "" : "s"}`, soon.length ? "color:var(--gold)" : ""],
+    ["waiting", "Waiting for approval", usd(wait.reduce((n, x) => n + x.amountC, 0)), wait.length ? `${wait.length} bill${wait.length === 1 ? "" : "s"} on cards in Google Chat` : "No cards waiting", ""]]
     .map(([f, l, n, s2, st]) => `<div class="pf-cell" data-uf2="${f}" style="cursor:pointer"><div class="label">${l}</div><div class="pf-v"${st ? ` style="${st}"` : ""}>${n}</div><div class="pf-note">${s2}</div></div>`).join("");
   v.appendChild(hero);
   hero.querySelectorAll("[data-uf2]").forEach(c => c.onclick = () => { S.ui.upF = c.dataset.uf2; persistUi(); render(); });
   const bar = elm("div", "act-bar");
-  bar.innerHTML = `<div class="sc-seg">${[["all", "All"], ["late", "Past due"], ["nickel", "Not in Nickel"]].map(([k, l]) => `<button data-uf="${k}" class="${F === k ? "on" : ""}">${l}</button>`).join("")}</div>
+  bar.innerHTML = `<div class="sc-seg">${[["rent", "Rentals"], ["proj", "Projects"], ["both", "Both"]].map(([k, l]) => `<button data-usc="${k}" class="${sc === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="sc-seg">${[["all", "All"], ["ready", "Not sent yet"], ["waiting", "Waiting for approval"], ["late", "Past due"], ["nickel", "Not in Nickel"]].map(([k, l]) => `<button data-uf="${k}" class="${F === k ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="sc-seg">${[["due", "By due date"], ["vendor", "By vendor"]].map(([k, l]) => `<button data-ug="${k}" class="${G === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
   v.appendChild(bar);
+  bar.querySelectorAll("[data-usc]").forEach(b => b.onclick = () => { S.ui.upScope = b.dataset.usc; S.ui.upSel = {}; persistUi(); render(); });
   bar.querySelectorAll("[data-uf]").forEach(b => b.onclick = () => { S.ui.upF = b.dataset.uf; persistUi(); render(); });
   bar.querySelectorAll("[data-ug]").forEach(b => b.onclick = () => { S.ui.upG = b.dataset.ug; persistUi(); render(); });
-  if(!list.length){ v.appendChild(elm("div", "card", `<div class="empty"><b>${all.length ? "Nothing in this filter" : "All caught up"}</b><p class="muted">${pmSide ? "Rental vendor bills still to pay — from the receipt inbox or the Bills page — collect here." : "Project expenses marked “vendor still needs to be paid” collect here."}</p></div>`)); return; }
-  const groups = G === "vendor" ? [...list.reduce((m, x) => m.set(x.vendor, [...(m.get(x.vendor) || []), x]), new Map())] : [["", list]];
-  const card = elm("div", "card");
-  card.innerHTML = groups.map(([g, xs]) => `${g ? `<div class="up-g"><b>${esc(g)}</b><span>${xs.length} · ${usd(xs.reduce((a, x) => a + x.amountC, 0))}</span></div>` : ""}
-    <div class="tbl-wrap"><table class="tbl up-tbl"><thead><tr>${!pmSide ? `<th style="width:28px"></th>` : ""}<th>Vendor</th><th>For</th><th>Property</th><th>Due</th><th class="r">Amount</th><th></th></tr></thead><tbody>
-    ${xs.map((x, i) => `<tr data-ui="${esc(x.kind + ":" + x.id)}">${!pmSide ? `<td>${x.kind === "txn" && !pjApWaiting(x.t) ? `<input type="checkbox" data-usel ${(S.ui.pjSel || {})[x.pid + ":" + x.id] ? "checked" : ""} aria-label="Pick">` : ""}</td>` : ""}
-      <td><div class="item-t">${esc(x.vendor)}${x.kind === "bill" && billDupOf(x.b) ? ` <span class="tag gold" title="Same vendor, rental, amount and date as another bill">possible duplicate</span>` : ""}${x.file ? ` <a class="att" href="${esc(x.file)}" target="_blank" rel="noopener" data-nos title="Open the invoice">${icon("clip")}</a>` : ""}</div>${x.note ? `<div class="up-note">${icon("card")} ${esc(x.note)}</div>` : ""}</td>
-      <td><div class="item-s" style="margin:0">${esc(x.what || "—")}</div><div class="item-s">${x.date ? "Billed " + esc(fdateS(x.date)) : ""}</div></td>
-      <td><span class="item-s" style="display:inline">${esc(x.where)}</span></td>
-      <td>${x.due ? `<span class="${x.late ? "up-late" : x.soon ? "up-soon" : ""}">${esc(fdateS(x.due))}${x.late ? " · late" : ""}</span>` : `<span class="muted">—</span>`}${x.nickel ? `<div class="item-s">${esc(x.nickel)}</div>` : ""}${x.kind === "txn" && pjApWaiting(x.t) ? `<div class="item-s"><span class="tag grey">Waiting for approval in Chat</span></div>` : ""}</td>
-      <td class="r num"><b>${usd(x.amountC)}</b></td>
-      <td class="act up-act">${!x.nickel && !x.paying && typeof nickelOn === "function" && nickelOn() ? `<button class="btn sm" data-unk>Add to Nickel</button>` : ""}<button class="btn sm" data-uo>Open</button>${x.paying ? "" : `<button class="btn sm ghost" data-up>Mark paid</button>`}</td></tr>`).join("")}
-    </tbody></table></div>`).join("");
-  v.appendChild(card);
-  const byKey = new Map(list.map(x => [x.kind + ":" + x.id, x]));
-  card.querySelectorAll("tr[data-ui]").forEach(tr => {
-    const x = byKey.get(tr.dataset.ui); if(!x) return;
-    const o = tr.querySelector("[data-uo]"); if(o) o.onclick = e => { e.stopPropagation(); if(x.kind === "bill"){ billSheet(x.id); } else { go("txns", x.pid); setTimeout(() => openSheet(x.id), 40); } };
-    const pd = tr.querySelector("[data-up]"); if(pd) pd.onclick = e => { e.stopPropagation(); if(confirm(`Mark ${x.vendor} ${usd(x.amountC)} as paid?`)) unpaidMarkPaid(x); };
-    const nk = tr.querySelector("[data-unk]"); if(nk) nk.onclick = async e => { e.stopPropagation(); nk.disabled = true; if(x.kind === "bill") await billAddToNickel([x.id]); else await txnAddToNickel(x.pid, x.id); };
-    const cb = tr.querySelector("[data-usel]"); if(cb){ cb.onclick = e => e.stopPropagation(); cb.onchange = () => { S.ui.pjSel = Object.assign({}, S.ui.pjSel || {}); if(cb.checked) S.ui.pjSel[x.pid + ":" + x.id] = 1; else delete S.ui.pjSel[x.pid + ":" + x.id]; render(); }; }
-  });
+  // what's ticked, and what can be done with it
+  const pickable = list.filter(x => !x.waiting && !x.paying);
+  const bulk = elm("div", "up-bulk" + (picked.length ? " on" : ""));
+  const pRent = picked.filter(x => x.kind === "bill"), pProj = picked.filter(x => x.kind === "txn"), pAdd = picked.filter(x => !x.nickel);
+  bulk.innerHTML = `<label class="up-all"><input type="checkbox" id="upAll" ${pickable.length && picked.length === pickable.length ? "checked" : ""} ${pickable.length ? "" : "disabled"}> ${picked.length ? `<b>${picked.length} picked · ${usd(picked.reduce((n, x) => n + x.amountC, 0))}</b>` : `Pick all ${pickable.length}`}</label>
+    ${picked.length ? `<span class="up-bulk-a">${nkOn ? `<button class="btn sm primary" id="upAp">Send ${picked.length} for approval</button>` : ""}
+      ${nkOn ? `<button class="btn sm" id="upPay" ${pRent.length && pProj.length ? `disabled title="Pay rentals and projects separately — or send them together for approval"` : ""}>Pay now</button>` : ""}
+      ${nkOn && pAdd.length ? `<button class="btn sm" id="upNk">Add ${pAdd.length} to Nickel</button>` : ""}
+      <button class="btn sm ghost" id="upPaid">Mark paid</button><button class="btn sm ghost" id="upClr">Clear</button></span>` : `<span class="muted" style="font-size:12.5px">Tick bills to send them for approval, pay them or mark them paid together.</span>`}`;
+  v.appendChild(bulk);
+  if(!list.length){ v.appendChild(elm("div", "card", `<div class="empty"><b>${all.length ? "Nothing in this filter" : "All caught up"}</b><p class="muted">Vendor bills still to pay, from the receipt inbox, the Bills page and project expenses, collect here.</p></div>`)); }
+  else {
+    const groups = G === "vendor" ? [...list.reduce((m, x) => m.set(x.vendor, [...(m.get(x.vendor) || []), x]), new Map())] : [["", list]];
+    const card = elm("div", "card");
+    const apCell = x => {
+      if(x.paying) return `<span class="tag green">Payment on the way</span>`;
+      if(x.card){ const st = x.card.x.state, who = apvWho(x.card.a);
+        return `<span class="tag ${st === "needs-bank" ? "gold" : "grey"}" title="Sent ${esc(fdateS(String(x.card.a.createdAt).slice(0, 10)))} by ${esc(x.card.a.byName || x.card.a.by)}">${st === "needs-bank" ? "Waiting for bank details" : st === "approving" ? "Approved · paying" : `Waiting for ${esc(who)}`}</span>
+          <div class="up-cardacts"><a href="#" data-uwd>Withdraw</a> · <a href="#" data-urs>Post again</a></div>`; }
+      if(x.waiting) return `<span class="tag grey">On a card in Chat</span>`;
+      return `<span class="muted" style="font-size:12px">Not sent</span>`;
+    };
+    card.innerHTML = groups.map(([g, xs]) => `${g ? `<div class="up-g"><b>${esc(g)}</b><span>${xs.length} · ${usd(xs.reduce((n, x) => n + x.amountC, 0))}</span></div>` : ""}
+      <div class="tbl-wrap"><table class="tbl up-tbl"><thead><tr><th>Vendor</th><th>For</th><th>Property</th><th>Due</th><th class="r">Amount</th><th>Approval</th><th></th></tr></thead><tbody>
+      ${xs.map(x => `<tr data-ui="${esc(x.key)}" class="${sel[x.key] && !x.waiting ? "picked" : ""}">
+        <td><div class="item-t"><input type="checkbox" class="up-cb" data-usel ${sel[x.key] && !x.waiting && !x.paying ? "checked" : ""} ${x.waiting || x.paying ? "disabled" : ""} aria-label="Pick">${esc(x.vendor)}${x.kind === "bill" && billDupOf(x.b) ? ` <span class="tag gold" title="Same vendor, rental, amount and date as another bill">possible duplicate</span>` : ""}${x.file ? ` <a class="att" href="${esc(x.file)}" target="_blank" rel="noopener" title="Invoice">${icon("clip")}</a>` : ""}</div>${x.note ? `<div class="item-s up-note">${esc(x.note)}</div>` : ""}</td>
+        <td><div class="item-s" style="margin:0">${esc(x.what || "—")}</div><div class="item-s">${x.date ? "Billed " + esc(fdateS(x.date)) : ""}</div></td>
+        <td><span class="item-s" style="display:inline">${esc(x.where)}</span>${sc === "both" ? `<div class="item-s">${x.kind === "bill" ? "Rental" : "Project"}</div>` : ""}</td>
+        <td>${x.due ? `<span class="${x.late ? "up-late" : x.soon ? "up-soon" : ""}">${esc(fdateS(x.due))}${x.late ? " · late" : ""}</span>` : `<span class="muted">—</span>`}${x.nickel ? `<div class="item-s">${esc(x.nickel)}</div>` : ""}</td>
+        <td class="r num"><b>${usd(x.amountC)}</b></td>
+        <td>${apCell(x)}</td>
+        <td class="act up-act">${!x.nickel && !x.paying && nkOn ? `<button class="btn sm" data-unk>Add to Nickel</button>` : ""}<button class="btn sm" data-uo>Open</button>${x.paying ? "" : `<button class="btn sm ghost" data-up>Mark paid</button>`}</td></tr>`).join("")}
+      </tbody></table></div>`).join("");
+    v.appendChild(card);
+    const byKey = new Map(list.map(x => [x.key, x]));
+    card.querySelectorAll("tr[data-ui]").forEach(tr => {
+      const x = byKey.get(tr.dataset.ui); if(!x) return;
+      const cb = tr.querySelector("[data-usel]"); if(cb) cb.onchange = () => { if(cb.checked) sel[x.key] = 1; else delete sel[x.key]; render(); };
+      const o = tr.querySelector("[data-uo]"); if(o) o.onclick = e => { e.stopPropagation(); if(x.kind === "bill") billSheet(x.id); else { go("txns", x.pid); setTimeout(() => openSheet(x.id), 40); } };
+      const pd = tr.querySelector("[data-up]"); if(pd) pd.onclick = e => { e.stopPropagation(); if(confirm(`Mark ${x.vendor} ${usd(x.amountC)} as paid?`)) unpaidMarkPaid(x); };
+      const nk = tr.querySelector("[data-unk]"); if(nk) nk.onclick = async e => { e.stopPropagation(); nk.disabled = true; if(x.kind === "bill") await billAddToNickel([x.id]); else await txnAddToNickel(x.pid, x.id); };
+      const wd = tr.querySelector("[data-uwd]"); if(wd) wd.onclick = e => { e.preventDefault(); apvWithdraw(x.card.a, [x.key]); };
+      const rs = tr.querySelector("[data-urs]"); if(rs) rs.onclick = e => { e.preventDefault(); apvResend(x.card.a); };
+    });
+  }
+  const q = id => bulk.querySelector(id);
+  q("#upAll").onchange = e => { pickable.forEach(x => { if(e.target.checked) sel[x.key] = 1; else delete sel[x.key]; }); render(); };
+  if(q("#upClr")) q("#upClr").onclick = () => { S.ui.upSel = {}; render(); };
+  if(q("#upAp")) q("#upAp").onclick = () => apSendSheet(picked.map(unpApItem), `${picked.length} picked bill${picked.length === 1 ? "" : "s"}`);
+  if(q("#upPay")) q("#upPay").onclick = () => { if(pRent.length) billPaySheet(pRent.map(x => x.id)); else pjPaySheet(pProj.map(x => x.pid + ":" + x.id)); };
+  if(q("#upNk")) q("#upNk").onclick = async () => { const r = pAdd.filter(x => x.kind === "bill").map(x => x.id); if(r.length) await billAddToNickel(r); for(const x of pAdd.filter(y => y.kind === "txn")) await txnAddToNickel(x.pid, x.id); };
+  if(q("#upPaid")) q("#upPaid").onclick = () => { if(!confirm(`Mark ${picked.length} bill${picked.length === 1 ? "" : "s"} (${usd(picked.reduce((n, x) => n + x.amountC, 0))}) as paid outside Nickel?`)) return; picked.forEach(x => { unpaidMarkPaid(x); delete sel[x.key]; }); render(); };
 }
+// an unpaid-list row as an approval-card line (apSendSheet)
+function unpApItem(x){ return {key:x.key, vendor:x.vendor, where:x.where, what:x.what, amountC:x.amountC, due:x.due, date:x.date, side:x.kind === "bill" ? "Rental" : "Project", t:x.t, pid:x.pid}; }
+
+/* =====================================================================
+   APPROVAL CARDS — every card sent to Google Chat, on both sides: what's waiting, for whom, and Withdraw / Post again /
+   take one bill off, in one place. Finished cards from the last 30 days below.
+   ===================================================================== */
+function pgApprovals(){
+  $("#pgCrumb").textContent = "Bills"; $("#pgTitle").textContent = "Approval cards";
+  if(!APV.list && !APV.busy) apvRefresh();
+  const L = APV.list || [], open = L.filter(a => a.status === "open" && !a.expired), since = Date.now() - 30 * 864e5;
+  const done = L.filter(a => !(a.status === "open" && !a.expired) && Date.parse(a.updatedAt || a.createdAt) > since);
+  $("#pgSub").textContent = APV.list ? `${open.length} waiting in Google Chat · ${usd(open.reduce((n, a) => n + (a.items || []).filter(x => ["pending", "needs-bank", "approving"].includes(x.state)).reduce((m, x) => m + x.amountC, 0), 0))}` : "Loading…";
+  const all = unpaidAll("both").map(x => Object.assign(x, {key:x.kind === "bill" ? x.id : "pj:" + x.pid + ":" + x.id})).filter(x => !x.paying && !apvFor(x.key));
+  actions([["Refresh", apvRefresh, "ghost"], ["Unpaid bills", () => go("unpaid"), "ghost"], ...(typeof nickelOn === "function" && nickelOn() ? [["Send bills for approval", () => apSendSheet(all.map(unpApItem), "Unpaid bills — rentals and projects"), "primary"]] : [])]);
+  const v = $("#view");
+  if(APV.err) v.appendChild(elm("div", "pm-banner", `Couldn't load the cards: ${esc(APV.err)}`));
+  if(!APV.list){ v.appendChild(elm("div", "card", `<div class="empty"><p class="muted">Loading the approval cards…</p></div>`)); return; }
+  const st = s => ({pending:["grey", "Waiting"], "needs-bank":["gold", "Needs bank details"], approving:["green", "Approved · paying"], paying:["green", "Paid · on its way"], paid:["green", "Paid"], "nickel-approval":["gold", "Approve in Nickel too"], declined:["red", "Declined"], failed:["red", "Didn't go through"], changed:["red", "Changed — not paid"], removed:["grey", "Taken off"], expired:["grey", "Expired"]})[s] || ["grey", s];
+  const cardHTML = (a, live) => { const its = a.items || [], left = its.filter(x => ["pending", "needs-bank", "approving"].includes(x.state)), tot = (live ? left : its).reduce((n, x) => n + x.amountC, 0);
+    return `<div class="card apv-c" data-apv="${esc(a.id)}"><div class="apv-h"><div><b>${its.length === 1 ? esc(its[0].vendor) : `${its.length} bills · ${esc([...new Set(its.map(x => x.vendor))].slice(0, 3).join(", "))}`}</b>
+        <div class="muted" style="font-size:12.5px">${usd(tot)} · to ${esc(apvWho(a))} · sent ${esc(fdateS(String(a.createdAt).slice(0, 10)))} by ${esc(a.byName || a.by)}${a.fromLabel ? " · pays from " + esc(a.fromLabel) : ""}${live && a.expiresAt ? " · expires " + esc(fdateS(String(a.expiresAt).slice(0, 10))) : ""}</div></div>
+        ${live ? `<div class="apv-a"><button class="btn sm" data-ars>Post again</button><button class="btn sm ghost" data-awd>Withdraw</button></div>` : `<span class="tag ${a.status === "done" ? "green" : "grey"}">${a.status === "done" ? "Finished" : a.status === "cancelled" ? "Withdrawn" : a.expired ? "Expired" : esc(a.status)}</span>`}</div>
+      <div class="apv-l">${its.map(x => { const [c, t] = st(x.state); return `<div class="apv-r"><span>${esc(x.vendor)}<em>${esc(x.property || "PHD Property Management")}${x.memo ? " · " + esc(x.memo) : ""}${x.due ? " · due " + esc(fdateS(x.due)) : ""}</em></span><b class="num">${usd(x.amountC)}</b><span class="tag ${c}" ${x.why ? `title="${esc(x.why)}"` : ""}>${t}</span>${live && ["pending", "needs-bank"].includes(x.state) ? `<a href="#" data-aoff="${esc(x.billId)}">Take off</a>` : `<span></span>`}<a href="#" data-aopen="${esc(x.billId)}">Open</a></div>`; }).join("")}</div></div>`; };
+  v.appendChild(elm("div", "sectl", `Waiting in Google Chat · ${open.length}`));
+  if(!open.length) v.appendChild(elm("div", "card", `<div class="empty"><b>No cards waiting</b><p class="muted">Tick bills on Unpaid bills (or use a vendor's page) and press Send for approval.</p></div>`));
+  open.forEach(a => v.insertAdjacentHTML("beforeend", cardHTML(a, true)));
+  if(done.length){ v.appendChild(elm("div", "sectl", `Finished · last 30 days · ${done.length}`)); done.slice(0, 30).forEach(a => v.insertAdjacentHTML("beforeend", cardHTML(a, false))); }
+  v.querySelectorAll("[data-apv]").forEach(el => { const a = L.find(y => y.id === el.dataset.apv); if(!a) return;
+    const rs = el.querySelector("[data-ars]"); if(rs) rs.onclick = () => apvResend(a);
+    const wd = el.querySelector("[data-awd]"); if(wd) wd.onclick = () => apvWithdraw(a);
+    el.querySelectorAll("[data-aoff]").forEach(l => l.onclick = e => { e.preventDefault(); apvWithdraw(a, [l.dataset.aoff]); });
+    el.querySelectorAll("[data-aopen]").forEach(l => l.onclick = e => { e.preventDefault(); const k = l.dataset.aopen; if(k.startsWith("pj:")){ const [, pid, tid] = k.split(":"); go("txns", pid); setTimeout(() => openSheet(tid), 40); } else if(billById(k)) billSheet(k); else toast("That bill isn't in the console any more"); }); });
+}
+window.PAGE_EXT = Object.assign(window.PAGE_EXT || {}, {approvals:pgApprovals});
 
 /* =====================================================================
    QUICKBOOKS → PAID — when QuickBooks shows a vendor invoice paid, the
@@ -20223,6 +20338,8 @@ renderNavPM = function(){
   head("Bills & vendors");
   // Bills is the one page for rental bills: unpaid, on the way and paid ("Unpaid bills" was the same list twice)
   { const u = billList().filter(b => b.status === "open"), late = u.filter(b => b.due && b.due < todayISO()).length; mk("pmBills", "Bills", "receipt", u.length ? navBadge(u.length, late ? "alert" : null, late ? `${late} past due · ${u.length} to pay` : `${u.length} to pay`) : null, () => { S.ui.billF = "open"; go("pmBills"); }); }
+  { const u = unpaidAll("pm"), late = u.filter(x => x.late).length; mk("unpaid", "Unpaid bills", "receipt", u.length ? navBadge(u.length, late ? "alert" : null, late ? `${late} past due` : "Vendors still to pay") : null); }
+  mk("approvals", "Approval cards", "check", navApBadge());
   { const nIn = inboxCount("pm"); mk("inbox", "Receipt inbox", "receipt", nIn ? `<i class="badge alert" style="background:var(--accent);color:#fff">${nIn}</i>` : (typeof inboxConn === "function" && !inboxConn() ? navBadge("set up", "gold") : null), () => { go("inbox"); inboxRefresh(); }); }
   mk("pmVendors", "Vendors", "user");
 

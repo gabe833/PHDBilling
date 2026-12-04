@@ -3064,3 +3064,24 @@ table.tbl.bl-tbl{width:100%;table-layout:auto}
 .rcw-r p{margin:6px 0 0;font-size:12.5px;line-height:1.45;color:var(--ds-ink-2,#374151)}
 .rcw-a{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .rcw-sum{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#137333;padding:2px 2px}
+
+/* Unpaid bills: what's ticked, and what to do with it */
+.up-bulk{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.up-bulk.on{border-color:var(--accent);box-shadow:0 6px 18px rgba(0,0,0,.08)}
+.up-bulk .up-all{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.up-bulk-a{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.up-tbl .up-cb{margin:0 9px 0 0;vertical-align:-2px;cursor:pointer}
+.up-tbl tr.picked td{background:color-mix(in srgb, var(--accent) 6%, transparent)}
+.up-cardacts{font-size:12px;margin-top:4px;white-space:nowrap}
+.up-cardacts a{color:var(--ink-2,inherit)}
+.up-note{font-style:italic}
+/* Approval cards */
+.apv-c{margin-bottom:12px;padding:0;overflow:hidden}
+.apv-h{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line-2)}
+.apv-a{display:flex;gap:6px;flex:none}
+.apv-l{padding:4px 0}
+.apv-r{display:grid;grid-template-columns:1fr auto auto auto auto;align-items:center;gap:12px;padding:8px 16px;font-size:13.5px}
+.apv-r + .apv-r{border-top:1px solid var(--line-2)}
+.apv-r em{display:block;font-style:normal;color:var(--muted);font-size:12px}
+.apv-r a{font-size:12.5px}
+@media (max-width:720px){ .apv-r{grid-template-columns:1fr auto;} .apv-h{flex-direction:column} }
