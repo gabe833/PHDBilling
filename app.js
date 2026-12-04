@@ -10049,13 +10049,13 @@ function vendorBills0(v){
 function vendorBillsHTML(v, F){
   const all = vendorBills(v), yr = todayISO().slice(0, 4), un = all.filter(x => x.open || x.paying);
   const list = all.filter(x => F === "unpaid" ? x.open || x.paying : F === "paid" ? x.paid : true);
-  const nkOn = typeof nickelOn === "function" && nickelOn(), addN = all.filter(x => x.kind === "bill" && billNkAddable(x.b)).length, payN = all.filter(x => x.kind === "bill" && x.open).length;
+  const nkOn = typeof nickelOn === "function" && nickelOn(), addN = all.filter(x => x.kind === "bill" && billNkAddable(x.b)).length, payN = all.filter(x => x.kind === "bill" && x.open).length, apL = vendorApItems(v);
   return `<div class="sectl">Bills</div>
     <div class="vb-sum"><div><span>Unpaid</span><b class="${un.length ? "up-late" : ""}">${usd(un.reduce((a, x) => a + x.amountC, 0))}</b><em>${un.length} bill${un.length === 1 ? "" : "s"}</em></div>
       <div><span>Paid ${yr}</span><b>${usd(all.filter(x => x.paid && String(x.paidOn).startsWith(yr)).reduce((a, x) => a + x.amountC, 0))}</b><em>${all.filter(x => x.paid && String(x.paidOn).startsWith(yr)).length} bills</em></div>
       <div><span>All time</span><b>${usd(all.reduce((a, x) => a + x.amountC, 0))}</b><em>${all.length} bills</em></div></div>
     ${all.length ? `<div class="sc-seg vb-seg">${[["unpaid", "Unpaid"], ["paid", "Paid"], ["all", "All"]].map(([k2, l]) => `<button type="button" data-vbf="${k2}" class="${F === k2 ? "on" : ""}">${l}</button>`).join("")}</div>
-    ${nkOn && (addN || payN) ? `<div class="bl-pay" style="margin:8px 0">${addN ? `<button class="btn sm" type="button" id="vbAdd">Add ${addN} unpaid to Nickel</button>` : ""}${payN ? `<button class="btn sm primary" type="button" id="vbPay">Pay ${payN} in Nickel</button>` : ""}</div>` : ""}
+    ${nkOn && (addN || payN || apL.length) ? `<div class="bl-pay" style="margin:8px 0">${addN ? `<button class="btn sm" type="button" id="vbAdd">Add ${addN} unpaid to Nickel</button>` : ""}${payN ? `<button class="btn sm primary" type="button" id="vbPay">Pay ${payN} in Nickel</button>` : ""}${apL.length ? `<button class="btn sm" type="button" id="vbAp" title="Rental and project bills on one Google Chat card">Send ${apL.length === 1 ? "it" : "all " + apL.length} for approval</button>` : ""}</div>` : ""}
     <div class="vb-list">${list.length ? list.slice(0, 150).map(x => `<div class="vb-r" data-vb="${esc(x.kind + ":" + x.id)}"><div class="vb-m"><b>${esc(x.where)}</b><div class="sub">${esc(x.what || "—")} · ${esc(x.date ? fdateS(x.date) : "no date")}${x.paidOn && x.paid ? " · paid " + esc(fdateS(x.paidOn)) : ""}${x.file ? ` · <a href="${esc(x.file)}" target="_blank" rel="noopener" data-nos>invoice</a>` : ""}</div></div>
         <div class="vb-a"><b class="num">${usd(x.amountC)}</b><div><span class="tag ${x.cls}">${esc(x.label)}</span>${x.inNk && !x.paid ? ` <span class="mark grey" title="In Nickel">N</span>` : ""}</div>
         ${nkOn && x.open && !x.inNk ? `<button class="btn sm" type="button" data-vbnk>Add to Nickel</button>` : ""}</div></div>`).join("") : `<p class="help">Nothing here.</p>`}${list.length > 150 ? `<p class="help">Showing the latest 150 of ${list.length}.</p>` : ""}</div>`
@@ -10069,6 +10069,49 @@ function vendorBillsWire(sh, v, redraw){
     if(x.kind === "bill") billSheet(x.id); else { closeSheet(); go("txns", x.pid); setTimeout(() => openSheet(x.id), 40); } });
   const a = sh.querySelector("#vbAdd"); if(a) a.onclick = async () => { const ids = all.filter(x => x.kind === "bill" && billNkAddable(x.b)).map(x => x.id); if(!confirm(`Add ${ids.length} unpaid ${v.name} bill${ids.length === 1 ? "" : "s"} to Nickel (not paid)? You'll confirm each one in Nickel.`)) return; a.disabled = true; await billAddToNickel(ids); redraw(); };
   const pb = sh.querySelector("#vbPay"); if(pb) pb.onclick = () => billPaySheet(all.filter(x => x.kind === "bill" && x.open).map(x => x.id));
+  const ap = sh.querySelector("#vbAp"); if(ap) ap.onclick = () => apSendSheet(vendorApItems(v), `${v.name} · unpaid bills`);
+}
+// every unpaid bill from a vendor that can go on an approval card — rental bills and project bills together
+function vendorApItems(v){
+  return vendorBills(v).filter(x => x.kind === "bill" ? x.open && !(x.b.approval && ["open", "approving"].includes(x.b.approval.status)) : x.open && !pjApWaiting(x.t))
+    .map(x => ({key:x.kind === "bill" ? x.id : "pj:" + x.pid + ":" + x.id, vendor:x.kind === "bill" ? x.b.vendor : x.t.vendor, where:x.where, what:x.what, amountC:x.amountC,
+      due:x.kind === "bill" ? x.b.due || "" : (x.t.vendorDue && x.t.vendorDue.due) || "", date:x.date || "", side:x.kind === "bill" ? "Rental" : "Project", t:x.t, pid:x.pid}))
+    .sort((a, b) => String(a.due || a.date || "9").localeCompare(String(b.due || b.date || "9")));
+}
+/* Send bills to the approver in Google Chat — rental and project bills on one card. The payments function adds any that
+   aren't in Nickel yet; a vendor without a bank account goes on the card too, and the card asks them for it. */
+async function apSendSheet(items, title){
+  const sh = $("#sheet");
+  sh.innerHTML = `<div class="sheet-h"><h3>Send for approval</h3><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div><div class="sheet-b"><p class="muted">Checking Nickel…</p></div>`;
+  $("#shClose").onclick = closeSheet; openPanel();
+  let plan = null, apSt = null;
+  try{ [plan, apSt] = await Promise.all([payCall("nk.plan", {billIds:[]}), payCall("ap.status", {}).catch(() => null)]); }catch(e){ sh.querySelector(".sheet-b").innerHTML = `<div class="pm-banner">${esc(e.message)}</div>`; return; }
+  const apTo = apSt && (apSt.approvers || []).find(x => x.ready), apWhy = !apSt || !apSt.chat ? "Google Chat approvals aren't set up (Payments setup)" : !(apSt.approvers || []).length ? "No approver other than you (Payments setup → approvers)" : !apTo ? `${apSt.approvers[0].email} hasn't added the PHD approvals app in Google Chat yet` : "";
+  const apName = apTo ? apTo.email.split("@")[0].replace(/^./, c => c.toUpperCase()) : "the approver";
+  const accts = plan.payFrom || [], a = S.acct || {}, acct = accts.find(x => x.id === a.nickelPayFrom) || accts.find(x => x.isDefault) || accts[0];
+  const L = items.slice(0, 25), totC = L.reduce((n, x) => n + x.amountC, 0);
+  sh.innerHTML = `<div class="sheet-h"><div><h3>Send for approval</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(title || "")} · ${L.length} bill${L.length === 1 ? "" : "s"} · ${usd(totC)}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+    <div class="sheet-b">
+      ${!plan.canPay ? `<div class="pm-banner">Only people on the payments list can send bills for approval.</div>` : ""}
+      ${apWhy ? `<div class="pm-banner">${esc(apWhy)}.</div>` : ""}
+      <label class="fld"><span>Pay from (when approved)</span><select id="asFrom">${accts.map(x => `<option value="${esc(x.id)}" ${acct && x.id === acct.id ? "selected" : ""}>${esc(x.label)}</option>`).join("") || "<option value=''>No account in Nickel</option>"}</select></label>
+      <label class="ps-chk"><input type="checkbox" id="asDue"> Pay by each bill's due date (Nickel keeps the money until then)</label>
+      <div class="sm-list" style="margin-top:12px">${L.map(x => `<div class="sm-r np-r"><span></span><div class="sm-t"><b>${esc(x.where)}</b><span>${esc(x.side)}${x.what ? " · " + esc(x.what) : ""}${x.due ? " · due " + esc(fdateS(x.due)) : ""}</span></div><span></span><b class="num">${usd(x.amountC)}</b></div>`).join("")}</div>
+      ${items.length > 25 ? `<p class="help">Up to 25 bills per card — the 25 due soonest are sent; send the rest after.</p>` : ""}
+      <div class="nk-how" style="margin-top:12px"><b>What happens</b><p class="muted" style="margin:4px 0 0;font-size:12.5px">${esc(apName)} gets one card in Google Chat with ${L.length === 1 ? "this bill" : `all ${L.length} bills`} — rental and project. Any not in Nickel yet are added first. Approve pays right away from the account above. If the vendor has no bank account in Nickel, the card says so and can email them the bank-details link.</p></div>
+    </div>
+    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn primary" id="asGo" ${apWhy || !plan.canPay || !accts.length ? "disabled" : ""}>Send ${usd(totC)} to ${esc(apName)}</button></div>`;
+  $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
+  $("#asGo").onclick = async () => {
+    const bt = $("#asGo"); bt.disabled = true; bt.textContent = "Sending…";
+    try{
+      // a project vendor matched to Nickel by name: remember it so the bill is filed under that vendor
+      L.filter(x => x.t && !(x.t.nickelBill && x.t.nickelBill.billId)).forEach(x => { const nv = pjPayee(x.t); if(nv && typeof nkRememberVendor === "function") nkRememberVendor(x.t.vendor, nv); });
+      const r = await payCall("ap.send", {billIds:L.map(x => x.key), payFrom:$("#asFrom").value, byDue:$("#asDue").checked, approver:apTo.email, byName:(typeof Cloud !== "undefined" && Cloud.name) || ""});
+      closeSheet(); render();
+      toast(`Sent to ${apName} in Google Chat — ${r.bills} bill${r.bills === 1 ? "" : "s"}${(r.skipped || []).length ? ` · not sent: ${r.skipped.join("; ")}` : ""}`, true);
+    }catch(e){ toast(e.message); bt.disabled = false; bt.textContent = `Send ${usd(totC)} to ${apName}`; }
+  };
 }
 function vendorSheet(id){
   const isNew = !id, v = isNew ? {id:"vn_" + uid(), name:"", email:"", phone:"", address:"", city:"", state:"SC", zip:"", notes:""} : JSON.parse(JSON.stringify(pmVendors().find(x => x.id === id)));
