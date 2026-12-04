@@ -2330,9 +2330,9 @@ async function pjOpenBills(): Promise<Obj[]> {
 async function openBills(f: Obj): Promise<Obj[]> {
   const rows = await (await rest(`docs?select=id,data&kind=eq.pm_bill&deleted=is.false&data->>status=eq.open&order=updated_at.desc&limit=400`)).json();
   const pr = await (await rest(`docs?select=id,name:data->>name&kind=eq.pm_property&limit=400`)).json(); const props = new Map<string, string>(); for (const r of pr) props.set(r.id, r.name);
-  const vq = nkey(f.vendor || ""), pq = nkey(f.property || ""), due = S(f.due_before), ids = new Set(((f.bill_ids || []) as unknown[]).map(S));
+  const vName = f.vendor ? (await vendorResolve(S(f.vendor))) || S(f.vendor) : "", vq = nkey(vName), pq = nkey(f.property || ""), due = S(f.due_before), ids = new Set(((f.bill_ids || []) as unknown[]).map(S));
   return [...rows.map((r: Obj) => ({ id: r.id, ...r.data, propertyName: props.get(r.data.propertyId) || "" })), ...(await pjOpenBills())]
-    .filter((b: Obj) => (!ids.size || ids.has(b.id)) && (!vq || nkey(b.vendor).includes(vq) || vq.includes(nkey(b.vendor))) && (!pq || nkey(b.propertyName).includes(pq)) && (!due || S(b.due || b.date) <= due))
+    .filter((b: Obj) => (!ids.size || ids.has(b.id)) && (!vq || vMatch(vName, b.vendor) || nkey(b.vendor).includes(vq)) && (!pq || nkey(b.propertyName).includes(pq)) && (!due || S(b.due || b.date) <= due))
     .sort((x: Obj, y: Obj) => S(x.due || x.date || "9").localeCompare(S(y.due || y.date || "9")));
 }
 const blKey = (id: string) => "apl:" + id;
@@ -2545,6 +2545,24 @@ const AI_TOOLS = [
   { name: "property", description: "A rental property in the console: owner, status, rent, this month's figures, and its MagicDoor lease (tenant balance) as last synced.", input_schema: { type: "object", properties: { name: { type: "string", description: "Address or name, e.g. 12 Bee St #D" } }, required: ["name"] } },
 ];
 const clip = (o: unknown, n = 6000) => { const t = JSON.stringify(o); return t.length > n ? t.slice(0, n) + "…(cut)" : t; };
+/* People type vendors the short way ("B&D", "BND", "b and d"): find the vendor they mean among the console's vendors,
+   Nickel's and the names on bills. "and" / "&" / "n" between letters don't count, so "B&D" and "BND" both find
+   "B and D Heating and Air". Returns the one best name (or "" when nothing fits). */
+const vSquash = (x: unknown) => S(x).toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w && w !== "and" && w !== "n" && !["llc", "inc", "co", "the"].includes(w)).join("");
+async function vendorResolve(q: string): Promise<string> {
+  const raw = S(q).trim(); if (!raw) return "";
+  const qs = [vSquash(raw)]; if (/^[a-z]n[a-z]$/i.test(raw.trim())) qs.push(raw.trim().toLowerCase().replace("n", ""));   // "BND" → "bd"
+  const names = new Set<string>(), used = new Map<string, number>();
+  (await vendorsList()).forEach((v) => v.name && names.add(S(v.name)));
+  ((await nkMap()).nickelVendors || []).forEach((v: Obj) => v.name && names.add(S(v.name)));
+  try { for (const r of await (await rest(`docs?select=v:data->>vendor&kind=eq.pm_bill&deleted=is.false&limit=2000`)).json()) if (r.v) { names.add(S(r.v)); used.set(S(r.v), (used.get(S(r.v)) || 0) + 1); } } catch { /* the lists above are enough */ }
+  const L = [...names], score = (n: string) => { const z = vSquash(n); let best = 0;
+    for (const x of qs) { if (!x) continue; if (z === x) best = Math.max(best, 4); else if (z.startsWith(x) && x.length >= 2) best = Math.max(best, 3); else if (x.length >= 4 && z.includes(x)) best = Math.max(best, 2); else if (x.length >= 4 && x.includes(z) && z.length >= 4) best = Math.max(best, 1); }
+    return best; };
+  const ranked = L.map((n) => ({ n, s: score(n) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s || (used.get(b.n) || 0) - (used.get(a.n) || 0) || a.n.length - b.n.length);   // the name on the most bills wins a tie
+  return ranked.length ? ranked[0].n : "";
+}
+const vMatch = (want: string, name: unknown) => { const a = vSquash(want), b = vSquash(name); return !!a && !!b && (a === b || b.startsWith(a) || a.startsWith(b)); };
 async function aiTool(a: Obj | null, name: string, input: Obj, ctx: Obj = {}): Promise<string> {
   try {
     if (name === "show_bills") {
@@ -2557,9 +2575,9 @@ async function aiTool(a: Obj | null, name: string, input: Obj, ctx: Obj = {}): P
     if (name === "unpaid_bills") {
       const rows = await (await rest(`docs?select=data&kind=eq.pm_bill&deleted=is.false&data->>status=eq.open&order=updated_at.desc&limit=400`)).json();
       const props = new Map<string, string>(); const pr = await (await rest(`docs?select=id,data->>name&kind=eq.pm_property&limit=400`)).json(); for (const r of pr) props.set(r.id, r.name);
-      const vq = nkey(input.vendor || ""), pq = nkey(input.property || "");
+      const vName = input.vendor ? (await vendorResolve(S(input.vendor))) || S(input.vendor) : "", vq = nkey(vName), pq = nkey(input.property || "");
       const all = [...rows.map((r: Obj) => ({ ...r.data, propertyName: props.get(r.data.propertyId) || "", side: "rental" })), ...(await pjOpenBills()).map((b) => ({ ...b, side: "renovation project" }))];
-      const out = all.filter((b: Obj) => (!vq || nkey(b.vendor).includes(vq) || vq.includes(nkey(b.vendor))) && (!pq || nkey(b.propertyName).includes(pq)))
+      const out = all.filter((b: Obj) => (!vq || vMatch(vName, b.vendor) || nkey(b.vendor).includes(vq)) && (!pq || nkey(b.propertyName).includes(pq)))
         .slice(0, 40).map((b: Obj) => ({ vendor: b.vendor, amount: b.amount, date: b.date, due: b.due, property: b.propertyName, side: b.side, memo: S(b.memo).slice(0, 120), inNickel: !!(b.nickel && b.nickel.billId), approval: b.approval ? b.approval.status : "" }));
       const tot = out.reduce((t: number, b: Obj) => t + cents(b.amount), 0);
       return clip({ count: out.length, total: money(tot), bills: out });
@@ -2571,7 +2589,7 @@ async function aiTool(a: Obj | null, name: string, input: Obj, ctx: Obj = {}): P
       return clip({ payFrom: a.fromLabel, payOnDueDates: !!a.byDue, sentBy: a.by, bills: out });
     }
     if (name === "vendor_history") {
-      const vn = S(input.vendor).slice(0, 80);
+      const vn = (await vendorResolve(S(input.vendor).slice(0, 80))) || S(input.vendor).slice(0, 80);
       let nk: Obj[] = []; try { nk = (await readAll("search_bills", { vendorName: vn }, 2)).slice(0, 15).map((r) => ({ number: r.invoiceNumber || r.number, amount: r.amount || r.amountInCents, status: r.paidStatus, paid: r.paidDate, due: r.dueDate, booked: r.quickBooksLines })); } catch { /* Nickel unavailable */ }
       const rows = await (await rest(`docs?select=id,data&kind=eq.pm_bill&data->>vendor=ilike.${encodeURIComponent("*" + vn.replace(/[*,()]/g, "") + "*")}&order=updated_at.desc&limit=15`)).json();
       const pids = [...new Set(rows.map((r: Obj) => S(r.data.propertyId)).filter(Boolean))] as string[];
