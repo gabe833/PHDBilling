@@ -10107,7 +10107,7 @@ function vendorSheet(id){
         : `<div class="bl-nk">${nkVendorTag(v.id)}${nk.name && vendorKey(nk.name) !== vendorKey(v.name) ? `<span class="muted">as “${esc(nk.name)}” in Nickel</span>` : ""}</div>
           ${(nk.payout || []).map(m => `<div class="ps-kv"><span>${m.type === "CHECK" ? "Check" : "Bank"}</span><b>${esc(m.label)}</b></div>`).join("")}
           <p class="help">${(nk.payout || []).length ? "Ready to pay from the console." : "Nickel needs the vendor's bank account (or a check address) before you can pay them."} Nickel's form lets the vendor type their own bank details. They never pass through this console.</p>
-          <div class="bl-pay">${v.email ? `<button class="btn sm" id="vnAsk">${(nk.payout || []).length ? "Ask them to update bank details" : nk.requested ? "Email the form again" : "Email bank-details form"}</button>` : `<span class="muted">Add a billing email to send Nickel's form.</span>`}<button class="btn sm ghost" id="vnPush" title="Name, email and address">Send changes to Nickel</button>${nk.url ? `<a class="btn sm ghost" href="${esc(nk.url)}" target="_blank" rel="noopener">Open in Nickel</a>` : ""}</div>`}`}
+          <div class="bl-pay">${v.email ? `<button class="btn sm" id="vnAsk">${(nk.payout || []).length ? "Ask them to update bank details" : nk.requested ? "Send payment-details email again" : "Send payment-details email"}</button>` : `<span class="muted">Add a billing email to send the bank-details link.</span>`}<button class="btn sm ghost" id="vnPush" title="Name, email and address">Send changes to Nickel</button>${nk.url ? `<a class="btn sm ghost" href="${esc(nk.url)}" target="_blank" rel="noopener">Open in Nickel</a>` : ""}</div>`}`}
     </div>
     <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn primary" id="vnSave">Save</button></div>`;
   $("#shClose").onclick = $("#shCancel").onclick = closeSheet; openPanel();
@@ -10122,7 +10122,14 @@ function vendorSheet(id){
     commit(); return true;
   };
   const add = $("#vnAdd"); if(add) add.onclick = async () => { if(!saveForm()) return; try{ const r = await nkRun("vendor.create", {vendorId:v.id}, `Add ${v.name} to Nickel`); if(r.ok) toast(`${v.name} added to Nickel`); }catch(e){ toast(e.message); } vendorSheet(v.id); };
-  const ask = $("#vnAsk"); if(ask) ask.onclick = async () => { if(!saveForm()) return; await vendorAskDetails(v.id); vendorSheet(v.id); };
+  const ask = $("#vnAsk"); if(ask){
+    ask.onclick = async () => { if(!saveForm()) return; ask.disabled = true; ask.textContent = "Sending…"; await vendorAskDetails(v.id); vendorAskLog._c = null; vendorSheet(v.id); };
+    // the last email sent from PHD Billing to this vendor, and whether it went
+    vendorAskLog().then(L => { const a = L.filter(x => x.vendorId === v.id).sort((x, y) => y.at - x.at)[0]; if(!a || !document.body.contains(ask)) return;
+      const d = x => fdateS(new Date(x).toISOString().slice(0, 10)), tag = elm("span", "tag " + (a.status === "sent" ? "green" : a.status === "waiting" ? "grey" : "gold"));
+      tag.textContent = a.status === "sent" ? `Emailed from PHD Billing ${d(a.sentAt)}` : a.status === "waiting" ? "Sending — waiting for Nickel's link" : a.status === "cancelled" ? "Not sent" : "Didn't send";
+      if(a.why) tag.title = a.why; tag.style.marginLeft = "6px"; ask.after(tag); });
+  }
   const push = $("#vnPush"); if(push) push.onclick = async () => { if(!saveForm()) return;
     try{ const r = await nkRun("vendor.update", {vendorId:v.id}, `Update ${v.name} in Nickel`); if(r.nothing) toast("Nickel already has these details"); else if(r.ok) toast(`${v.name} updated in Nickel`); }catch(e){ toast(e.message); } vendorSheet(v.id); };
   $("#vnSave").onclick = () => { if(!saveForm()) return; closeSheet(); toast("Vendor saved", true); render(); };
@@ -10154,8 +10161,30 @@ function vendorSheet(id){
 async function vendorAskDetails(vendorId){
   const v = pmVendors().find(x => x.id === vendorId); if(!v) return;
   if(!v.email) return toast("Add the vendor's billing email first");
-  try{ const r = await nkRun("vendor.ask", {vendorId}, `Email ${v.name} Nickel's bank-details form`); if(r.ok) toast(`Nickel emailed the form to ${v.email}`); }
-  catch(e){ toast(e.message); }
+  // sent from PHD Billing in PHD's own email: Nickel's link for this vendor goes to the billing mailbox, and the receipt
+  // inbox script there sends the vendor PHD's email with it (needs script v21). Without it, Nickel emails its own form.
+  let mailbox = "";
+  if(typeof inboxConn === "function" && inboxConn()){ try{ const j = await inboxGet({action:"ping"}); if(Number(j.version) >= 21) mailbox = String(j.mailbox || "").toLowerCase(); }catch(e){} }
+  if(!/@phdproperties\.realestate$/.test(mailbox)){
+    try{ const r = await nkRun("vendor.ask", {vendorId}, `Email ${v.name} Nickel's bank-details form`); if(r.ok) toast(`Nickel emailed the form to ${v.email}${typeof inboxConn === "function" && inboxConn() ? " (update the receipt inbox script to v21 to send it from PHD Billing)" : ""}`); }
+    catch(e){ toast(e.message); }
+    return;
+  }
+  const bills = vendorBills(v).filter(x => x.open || x.paying).slice(0, 8).map(x => [x.kind === "bill" ? String(x.b.billNo || "") : "", x.where, x.amountC]);
+  let ask;
+  try{ ask = await inboxPost({action:"vendorAsk", vendorId, vendor:v.name, to:v.email, bills, gifUrl:location.origin + "/vendor-walkthrough.gif", by:(typeof Cloud !== "undefined" && Cloud.email) || ""}); }
+  catch(e){ return toast("The receipt inbox didn't answer: " + e.message); }
+  try{
+    const r = await nkRun("vendor.ask", {vendorId, viaSelf:mailbox}, `Email ${v.name} the bank-details link from PHD Billing`);
+    if(r.ok) toast(`PHD Billing will email ${v.email} their bank-details link in the next few minutes`, true);
+    else await inboxPost({action:"vendorAskCancel", id:ask.id, why:"Not sent to Nickel"}).catch(() => {});
+  }catch(e){ toast(e.message); await inboxPost({action:"vendorAskCancel", id:ask.id, why:String(e.message || e)}).catch(() => {}); }
+}
+// what happened to the emails sent from PHD Billing (for the vendor page)
+async function vendorAskLog(){
+  if(!(typeof inboxConn === "function" && inboxConn())) return [];
+  if(vendorAskLog._c && Date.now() - vendorAskLog._c.at < 60000) return vendorAskLog._c.asks;
+  try{ const j = await inboxGet({action:"vendorAsks"}); vendorAskLog._c = {at:Date.now(), asks:j.asks || []}; return vendorAskLog._c.asks; }catch(e){ return []; }
 }
 
 /* ====================================================================
@@ -18746,7 +18775,7 @@ if(typeof pgInbox === "function"){
 
 
 /* the receipt-inbox Apps Script is code you deploy by hand: when the console needs a newer copy, it says so */
-const IB_SCRIPT_NEED = 20;
+const IB_SCRIPT_NEED = 21;
 const IBV = {checked:0, version:null};
 async function ibScriptCheck(){
   if(!inboxConn() || Date.now() - IBV.checked < 30 * 60 * 1000) return;

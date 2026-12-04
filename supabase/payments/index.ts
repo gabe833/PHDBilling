@@ -491,10 +491,15 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const v = (await vendorsList()).find((x) => x.id === S(body.vendorId)); if (!v) throw new Error("Vendor not found");
     const nv = (map.vendors || {})[v.id]; if (!nv || !nv.id) throw new Error("Add the vendor to Nickel first");
     if (!isEmail(v.email)) throw new Error("Add the vendor's billing email first (Vendors page)");
-    const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nv.id, emails: [S(v.email).trim()] }] }, ask(`Email ${v.name} Nickel's bank-details form`));
+    // "Send from PHD Billing": Nickel's link goes to PHD's own billing mailbox, and the receipt inbox script there sends the
+    // vendor PHD's own email with that link — only ever one of PHD's own addresses, never anyone else
+    const self = S(body.viaSelf).trim().toLowerCase();
+    if (self && !/^[a-z0-9._%+-]+@phdproperties\.realestate$/.test(self)) throw new Error("The billing mailbox has to be a phdproperties.realestate address");
+    const to = self || S(v.email).trim();
+    const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nv.id, emails: [to] }] }, ask(self ? `Get ${v.name}'s bank-details link for PHD Billing's email` : `Email ${v.name} Nickel's bank-details form`));
     if (!r.ok) return refused(r, "The request");
-    await saveMap((m) => { m.vendors[v.id] = { ...(m.vendors[v.id] || {}), requested: new Date().toISOString() }; });
-    return { ok: true };
+    await saveMap((m) => { m.vendors[v.id] = { ...(m.vendors[v.id] || {}), requested: new Date().toISOString(), ...(self ? { requestedVia: "PHD Billing" } : {}) }; });
+    return { ok: true, nickelVendorId: nv.id };
   }
 
   if (op === "bill.create") {

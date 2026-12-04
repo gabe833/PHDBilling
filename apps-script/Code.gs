@@ -58,7 +58,7 @@ const CFG = {
 };
 
 // bumped whenever this file changes in a way the console relies on; the console asks you to redeploy when it's behind
-const SCRIPT_VERSION = 20;   // 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
+const SCRIPT_VERSION = 21;   // 21: vendors' bank-details link emailed from PHD Billing in PHD's own email · 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
 
 const HEADERS = ['id','status','received_at','source','from','subject','file_id','file_url','file_name','file_hash',
   'vendor','date','total','is_credit','description','property_id','property_name','unit_id','unit_name',
@@ -127,6 +127,7 @@ function processInbox(){
   const lock = LockService.getScriptLock();
   if(!lock.tryLock(5000)) return;                 // a previous run is still working
   try{
+    try{ sendVendorAsks_(); }catch(e){ Logger.log('Vendor link emails: ' + e); }
     let budget = CFG.MAX_PER_RUN;
     budget -= processGmail_(budget);
     if(budget > 0) processDrop_(budget);
@@ -487,7 +488,8 @@ function doGet(e){
   const p = (e && e.parameter) || {};
   if(!tokenOk_(p.token)) return json_({ok:false, error:'unauthorized'});
   const action = p.action || 'list';
-  if(action === 'ping') return json_({ok:true, sheet:sheetUrl_(), model:PropertiesService.getScriptProperties().getProperty('MODEL'), version:SCRIPT_VERSION});
+  if(action === 'ping') return json_({ok:true, sheet:sheetUrl_(), model:PropertiesService.getScriptProperties().getProperty('MODEL'), version:SCRIPT_VERSION, mailbox:Session.getEffectiveUser().getEmail()});
+  if(action === 'vendorAsks') return json_({ok:true, asks:(getBig_('VENDOR_ASKS') || []).map(a => ({id:a.id, vendor:a.vendor, vendorId:a.vendorId, to:a.to, at:a.at, status:a.status, sentAt:a.sentAt || null, why:a.why || ''}))});
   if(action === 'folders'){
     // where receipts are filed in Drive, so the console's Drive buttons open the right folder
     const root = rootFolder_(), out = [], it = root.getFolders();
@@ -536,6 +538,22 @@ function doPostBody_(b, lock){
         return json_({ok:true, properties:list.length, vendors:v.emails.length, domains:v.domains.length});
       }
       return json_({ok:true, properties:list.length});
+    }
+    // "Send payment-details email" on a vendor's page: remembered here until Nickel's own email with the vendor's link
+    // reaches this mailbox, then PHD's email goes to the vendor with that link (sendVendorAsks_)
+    if(b.action === 'vendorAsk'){
+      const okE = x => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(String(x || ''));
+      if(!okE(b.to)) return json_({ok:false, error:"The vendor's email doesn't look right"});
+      const asks = (getBig_('VENDOR_ASKS') || []).filter(a => !(a.vendorId === String(b.vendorId || '') && a.status === 'waiting'));
+      const a = {id:Utilities.getUuid().slice(0, 8), vendor:String(b.vendor || '').slice(0, 80), vendorId:String(b.vendorId || '').slice(0, 40), to:String(b.to).trim().slice(0, 120),
+        bills:(Array.isArray(b.bills) ? b.bills : []).slice(0, 8).map(x => [String(x[0] || '').slice(0, 30), String(x[1] || '').slice(0, 60), Math.round(Number(x[2]) || 0)]),
+        gifUrl:/^https:\/\/[a-z0-9.-]+\/[a-z0-9._\/-]+\.gif$/i.test(String(b.gifUrl || '')) ? String(b.gifUrl) : '', by:String(b.by || '').slice(0, 80), at:Date.now(), status:'waiting'};
+      asks.push(a); setBig_('VENDOR_ASKS', asks.slice(-60));
+      return json_({ok:true, id:a.id, mailbox:Session.getEffectiveUser().getEmail()});
+    }
+    if(b.action === 'vendorAskCancel'){
+      const asks = getBig_('VENDOR_ASKS') || []; asks.forEach(a => { if(a.id === String(b.id) && a.status === 'waiting'){ a.status = 'cancelled'; a.why = String(b.why || '').slice(0, 200); } });
+      setBig_('VENDOR_ASKS', asks); return json_({ok:true});
     }
     if(b.action === 'decide'){
       const sh = sheet_(), data = sh.getDataRange().getValues(), H = data[0];
@@ -1236,6 +1254,87 @@ function rememberMsg_(k){
   arr.push(k);
   p.setProperty('SEEN_MSGS', JSON.stringify(arr.slice(-400)));   // Gmail labels also move handled threads out of the inbox
 }
+/* ---- vendors' bank-details link, sent from PHD Billing ----
+   Nickel's link for a vendor to enter their bank details is the vendor's own and it expires, and Nickel only hands it
+   out by email. So the console has Nickel email it to this mailbox, and this sends the vendor PHD's own email with it.
+   A link only ever goes to the vendor it was made for: Nickel's email has to name that vendor, or be the only one that
+   came in while only that vendor was waiting. Anything unsure is left alone, and after two hours the console says so. */
+const VENDOR_LINK_LABEL = 'PHD/Vendor link sent';
+function sendVendorAsks_(){
+  const asks = getBig_('VENDOR_ASKS') || [], waiting = () => asks.filter(a => a.status === 'waiting');
+  if(!waiting().length) return;
+  const oldest = Math.min.apply(null, waiting().map(a => a.at)), days = Math.max(1, Math.ceil((Date.now() - oldest) / 864e5) + 1);
+  const label = GmailApp.getUserLabelByName(VENDOR_LINK_LABEL) || GmailApp.createLabel(VENDOR_LINK_LABEL);
+  const msgs = [];
+  GmailApp.search('{from:nickel.com from:nickelpayments.com "nickelpayments.com"} -label:' + VENDOR_LINK_LABEL.replace(/[\/\s]/g, '-') + ' newer_than:' + days + 'd', 0, 20)
+    .forEach(t => t.getMessages().forEach(m => { if(/nickel/i.test(m.getFrom()) && m.getDate().getTime() >= oldest - 120000) msgs.push({m, t}); }));
+  msgs.sort((x, y) => x.m.getDate() - y.m.getDate());
+  let changed = false;
+  for(const {m, t} of msgs){
+    const link = nickelLink_(m.getBody()); if(!link) continue;
+    const when = m.getDate().getTime(), flat = vkey_(m.getSubject() + ' ' + m.getPlainBody());
+    const cand = waiting().filter(a => when >= a.at - 120000);
+    let hit = cand.filter(a => vkey_(a.vendor).length >= 4 && flat.indexOf(vkey_(a.vendor)) >= 0);
+    if(hit.length !== 1) hit = cand.length === 1 && waiting().length === 1 ? cand : [];
+    if(hit.length !== 1) continue;
+    const a = hit[0];
+    try{
+      let gif = null; if(a.gifUrl){ try{ const r = UrlFetchApp.fetch(a.gifUrl, {muteHttpExceptions:true}); if(r.getResponseCode() === 200) gif = r.getBlob().setName('walkthrough.gif'); }catch(e){} }
+      const me = Session.getEffectiveUser().getEmail();
+      GmailApp.sendEmail(a.to, 'Set up direct deposit with PHD Properties', vendorAskText_(a, link),
+        Object.assign({name:'PHD Billing', replyTo:me, htmlBody:vendorAskHtml_(a, link, !!gif)}, gif ? {inlineImages:{walk:gif}} : {}));
+      a.status = 'sent'; a.sentAt = Date.now(); changed = true;
+      t.addLabel(label); t.markRead(); t.moveToArchive();
+    }catch(e){ a.status = 'failed'; a.why = 'Sending failed: ' + String(e && e.message || e).slice(0, 160); changed = true; }
+  }
+  waiting().forEach(a => { if(Date.now() - a.at > 2 * 3600e3){ a.status = 'failed'; a.why = "Nickel's email with the link didn't come in (or didn't name the vendor) — use Nickel's own email instead"; changed = true; } });
+  if(changed) setBig_('VENDOR_ASKS', asks);
+}
+// the button link in Nickel's email: the one to its vendor page (not help, terms or unsubscribe)
+function nickelLink_(html){
+  const A = [], re = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi; let m;
+  while((m = re.exec(String(html || '')))) A.push({href:m[1].replace(/&amp;/g, '&').trim(), text:m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()});
+  const bad = h => !/^https:\/\//i.test(h) || /unsubscribe|privacy|terms|help|support|mailto:|preferences|facebook|linkedin|twitter|instagram/i.test(h);
+  const f = A.find(x => !bad(x.href) && /nickelpayments\.com/i.test(x.href)) || A.find(x => !bad(x.href) && /get started|set up|add|enter|provide|complete|update|payment|delivery|details/i.test(x.text));
+  return f ? f.href : '';
+}
+function vaEsc_(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function vendorAskText_(a, link){
+  return 'Hello from PHD Properties,\n\nPHD Properties pays vendors by bank transfer through Nickel, our secure payments partner. Add your bank details once and every invoice we approve goes straight to your account.\n\nAdd your payment details here (about 2 minutes, no sign-up needed):\n' + link + '\n\n' +
+    (a.bills.length ? 'Waiting to be paid:\n' + a.bills.map(b => '- ' + (b[0] ? 'Invoice #' + b[0] + ' · ' : '') + b[1] + ': $' + (b[2] / 100).toFixed(2)).join('\n') + '\n\n' : '') +
+    'Your bank information goes directly to Nickel\'s secure portal. PHD Properties never sees or stores your full account number. This link is just for you, so please don\'t forward it.\n\nLink expired, or prefer paper? Reply to this email and we can send a new link or an ACH authorization form.\n\nPHD Properties · Billing · Charleston, SC\nbilling@phdproperties.realestate · 843-212-6383';
+}
+function vendorAskHtml_(a, link, gif){
+  const P = '#6b2240', H = '#2b1520', T = '#3f383b', M = '#6f6469', L = '#8a7f84', B = '#e8dfe3', R = '#f3eef0', SH = 'box-shadow:0 8px 24px rgba(70,20,40,0.08);';
+  const card = (inner, pad) => '<tr><td style="background:#ffffff;border-radius:16px;border:1px solid ' + B + ';' + SH + 'padding:' + (pad || '22px 26px') + ';">' + inner + '</td></tr><tr><td style="height:18px;font-size:0;line-height:0;">&nbsp;</td></tr>';
+  const href = vaEsc_(link);
+  const bills = a.bills.length ? card('<p style="margin:0 0 12px;font-size:14px;font-weight:700;color:' + H + ';">Waiting to be paid</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="font-size:14px;">' +
+    a.bills.map(b => '<tr><td style="padding:9px 0;border-top:1px solid ' + R + ';color:' + T + ';">' + (b[0] ? 'Invoice #' + vaEsc_(b[0]) + ' · ' : '') + vaEsc_(b[1]) + '</td><td align="right" style="padding:9px 0;border-top:1px solid ' + R + ';font-weight:600;color:' + H + ';white-space:nowrap;">$' + (b[2] / 100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '</td></tr>').join('') +
+    '</table><p style="margin:12px 0 0;font-size:13px;line-height:1.5;color:' + L + ';">We\'ll pay ' + (a.bills.length === 1 ? 'this' : 'these') + ' as soon as your details are in.</p>') : '';
+  const walk = gif ? card('<p style="margin:0 0 4px;font-size:14px;font-weight:700;color:' + H + ';padding:0 4px;">Need a hand? Here\'s the walkthrough</p><p style="margin:0 0 14px;font-size:13px;line-height:1.5;color:' + L + ';padding:0 4px;">What you\'ll see after you click the button.</p>' +
+    '<img src="cid:walk" width="534" alt="Walkthrough: open the link and click Get Started, confirm your business details, then add your bank account and choose Bank transfer (ACH)." style="display:block;width:100%;max-width:534px;height:auto;border-radius:10px;border:1px solid ' + R + ';">' +
+    '<p style="margin:12px 0 0;font-size:12.5px;line-height:1.55;color:' + L + ';padding:0 4px;">Open the link → click <b>Get Started</b> → confirm your business details → add your bank account and choose <b>Bank transfer (ACH)</b>.</p>', '22px 22px 18px') : '';
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>Set up direct deposit with PHD Properties</title></head>' +
+    '<body style="margin:0;padding:0;background:#f2edef;-webkit-font-smoothing:antialiased;"><div style="display:none;max-height:0;overflow:hidden;opacity:0;">Add your bank details once and PHD Properties can pay your invoices by direct deposit.</div>' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f2edef;"><tr><td align="center" style="padding:36px 16px 40px;">' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;color:' + H + ';">' +
+    '<tr><td style="padding:0 6px 18px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="font-size:17px;font-weight:700;letter-spacing:-0.2px;color:' + P + ';">PHD Properties</td><td align="right" style="font-size:13px;color:' + M + ';">Billing</td></tr></table></td></tr>' +
+    '<tr><td style="background:#ffffff;border-radius:18px;border:1px solid ' + B + ';box-shadow:0 10px 30px rgba(70,20,40,0.10),0 2px 6px rgba(70,20,40,0.06);"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">' +
+    '<tr><td style="height:6px;background:' + P + ';border-radius:18px 18px 0 0;font-size:0;line-height:0;">&nbsp;</td></tr>' +
+    '<tr><td style="padding:34px 36px 8px;"><p style="margin:0 0 6px;font-size:14px;color:' + M + ';">For ' + vaEsc_(a.vendor) + '</p>' +
+    '<h1 style="margin:0 0 14px;font-size:25px;line-height:1.25;font-weight:700;letter-spacing:-0.4px;color:' + H + ';">Let\'s get you set up to be paid by direct deposit</h1>' +
+    '<p style="margin:0 0 24px;font-size:15.5px;line-height:1.6;color:' + T + ';">PHD Properties pays vendors by bank transfer through <b>Nickel</b>, our secure payments partner. Add your bank details once and every invoice we approve goes straight to your account — no checks in the mail.</p></td></tr>' +
+    '<tr><td align="center" style="padding:0 36px 10px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-radius:12px;background:' + P + ';box-shadow:0 6px 16px rgba(107,34,64,0.28);">' +
+    '<a href="' + href + '" style="display:inline-block;padding:16px 34px;font-size:16px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:12px;">Add my payment details</a></td></tr></table></td></tr>' +
+    '<tr><td align="center" style="padding:6px 36px 30px;font-size:13px;color:' + L + ';">Takes about 2 minutes · no sign-up needed</td></tr></table></td></tr>' +
+    '<tr><td style="height:18px;font-size:0;line-height:0;">&nbsp;</td></tr>' + bills + walk +
+    '<tr><td style="background:#fbf7f9;border-radius:16px;border:1px solid ' + B + ';padding:20px 26px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td valign="top" width="34" style="font-size:20px;line-height:1;padding-top:1px;">🔒</td>' +
+    '<td valign="top" style="font-size:13.5px;line-height:1.6;color:' + T + ';"><b style="color:' + H + ';">Your details stay private.</b> Your bank information goes directly to Nickel\'s secure portal — PHD Properties never sees or stores your full account number. This link is just for you, so please don\'t forward it.</td></tr></table></td></tr>' +
+    '<tr><td style="padding:24px 10px 0;font-size:13.5px;line-height:1.6;color:' + M + ';text-align:center;">Link expired, or prefer paper? Just reply to this email — we can send a new link or an ACH authorization form instead.</td></tr>' +
+    '<tr><td style="padding:26px 10px 0;text-align:center;font-size:12px;line-height:1.6;color:#9a9094;">PHD Properties · Billing · Charleston, SC<br><a href="mailto:billing@phdproperties.realestate" style="color:' + M + ';text-decoration:underline;">billing@phdproperties.realestate</a> · 843-212-6383</td></tr>' +
+    '</table></td></tr></table></body></html>';
+}
+
 /* ---- payment reminders for bills already in the console ----
    A vendor sends 2–3 reminders for each unpaid bill, and the office forwards each one. Reading every one with Claude
    only to find a bill that's already in the console wastes API credits, so each email is first checked against the
