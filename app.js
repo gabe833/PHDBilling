@@ -22345,9 +22345,19 @@ function rcMdWhy(m, row, prop){
     const feeC = itemFeeC(it, prop), got = take(mdB, aC), gotF = feeC ? take(mdA, feeC) : true;
     if(got && gotF) return;
     const missC = (got ? 0 : aC) + (gotF ? 0 : feeC), b = it.billId ? billList().find(z => z.id === it.billId) : null;
+    // already in MagicDoor: either waiting for the next sync to show on the statement, or on another month's statement
+    // because MagicDoor files a bill by its date (a Nov 30 invoice is on November's statement) — timing, nothing to fix
+    if(it.mdBill || it.mdLine || it.mdAdded){
+      const addedAt = String((it.mdAdded || {}).at || ""), synced = String(S.md.syncedAt || "");
+      const near = [-1, 1, -2].map(k => PMCore.monthAdd(m, k)).find(mm => { const s2 = PMCore.mdStmt(S.md, mp, mm); return s2 && (s2.bills || []).some(l => cents(l.a) === aC); });
+      if(addedAt && addedAt > synced) return add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}`, conC:missC, mdC:0, diffC:-missC, kind:"timing",
+        why:`Added to MagicDoor ${fdateS(addedAt.slice(0, 10))}${feeC ? " with its admin fee" : ""} — it shows on MagicDoor's statement after the next sync (hourly, or Sync now on the MagicDoor page).`});
+      return add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}`, conC:missC, mdC:0, diffC:-missC, kind:"timing",
+        why:`In MagicDoor${near ? `, on its ${monthLabel(near)} statement` : ""} — MagicDoor files a bill by its date${it.date ? ` (${fd(it.date)})` : ""}, while the console takes it off the ${monthLabel(m)} payout. Both charge the owner once.`});
+    }
     add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}`, conC:missC, mdC:0, diffC:-missC, kind:"fix",
-      why:`On the console's ${monthLabel(m)} statement${it.date ? ` (${fd(it.date)})` : ""}${b && b.billNo ? `, invoice ${esc(b.billNo)}` : ""}${feeC ? ` with its ${usd(feeC)} admin fee` : ""}, but not on MagicDoor's${it.mdBill || it.mdLine ? " — it was added to MagicDoor, on another month's statement" : ""}.`,
-      acts:!(it.mdBill || it.mdLine) ? [{id:"addMd", label:"Add to MagicDoor", run:() => mdAddBill(row, it)}] : []});
+      why:`On the console's ${monthLabel(m)} statement${it.date ? ` (${fd(it.date)})` : ""}${b && b.billNo ? `, invoice ${esc(b.billNo)}` : ""}${feeC ? ` with its ${usd(feeC)} admin fee` : ""}, but not in MagicDoor.`,
+      acts:[{id:"addMd", label:"Add to MagicDoor", run:() => mdAddBill(row, it)}]});
   });
   mdB.filter(b => !b.used).forEach(b => add({k:"mdb:" + b.d + b.a, label:`${b.v || "Bill"} ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"fix",
     why:`On MagicDoor's statement (${fd(b.d)}: ${esc(String(b.t || "").slice(0, 90))}) but not on the console's ${monthLabel(m)} — add it here if the owner pays it, or delete it in MagicDoor if it's a mistake.`, acts:[{id:"addCon", label:"Add it here", run:() => rcAddFromMd(m, prop, b)}]}));
