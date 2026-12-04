@@ -3050,3 +3050,17 @@ table.tbl.bl-tbl{width:100%;table-layout:auto}
 .ib-payrow{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line,#e5e7eb);border-radius:10px;cursor:pointer;font-size:13.5px;line-height:1.4}
 .ib-payrow:has(input:checked){border-color:var(--accent,#1f5c56);background:rgba(31,92,86,.06)}
 .ib-payrow input{margin-top:3px}
+
+/* Reconcile: why MagicDoor is different, line by line */
+.rcw{display:flex;flex-direction:column;gap:8px;margin-bottom:6px}
+.rcw-r{border:1px solid var(--ds-line,#e5e7eb);border-radius:12px;padding:12px 14px;background:#fff}
+.rcw-r.k-fix{border-left:3px solid #c9932c;border-radius:0 12px 12px 0}
+.rcw-r.k-unk{border-left:3px solid #b3261e;border-radius:0 12px 12px 0}
+.rcw-h{display:flex;align-items:center;gap:8px}
+.rcw-h b{font-size:13.5px}
+.rcw-d{margin-left:auto;font-weight:600;font-size:13.5px}
+.rcw-n{display:flex;gap:16px;font-size:12px;color:var(--ds-ink-3,#6b7280);margin-top:4px}
+.rcw-n b{color:var(--ds-ink,#111);font-weight:600}
+.rcw-r p{margin:6px 0 0;font-size:12.5px;line-height:1.45;color:var(--ds-ink-2,#374151)}
+.rcw-a{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.rcw-sum{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#137333;padding:2px 2px}

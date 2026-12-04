@@ -22277,3 +22277,183 @@ function ibPayCard(it, nos){
     return ibCard0(it);
   };
 }
+
+/* =====================================================================
+   Why MagicDoor's owner statement is different — line by line
+   MagicDoor's owner statement arrives in parts (rent in, fees, bills and admin fees, unpaid bills carried from earlier
+   months). Each part is set against the console's own figure for the same thing, so a difference is never just a total:
+   it is rent counted in a different month, a fee MagicDoor hasn't charged yet, a bill only one side has, or a bill
+   paid here that MagicDoor still shows unpaid. Each line says which, and offers the fix when there is one:
+     timing   — both are right, MagicDoor just counts it in another month: explained on its own, nothing to do
+     carried  — an unpaid bill MagicDoor keeps listing; last month's payout already took it off
+     fix      — one side is missing something or disagrees: the fix is a button (add to MagicDoor, mark paid there,
+                use MagicDoor's figure here); every write asks first and nothing moves money
+   Whatever no line accounts for is shown as "not explained" — never hidden.
+   ===================================================================== */
+function rcMdWhy(m, row, prop){
+  if(!row || !PMCore.has(row.mdNet) || !(typeof mdReady === "function" && mdReady())) return null;
+  const x = mdFor(prop.id); if(!x || !x.property) return null;
+  const mp = x.property.id, st = PMCore.mdStmt(S.md, mp, m); if(!st) return null;
+  const shared = typeof mdx === "function" && mdx() && (mdx().linkedPerMdProp[mp] || 0) > 1;
+  if(shared) return {shared:true, lines:[], residualC:0, note:`MagicDoor keeps one owner statement for ${x.property.name}, which covers ${mdx().linkedPerMdProp[mp]} rentals here — compare it with them together`};
+  const c = pmCalc(row, prop), over = m < todayISO().slice(0, 7), open = !over && !row.locked && !(pmState().meta[m] || {}).closed;
+  const sumA = L => (L || []).reduce((a, b) => a + cents(b.a != null ? b.a : b), 0);
+  const fd = d => fdateS(String(d).slice(0, 10)), lines = [];
+  const add = (o) => { if(Math.abs(o.diffC || 0) > 1 || o.always) lines.push(o); };
+  const carry = rcCarried(prop, m), rawC = c.calcC - cents(row.mdNet) - carry.c;
+
+  // 1 · rent: MagicDoor's statement counts payments by the day they arrived; its tenant ledger says which month they paid
+  const leases = (S.md.leases || []).filter(l => l.propertyId === mp && (!x.unit || !l.unitId || l.unitId === x.unit.id || !shared));
+  const lm = mm => leases.reduce((a, l) => { const o = (l.months || {})[mm]; if(o){ a.paid += cents(o.paid); a.pays.push(...(o.pays || [])); } return a; }, {paid:0, pays:[]});
+  const L0 = lm(m), stRent = cents(st.rentIn), rentD = c.recv - stRent;
+  if(Math.abs(rentD) > 1){
+    const m0 = m + "-01", early = L0.pays.filter(([d]) => d < m0), early$ = early.reduce((a, p) => a + cents(p[1]), 0);
+    const nextPays = lm(PMCore.monthAdd(m, 1)).pays.filter(([d]) => d.slice(0, 7) === m), prevPays = lm(PMCore.monthAdd(m, -1)).pays.filter(([d]) => d.slice(0, 7) === m);
+    const list = P => P.map(([d, a]) => `${fd(d)} ${usd(cents(a))}`).join(", ");
+    const rentRight = Math.abs(L0.paid - c.recv) <= 1;
+    if(rentRight) add({k:"rent", label:"Rent", conC:c.recv, mdC:stRent, diffC:rentD, kind:"timing",
+      why:`Both say ${usd(c.recv)} was paid toward ${monthLabel(m)}'s rent. MagicDoor's statement puts a payment in the month it arrived${early.length ? `, so ${usd(early$)} paid early (${list(early)}) is on ${monthLabel(PMCore.monthAdd(m, -1))}'s statement` : ""}${nextPays.length ? `; ${list(nextPays)} paid now for next month is on this one` : ""}${prevPays.length ? `; ${list(prevPays)} paid now for last month is on this one` : ""}.`});
+    else {
+      const can = !row.locked && !row.paidOut && open !== null;
+      add({k:"rent", label:"Rent", conC:c.recv, mdC:stRent, diffC:rentD, kind:"fix",
+        why:`MagicDoor's tenant ledger shows ${usd(L0.paid)} paid toward ${monthLabel(m)}${L0.pays.length ? ` (${list(L0.pays)})` : ""}; the console has ${usd(c.recv)}.${early.length ? ` ${usd(early$)} of it was paid in ${monthLabel(PMCore.monthAdd(m, -1))}.` : ""}${row.paidOut ? " The payout already went out on the console's figure." : ""}`,
+        acts:can ? [{id:"rentMd", label:`Use MagicDoor's ${usd(L0.paid)}`, run:() => rcUseMdRent(m, prop, L0.paid / 100)}] : []});
+    }
+  }
+  // 2 · other owner income (an owner contribution, a refund) — MagicDoor's cash in beyond rent
+  const stOther = Math.max(0, cents(st.cashIn) - stRent) - cents(st.deposits || 0), otherD = c.otherC - stOther;
+  if(Math.abs(otherD) > 1) add({k:"other", label:"Other income", conC:c.otherC, mdC:stOther, diffC:otherD, kind:"fix", why:"Owner income that isn't rent (a contribution, a refund) is on one side only — check it belongs to this month."});
+  // 3 · management and leasing fees
+  const conFee = c.pmFeeC + c.leasingC, mdFee = sumA(st.fees), feeD = -(conFee - mdFee);
+  if(Math.abs(feeD) > 1){
+    if(!mdFee && open) add({k:"fee", label:"PM fee", conC:conFee, mdC:0, diffC:feeD, kind:"timing", why:`MagicDoor charges ${monthLabel(m)}'s management fee later in the month, around the payout — the console takes it off now.`});
+    else add({k:"fee", label:"PM and leasing fees", conC:conFee, mdC:mdFee, diffC:feeD, kind:"fix",
+      why:`MagicDoor charged ${usd(mdFee)}; the console works out ${usd(conFee)} (${esc(feeRuleText(prop.feeRule))}${row.feeCredit ? `, less a ${usd(cents(row.feeCredit))} fee credit` : ""}).${row.feeCredit ? " MagicDoor's fee has to leave the credit off." : " Check the fee rule on both sides."}`});
+  }
+  // 4 · bills and admin fees new this month: each console bill against MagicDoor's statement
+  const st0 = PMCore.mdStmt(S.md, mp, PMCore.monthAdd(m, -1)), row0 = pmRow(PMCore.monthAdd(m, -1), prop.id);
+  const fresh = mdStmtFresh(st, st0, row0, row, prop), mdB = fresh("bills").map(b => ({...b, used:false})), mdA = fresh("admin").map(b => ({...b, used:false}));
+  const take = (L, aC) => { const f = L.find(b => !b.used && cents(b.a) === aC); if(f){ f.used = true; return f; } return null; };
+  (row.repairItems || []).forEach(it => {
+    const aC = cents(it.amount); if(!aC || it.payer === "tenant") return;
+    const feeC = itemFeeC(it, prop), got = take(mdB, aC), gotF = feeC ? take(mdA, feeC) : true;
+    if(got && gotF) return;
+    const missC = (got ? 0 : aC) + (gotF ? 0 : feeC), b = it.billId ? billList().find(z => z.id === it.billId) : null;
+    add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}`, conC:missC, mdC:0, diffC:-missC, kind:"fix",
+      why:`On the console's ${monthLabel(m)} statement${it.date ? ` (${fd(it.date)})` : ""}${b && b.billNo ? `, invoice ${esc(b.billNo)}` : ""}${feeC ? ` with its ${usd(feeC)} admin fee` : ""}, but not on MagicDoor's${it.mdBill || it.mdLine ? " — it was added to MagicDoor, on another month's statement" : ""}.`,
+      acts:!(it.mdBill || it.mdLine) ? [{id:"addMd", label:"Add to MagicDoor", run:() => mdAddBill(row, it)}] : []});
+  });
+  mdB.filter(b => !b.used).forEach(b => add({k:"mdb:" + b.d + b.a, label:`${b.v || "Bill"} ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"fix",
+    why:`On MagicDoor's statement (${fd(b.d)}: ${esc(String(b.t || "").slice(0, 90))}) but not on the console's ${monthLabel(m)} — add it here if the owner pays it, or delete it in MagicDoor if it's a mistake.`, acts:[{id:"addCon", label:"Add it here", run:() => rcAddFromMd(m, prop, b)}]}));
+  mdA.filter(b => !b.used).forEach(b => add({k:"mda:" + b.d + b.a, label:`Admin fee ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"fix", why:`MagicDoor charged an admin fee (${esc(String(b.t || "").slice(0, 90))}) the console doesn't have for ${monthLabel(m)}.`}));
+  // 5 · unpaid bills MagicDoor keeps carrying — already taken off last month's payout; mark them paid there when they were paid
+  if(carry.c){
+    const pay = rcMdSettleable(prop, mp, st, fresh);
+    add({k:"carried", label:`${carry.n || ""} carried unpaid in MagicDoor`.trim(), conC:0, mdC:carry.c, diffC:0, always:true, kind:"carried",
+      why:`MagicDoor still lists ${usd(carry.c)} of bills and admin fees as unpaid from an earlier month; that month's payout already took them off, so they don't change this one.${pay.length ? ` ${pay.length === 1 ? "It was" : pay.length + " of them were"} paid (${pay.map(p => `${esc(p.label)}, paid ${fd(p.date)}`).join("; ")}) — mark ${pay.length === 1 ? "it" : "them"} paid in MagicDoor and the statement clears.` : ""}`,
+      acts:pay.length ? [{id:"settle", label:`Mark ${pay.length === 1 ? "it" : pay.length} paid in MagicDoor`, run:() => rcSettleInMd(pay)}] : []});
+  }
+  // 6 · the console's own entries MagicDoor never sees
+  const adjs = (row.adjustments || []).filter(a => !a.md && cents(a.amount));
+  if(adjs.length){ const aC = adjs.reduce((t, a) => t + cents(a.amount), 0);
+    add({k:"adj", label:"Console adjustments", conC:aC, mdC:0, diffC:aC, kind:"timing", why:adjs.map(a => `${a.amount < 0 ? "−" : "+"}${usd(Math.abs(cents(a.amount)))} ${esc(a.note || "")}`).join(" · ") + " — entries the console keeps for itself (late rent, carry-overs, recoveries); MagicDoor has them in other months."}); }
+  const explained = lines.reduce((t, l) => t + (l.diffC || 0), 0), residualC = rawC - explained;
+  return {lines, residualC, rawC, fixes:lines.filter(l => l.kind === "fix"), timing:lines.filter(l => l.kind === "timing")};
+}
+// MagicDoor bills still owed on this rental that the console has as paid (paid outside Nickel or through it)
+function rcMdSettleable(prop, mp, st){
+  const out = [], seen = new Set();
+  (S.md.bills || []).filter(b => b.owed > 0.004 && (b.lines || []).some(l => l.propertyId === mp)).forEach(mb => {
+    const onSt = (st.bills || []).concat(st.admin || []).some(l => cents(l.a) === cents(mb.owed) || cents(l.a) === cents(mb.total));
+    if(!onSt) return;
+    // the console bill it is: linked by id, or same rental, amount and vendor
+    const cb = billList().find(b => b.status === "paid" && b.propertyId === prop.id && ((b.mdBill && String(b.mdBill) === String(mb.id)) || (cents(b.amount) === cents(mb.total) && mdVendorLoose(b.vendor) === mdVendorLoose(mb.vendor))));
+    // its admin fee bill (PHD Property Management, "10% Admin Fee - <memo>")
+    const parent = !cb && /admin fee/i.test(String(mb.memo || "")) ? billList().find(b => b.status === "paid" && b.propertyId === prop.id && String(mb.memo || "").toLowerCase().includes(String(b.memo || "~~").toLowerCase().slice(0, 30))) : null;
+    const b = cb || parent; if(!b || seen.has(mb.id) || b.mdSettledAll) return; seen.add(mb.id);
+    out.push({mb, b, amtC:cents(mb.owed), date:String((b.pay || {}).date || todayISO()).slice(0, 10), label:`${mb.vendor || b.vendor} ${usd(cents(mb.owed))}${parent ? " (admin fee)" : ""}`});
+  });
+  return out;
+}
+async function rcSettleInMd(list){
+  if(!confirm(`Mark paid in MagicDoor:\n\n${list.map(p => `• ${p.label} — paid ${fdateS(p.date)}`).join("\n")}\n\nRecorded as a manual payment from the Nickel Rental Income account. No money moves.`)) return;
+  const ok = [], bad = [];
+  for(const p of list){
+    try{
+      await mdFn({mode:"billSettle", confirm:true, billId:p.mb.id, amount:p.amtC / 100, date:p.date, ref:(p.b.pay && (p.b.pay.paymentId || p.b.pay.ref)) || p.b.id, consoleRef:p.b.id});
+      snapshot(); const b = billById(p.b.id); if(b){ b.mdSettled = {at:new Date().toISOString(), billId:p.mb.id}; billSave(b, false); } commit();
+      ok.push(p.label);
+    }catch(e){ bad.push(`${p.label}: ${e.message}`); }
+  }
+  if(ok.length && typeof actLog === "function") actLog("rentals", `Marked paid in MagicDoor: ${ok.join("; ")}`, {side:"pm"});
+  toast(`${ok.length} marked paid in MagicDoor${bad.length ? ` · ${bad.length} didn't: ${bad[0]}` : ""} — the statement updates on the next MagicDoor sync`, !bad.length);
+}
+function rcUseMdRent(m, prop, amount){
+  const row = pmRow(m, prop.id); if(!row) return;
+  if(!confirm(`${prop.name} · ${monthLabel(m)}\n\nSet rent received to ${usd(cents(amount))} — what MagicDoor's tenant ledger shows paid toward ${monthLabel(m)} (it's ${usd(cents(row.rentReceived || 0))} now)?\n\nThe owner payout is worked out again from it.`)) return;
+  snapshot(); row.rentReceived = amount; row.md = Object.assign({}, row.md, {rentReceived:amount, at:todayISO(), fromWhy:true}); pmTouch(row); commit();
+  if(typeof actLog === "function") actLog("rentals", `${prop.name} · ${monthLabel(m)}: rent received set to ${usd(cents(amount))} from MagicDoor's tenant ledger (Reconcile)`, {side:"pm"});
+  toast("Rent updated from MagicDoor", true); rcSheet(m, prop.id);
+}
+function rcAddFromMd(m, prop, b){
+  const row = pmRow(m, prop.id); if(!row) return;
+  if(!confirm(`Add to ${prop.name}'s ${monthLabel(m)} statement here:\n\n${b.v || "Bill"} ${usd(cents(b.a))} · ${fdateS(b.d)}\n${b.t || ""}\n\nIt comes off the owner's payout, the same as in MagicDoor.`)) return;
+  snapshot(); row.repairItems = row.repairItems || [];
+  row.repairItems.push({id:uid(), date:b.d, vendor:b.v || "", memo:String(b.t || "From MagicDoor's statement").slice(0, 120), amount:cents(b.a) / 100, feeMode:"none", source:"MagicDoor", mdFromWhy:true});
+  if(row.locked){ row.repairs = null; row.adminFee = null; }
+  pmTouch(row); commit(); toast("Added from MagicDoor's statement", true); rcSheet(m, prop.id);
+}
+// the MagicDoor check uses the line-by-line answer: timing only → waiting (or matches once the month is over); fixes → say what
+{
+  const rcRow0 = rcRow;
+  rcRow = function(m, row, prop, ledger){
+    const r = rcRow0.apply(this, arguments);
+    try{
+      const md = r.steps.md; if(!md || md.s === "ok" || md.s === "na") return r;
+      const w = rcMdWhy(m, row, prop); if(!w || w.shared) return r;
+      r.mdWhy = w;
+      const res = Math.abs(w.residualC) > 100;   // within a dollar counts as explained
+      if(!w.fixes.length && !res){
+        r.steps.md = {s:m < todayISO().slice(0, 7) ? "ok" : "wait", a:md.a, t:`MagicDoor says ${usd(md.a)} — the same once timing is allowed for: ${w.timing.map(l => l.label.toLowerCase()).join(", ") || "carried bills"}`};
+      } else {
+        const parts = w.fixes.map(l => l.label + (l.k === "rent" ? " differs" : l.diffC < 0 ? " not in MagicDoor" : " only in MagicDoor"));
+        r.steps.md = Object.assign({}, md, {t:`MagicDoor ${usd(md.a)} vs console ${usd(r.c.calcC)}: ${parts.join(" · ")}${w.timing.length ? ` · plus timing (${w.timing.map(l => l.label.toLowerCase()).join(", ")})` : ""}${res ? ` · ${usd(Math.abs(w.residualC))} not explained` : ""}`});
+      }
+      // recount the card's state the same way rcRow0 did
+      r.bad = RC_STEPS.filter(([k]) => r.steps[k].s === "bad").map(([k]) => k);
+      r.varC = r.bad.reduce((a, k) => a + (r.steps[k].d || 0), 0);
+      const reviewed = !!(r.review && r.review.sig === r.sig);
+      r.state = r.bad.length ? (reviewed ? "reviewed" : "issue") : RC_STEPS.some(([k]) => r.steps[k].s === "wait") ? "waiting" : "matched";
+      r.stale = !!(r.review && !reviewed && r.bad.length);
+    }catch(e){ console.warn("rcMdWhy", e); }
+    return r;
+  };
+}
+// in the detail panel: the breakdown, before "How the payout adds up"
+{
+  const rcSheet0 = rcSheet;
+  rcSheet = function(m, pid, dir){
+    rcSheet0.apply(this, arguments);
+    try{
+      const r = rcData(m).find(x => x.prop.id === pid), w = r && (r.mdWhy || rcMdWhy(m, r.row, r.prop)); if(!w) return;
+      const sh = $("#sheet"), anchor = [...sh.querySelectorAll(".rc-sec")].find(e => /How the payout adds up/.test(e.textContent)); if(!anchor) return;
+      const box = elm("div", "rc-why-md");
+      if(w.shared){ box.innerHTML = `<div class="rc-sec">Why MagicDoor is different</div><p class="muted" style="font-size:13px">${esc(w.note)}</p>`; anchor.before(box); return; }
+      if(!w.lines.length && Math.abs(w.residualC) <= 100) return;
+      const tag = {timing:["green", "Timing — nothing to do"], carried:["grey", "Carried over"], fix:["gold", "Needs a fix"]};
+      const sgn = d => d ? `${d > 0 ? "+" : "−"}${usd(Math.abs(d))}` : "";
+      box.innerHTML = `<div class="rc-sec">Why MagicDoor is different <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0">· console ${usd(r.c.calcC)} vs MagicDoor ${usd(cents(r.row.mdNet))}</span></div>
+        <div class="rcw">${w.lines.map((l, i) => `<div class="rcw-r k-${l.kind}">
+            <div class="rcw-h"><b>${esc(l.label)}</b><span class="tag ${tag[l.kind][0]}">${tag[l.kind][1]}</span><span class="num rcw-d">${sgn(l.diffC)}</span></div>
+            <div class="rcw-n">${l.conC || l.mdC ? `<span>Console <b class="num">${usd(l.conC || 0)}</b></span><span>MagicDoor <b class="num">${usd(l.mdC || 0)}</b></span>` : ""}</div>
+            <p>${l.why}</p>
+            ${(l.acts || []).length ? `<div class="rcw-a">${l.acts.map((a, j) => `<button class="btn sm ${j ? "" : "primary"}" data-rcw="${i}:${j}">${esc(a.label)}</button>`).join("")}</div>` : ""}</div>`).join("")}
+          ${Math.abs(w.residualC) > 100 ? `<div class="rcw-r k-unk"><div class="rcw-h"><b>Not explained yet</b><span class="tag red">Look into it</span><span class="num rcw-d">${sgn(w.residualC)}</span></div><p>Nothing on either statement accounts for this part. Open MagicDoor's owner statement for ${monthLabel(m)} next to the console's to find it, then explain it below.</p></div>`
+            : `<div class="rcw-sum">${icon("check")} Every dollar of the ${usd(Math.abs(w.rawC))} is accounted for above${w.fixes.length ? ` — ${w.fixes.length} fix${w.fixes.length === 1 ? "" : "es"} to make` : ""}.</div>`}</div>`;
+      anchor.before(box);
+      box.querySelectorAll("[data-rcw]").forEach(b => b.onclick = async () => { const [i, j] = b.dataset.rcw.split(":").map(Number); b.disabled = true; try{ await w.lines[i].acts[j].run(); } finally { b.disabled = false; } });
+      // the note box: write the explanation for them when it's all timing
+      const note = $("#rcNote"); if(note && !note.value && w.lines.length) note.placeholder = w.lines.map(l => `${l.label}: ${l.kind === "timing" ? "timing" : l.kind === "carried" ? "carried over" : "fixed"}`).join(" · ");
+    }catch(e){ console.warn("rcMdWhy sheet", e); }
+  };
+}
