@@ -1438,6 +1438,9 @@ async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
   }
   // a payment sent from the console that was cancelled (or failed) in Nickel: the bill goes back to To pay right away
   let gone = false;
+  // …and the Chat card that paid it stops saying Paid (also for a bill that was already put back)
+  const apId = S((b.approval || {}).id) || S((b.pay || {}).approvalId);
+  if (apId && b.status === "open" && b.pay && b.pay.canceled) { try { await apCardCanceled(apId, id); } catch (e) { console.error("card after cancel:", e); } }
   if (ps === "UNPAID" && paidC === 0 && ["paid", "paying"].includes(b.status) && b.pay && b.pay.method === "Nickel" && b.pay.paymentId && spend(bud)) {
     // Nickel's bill says nothing was paid: the payment was cancelled or failed (a payment on its way shows the bill as paid
     // or scheduled in Nickel, never unpaid) — at once when the payment's record says so, otherwise 10 minutes after sending
@@ -1447,7 +1450,7 @@ async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
   return patch("pm_bill", id, (x) => {
     if (x.status === "void") return;
     x.pay = x.pay || null;
-    if (gone && ["paid", "paying"].includes(x.status)) { x.status = "open"; x.pay = { ...(x.pay || {}), canceled: true, canceledAt: new Date().toISOString() }; if (x.approval) x.approval = { ...x.approval, status: "removed" }; return; }
+    if (gone && ["paid", "paying"].includes(x.status)) { x.status = "open"; x.pay = { ...(x.pay || {}), canceled: true, canceledAt: new Date().toISOString(), approvalId: S((x.approval || {}).id) }; if (x.approval) x.approval = { ...x.approval, status: "removed" }; return; }
     if (ps === "PAID") {
       if (x.status !== "paid") { x.status = "paid"; x.pay = { ...(x.pay || {}), method: viaNickel ? "Nickel" : (x.pay && x.pay.method) || "Recorded in Nickel", date: day(nb.paidDate) || today(), by: (x.pay && x.pay.by) || "Nickel", approval: false }; }
       else if (viaNickel && x.pay && x.pay.method === "Nickel" && nb.paidDate) x.pay.date = day(nb.paidDate);
@@ -2256,6 +2259,15 @@ async function apAskBank(x: Obj, by: string, items?: Obj[]) {
   try { await rest("audit_log", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ actor: by, kind: "nickel", doc_id: nvId, action: "request_bank_details", data: { vendor: v.name, email: v.email, from: "Google Chat", via: r.via } }) }); } catch { /* logged in the approval too */ }
 }
 // every 10 minutes (with the automatic run): a vendor that now has a bank account in Nickel → the bill can be approved
+// a bill paid from a card whose payment was then cancelled in Nickel: the card says so instead of Paid
+async function apCardCanceled(apId: string, billId: string) {
+  const a = await apGet(apId); if (!a) return;
+  const x = (a.items || []).find((y: Obj) => y.billId === billId && ["paid", "paying", "approving", "nickel-approval"].includes(y.state)); if (!x) return;
+  x.state = "failed"; x.why = "payment cancelled in Nickel — not paid";
+  if (!a.items.some((y: Obj) => ["pending", "approving", "needs-bank"].includes(y.state))) a.status = "done";
+  a.log.push({ at: new Date().toISOString(), by: "Nickel", did: "payment cancelled: " + x.vendor });
+  await apSave(a); await apRefreshCard(a);
+}
 async function apBankWatch(): Promise<number> {
   const open: Obj[] = [];
   for (const id of (await apIndex()).slice(0, 60)) {
