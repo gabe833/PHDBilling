@@ -2256,12 +2256,19 @@ async function apBankWatch(): Promise<number> {
   await syncMatches();
   const map = await nkMap(), vendors = await vendorsList(); let n = 0;
   for (const a of open) {
-    const ready: Obj[] = [];
+    const ready: Obj[] = [], gone: Obj[] = [];
     for (const x of a.items.filter((y: Obj) => y.state === "needs-bank")) {
       const b = await apBill(x.billId), nv = b ? apNv(map, vendors, b).nv : null, bank = nv && bankOf(nv);
-      if (!b || b.status !== "open") { x.state = "removed"; x.why = "no longer open"; continue; }
+      if (!b || b.status !== "open") { x.state = "removed"; x.why = !b ? "the bill was deleted" : b.status === "paid" ? "paid outside this card" : "no longer open"; gone.push(x); continue; }
       if (!bank) continue;
       x.state = "pending"; x.payoutLabel = S(bank.label) || "bank ····" + S(bank.last4); x.snap = apSnap(b, nv); x.nickelVendorId = S(nv.id); ready.push(x);
+    }
+    // a bill paid some other way (card, check, in Nickel) comes off the card, and a card with nothing left to pay closes
+    if (gone.length) {
+      for (const x of gone) await apMark(x.billId, (ap) => ap && ap.id === a.id ? { ...ap, status: "removed" } : null);
+      if (!a.items.some((y: Obj) => ["pending", "approving", "needs-bank"].includes(y.state))) a.status = a.items.some((y: Obj) => ["paying", "paid", "nickel-approval"].includes(y.state)) ? "done" : "cancelled";
+      a.log.push({ at: new Date().toISOString(), by: "PHD approvals", did: "taken off (paid elsewhere or closed): " + gone.map((x) => x.vendor).join(", ") });
+      if (!ready.length) { await apSave(a); await apRefreshCard(a); continue; }
     }
     if (!ready.length) continue;
     a.log.push({ at: new Date().toISOString(), by: "PHD approvals", did: "bank details in: " + ready.map((x) => x.vendor).join(", ") });
