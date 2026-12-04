@@ -22363,8 +22363,12 @@ function rcMdWhy(m, row, prop){
     why:`On MagicDoor's statement (${fd(b.d)}: ${esc(String(b.t || "").slice(0, 90))}) but not on the console's ${monthLabel(m)} — add it here if the owner pays it, or delete it in MagicDoor if it's a mistake.`, acts:[{id:"addCon", label:"Add it here", run:() => rcAddFromMd(m, prop, b)}]}));
   mdA.filter(b => !b.used).forEach(b => add({k:"mda:" + b.d + b.a, label:`Admin fee ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"fix", why:`MagicDoor charged an admin fee (${esc(String(b.t || "").slice(0, 90))}) the console doesn't have for ${monthLabel(m)}.`}));
   // 5 · unpaid bills MagicDoor keeps carrying — already taken off last month's payout; mark them paid there when they were paid
+  const pay0 = rcMdSettleable(prop, mp, st, fresh);
+  if(!carry.c && pay0.length) add({k:"settle", label:"Paid here, unpaid in MagicDoor", conC:0, mdC:pay0.reduce((t, p) => t + p.amtC, 0), diffC:0, always:true, kind:"carried",
+    why:`${pay0.map(p => `${esc(p.label)}, paid ${fd(p.date)}`).join("; ")} — MagicDoor still shows ${pay0.length === 1 ? "it" : "them"} unpaid. It doesn't change the payout, but MagicDoor's statement keeps listing ${pay0.length === 1 ? "it" : "them"} until marked paid.`,
+    acts:[{id:"settle", label:`Mark ${pay0.length === 1 ? "it" : pay0.length} paid in MagicDoor`, run:() => rcSettleInMd(pay0)}]});
   if(carry.c){
-    const pay = rcMdSettleable(prop, mp, st, fresh);
+    const pay = pay0;
     add({k:"carried", label:`${carry.n || ""} carried unpaid in MagicDoor`.trim(), conC:0, mdC:carry.c, diffC:0, always:true, kind:"carried",
       why:`MagicDoor still lists ${usd(carry.c)} of bills and admin fees as unpaid from an earlier month; that month's payout already took them off, so they don't change this one.${pay.length ? ` ${pay.length === 1 ? "It was" : pay.length + " of them were"} paid (${pay.map(p => `${esc(p.label)}, paid ${fd(p.date)}`).join("; ")}) — mark ${pay.length === 1 ? "it" : "them"} paid in MagicDoor and the statement clears.` : ""}`,
       acts:pay.length ? [{id:"settle", label:`Mark ${pay.length === 1 ? "it" : pay.length} paid in MagicDoor`, run:() => rcSettleInMd(pay)}] : []});
