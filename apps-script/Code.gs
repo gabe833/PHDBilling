@@ -1203,6 +1203,9 @@ function appendRow_(r){
   r.id = r.id || Utilities.getUuid().slice(0, 8);
   r.received_at = new Date();
   sheet_().appendRow(HEADERS.map(h => r[h] == null ? '' : r[h]));
+  // an invoice read in this run counts for the reminders that come after it in the same run
+  if(inboxBills__ && r.status === 'pending' && r.vendor && Number(r.total) > 0)
+    inboxBills__.push([vkey_(r.vendor).slice(0, 30), String(r.order_no || '').slice(0, 20), Math.round(Number(r.total) * 100), r.pay_status === 'paid' ? 'p' : 'o', String(r.vendor).slice(0, 28) + ' (in the inbox)']);
 }
 // sheets made before a column was added get its header written once
 let headersChecked_ = false;
@@ -1244,34 +1247,53 @@ const REMIND_RE_ = /remind|past[\s-]*due|overdue|outstanding|balance\s*(is\s*)?d
 const PAIDLIKE_RE_ = /payment\s*(has\s*been\s*|was\s*)?(received|applied|processed|confirmed|successful)|payment\s*confirmation|thank\s*you\s*for\s*(your\s*)?payment|receipt\s*for\s*(your\s*)?payment|paid\s*in\s*full|was\s*paid|you\s*paid/i;
 function vkey_(s){ return String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/\b(llc|llp|inc|co|corp|the)\b/g, '').replace(/[^a-z0-9]/g, ''); }   // the console's mdVendorLoose
 function invNo_(s){ return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+/, ''); }
+// the bills to check against: the console's, plus what's already in this inbox (read, waiting to be approved) — the
+// office often forwards the invoice and then its reminders before anyone approves the first one
+let inboxBills__ = null;
+function inboxBills_(){
+  if(inboxBills__) return inboxBills__;
+  const since = Date.now() - 240 * 864e5;
+  inboxBills__ = readRows_().filter(r => (r.status === 'pending' || r.status === 'approved') && r.vendor && Number(r.total) > 0 && !(r.received_at && new Date(r.received_at).getTime() < since))
+    .map(r => [vkey_(r.vendor).slice(0, 30), String(r.order_no || '').slice(0, 20), Math.round(Number(r.total) * 100), r.pay_status === 'paid' ? 'p' : 'o', String(r.vendor).slice(0, 28) + (r.status === 'pending' ? ' (in the inbox)' : '')]);
+  return inboxBills__;
+}
 function reminderDup_(subject, text, names, addr){
-  const bills = getBig_('KNOWN_BILLS') || []; if(!bills.length) return null;
   const head = String(subject || '') + '\n' + String(text || '').slice(0, 3000);
   if(!REMIND_RE_.test(head) || PAIDLIKE_RE_.test(head)) return null;
+  const bills = (getBig_('KNOWN_BILLS') || []).concat(inboxBills_()); if(!bills.length) return null;
   const hay = [subject, text, (names || []).join(' ')].join('\n');
   const vmap = getBig_('VENDOR_MAP') || {}, vks = new Set();
   (hay.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []).concat([addr]).forEach(e => { e = String(e).toLowerCase(); if(vmap[e]) vks.add(vmap[e]); const d = e.split('@')[1]; if(d && vmap['@' + d]) vks.add(vmap['@' + d]); });
   const flat = vkey_(hay);
   bills.forEach(b => { if(b[0] && b[0].length >= 6 && flat.indexOf(b[0]) >= 0) vks.add(b[0]); });
   if(!vks.size) return null;
-  const mine = bills.filter(b => vks.has(b[0])), theirs = new Set(mine.map(b => invNo_(b[1])).filter(Boolean));
-  // invoice numbers it names ("Invoice #66973", "Inv 379", "invoice number: 38833")
-  const nos = new Set(); let m; const re = /\b(?:invoice|inv)\b\.?\s*(?:number|num|no\.?|#)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{2,})/gi;
-  while((m = re.exec(hay))){ const n = invNo_(m[1]); if(n.length >= 3 && /\d/.test(n)) nos.add(n); }
-  const hashNos = new Set(); const re2 = /#\s*([0-9][0-9-]{2,})/g; while((m = re2.exec(hay))){ const n = invNo_(m[1]); if(n.length >= 3) hashNos.add(n); }
-  if([...nos].some(n => !theirs.has(n))) return null;                       // names an invoice the console doesn't have: read it
+  const mine = bills.filter(b => vks.has(b[0]));
   const label = b => b[4] + (b[1] ? ' invoice #' + b[1] : '') + ' ($' + (b[2] / 100).toFixed(2) + ', ' + (b[3] === 'p' ? 'paid' : 'unpaid') + ')';
-  const byNo = mine.filter(b => b[1] && (nos.has(invNo_(b[1])) || hashNos.has(invNo_(b[1]))));
-  if(byNo.length) return byNo.slice(0, 3).map(label).join(', ') + (byNo.length > 3 ? ' and ' + (byNo.length - 3) + ' more' : '');
-  if(nos.size) return null;
-  // no invoice number: the amount, when exactly one of this vendor's bills is that much
+  let m;
+  // the amounts it names
   const amts = new Set(); const re3 = /\$\s?([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})|[0-9]+\.[0-9]{2})/g;
   while((m = re3.exec(hay))) amts.add(Math.round(Number(m[1].replace(/,/g, '')) * 100));
-  // only for a plain reminder ("amount due" is on every invoice) and one open bill: a vendor that bills the same amount
-  // every two weeks sends a new $50 invoice that looks just like a reminder for the last one
+  // invoice numbers it names ("Invoice #66973", "Inv 379", "invoice number: 38833")
+  const nos = new Set(); const re = /\b(?:invoice|inv)\b\.?\s*(?:number|num|no\.?|#)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{2,})/gi;
+  while((m = re.exec(hay))){ const n = invNo_(m[1]); if(n.length >= 3 && /\d/.test(n)) nos.add(n); }
+  const hashNos = new Set(); const re2 = /#\s*([0-9][0-9-]{2,})/g; while((m = re2.exec(hay))){ const n = invNo_(m[1]); if(n.length >= 3) hashNos.add(n); }
+  const found = new Set();
+  for(const n of nos){
+    const hit = mine.filter(b => b[1] && invNo_(b[1]) === n);
+    if(hit.length){ hit.forEach(b => found.add(b)); continue; }
+    // a bill entered without its invoice number: the one of this vendor's bills with no number, at the amount it names
+    const loose = mine.filter(b => !b[1] && b[3] === 'o' && amts.has(b[2]) && !found.has(b));
+    if(loose.length === 1){ found.add(loose[0]); continue; }
+    return null;                                                    // an invoice the console doesn't have: read it
+  }
+  mine.filter(b => b[1] && hashNos.has(invNo_(b[1]))).forEach(b => found.add(b));
+  if(found.size){ const L = [...found]; return L.slice(0, 3).map(label).join(', ') + (L.length > 3 ? ' and ' + (L.length - 3) + ' more' : ''); }
+  if(nos.size) return null;
+  // no invoice number: the amount — only for a plain reminder ("amount due" is on every invoice) and only one bill at that
+  // amount: a vendor that bills the same amount every two weeks sends a new $50 invoice that looks just like a reminder
   if(!/remind|past[\s-]*due|overdue|(final|second|third|late)\s*notice|has\s*not\s*been\s*paid|still\s*open|awaiting\s*payment/i.test(head)) return null;
-  const byAmt = mine.filter(b => b[3] === 'o' && amts.has(b[2]));
-  return byAmt.length === 1 && mine.filter(b => amts.has(b[2])).length === 1 ? label(byAmt[0]) : null;
+  const byAmt = mine.filter(b => amts.has(b[2]));
+  return byAmt.length === 1 && byAmt[0][3] === 'o' ? label(byAmt[0]) : null;
 }
 // a list or map too big for one script property (9 KB each) kept in numbered pieces
 function setBig_(key, val){
