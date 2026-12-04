@@ -543,10 +543,12 @@ function doPostBody_(b, lock){
     // reaches this mailbox, then PHD's email goes to the vendor with that link (sendVendorAsks_)
     if(b.action === 'vendorAsk'){
       const okE = x => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(String(x || ''));
-      if(!okE(b.to)) return json_({ok:false, error:"The vendor's email doesn't look right"});
+      const toList = String(b.to || '').split(/[,;\s]+/).filter(Boolean).slice(0, 5);
+      if(!toList.length || !toList.every(okE)) return json_({ok:false, error:"The email address doesn't look right"});
+      b.to = toList.join(',');
       const asks = (getBig_('VENDOR_ASKS') || []).filter(a => !(a.vendorId === String(b.vendorId || '') && a.status === 'waiting'));
       const a = {id:Utilities.getUuid().slice(0, 8), vendor:String(b.vendor || '').slice(0, 80), display:String(b.display || b.vendor || '').slice(0, 80), vendorId:String(b.vendorId || '').slice(0, 60),
-        nkId:String(b.nickelVendorId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40), kind:b.kind === 'owner' ? 'owner' : 'vendor', to:String(b.to).trim().slice(0, 120),
+        nkId:String(b.nickelVendorId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40), kind:['owner', 'autopay'].indexOf(b.kind) >= 0 ? b.kind : 'vendor', to:String(b.to).trim().slice(0, 400),
         bills:(Array.isArray(b.bills) ? b.bills : []).slice(0, 8).map(x => [String(x[0] || '').slice(0, 30), String(x[1] || '').slice(0, 60), Math.round(Number(x[2]) || 0)]),
         gifUrl:/^https:\/\/[a-z0-9.-]+\/[a-z0-9._\/-]+\.gif$/i.test(String(b.gifUrl || '')) ? String(b.gifUrl) : '', by:String(b.by || '').slice(0, 80), at:Date.now(), status:'waiting'};
       asks.push(a); setBig_('VENDOR_ASKS', asks.slice(-60));
@@ -1283,9 +1285,9 @@ function sendVendorAsks_(){
     if(hit.length !== 1) continue;
     const a = hit[0];
     try{
-      let gif = null; if(a.gifUrl){ try{ const r = UrlFetchApp.fetch(a.gifUrl, {muteHttpExceptions:true}); if(r.getResponseCode() === 200) gif = r.getBlob().setName('walkthrough.gif'); }catch(e){} }
+      let gif = null; if(a.gifUrl && a.kind !== 'autopay'){ try{ const r = UrlFetchApp.fetch(a.gifUrl, {muteHttpExceptions:true}); if(r.getResponseCode() === 200) gif = r.getBlob().setName('walkthrough.gif'); }catch(e){} }
       const me = Session.getEffectiveUser().getEmail();
-      GmailApp.sendEmail(a.to, a.kind === 'owner' ? 'Set up direct deposit for your owner payouts' : 'Set up direct deposit with PHD Properties', vendorAskText_(a, link),
+      GmailApp.sendEmail(a.to, a.kind === 'owner' ? 'Set up direct deposit for your owner payouts' : a.kind === 'autopay' ? 'Pay your PHD Properties invoices by bank transfer' : 'Set up direct deposit with PHD Properties', vendorAskText_(a, link),
         Object.assign({name:'PHD Billing', replyTo:me, htmlBody:vendorAskHtml_(a, link, !!gif)}, gif ? {inlineImages:{walk:gif}} : {}));
       a.status = 'sent'; a.sentAt = Date.now(); changed = true;
       t.addLabel(label); t.markRead(); t.moveToArchive();
@@ -1304,12 +1306,15 @@ function nickelLink_(html){
 }
 function vaEsc_(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function vaCopy_(a){
+  if(a.kind === 'autopay') return {h:'Pay your PHD Properties invoices by bank transfer', btn:'Add my bank account',
+    p:'Save a bank account with <b>Nickel</b>, our secure payments partner, and PHD Properties can collect your owner invoices straight from your account — no checks to write or mail.',
+    t:'Save a bank account with Nickel, our secure payments partner, and PHD Properties can collect your owner invoices straight from your account. No checks to write or mail.'};
   return a.kind === 'owner'
     ? {h:'Let\'s set up direct deposit for your owner payouts', p:'PHD Properties sends owner payouts by bank transfer through <b>Nickel</b>, our secure payments partner. Add your bank details once and each month\'s payout goes straight to your account — no checks in the mail.', t:'PHD Properties sends owner payouts by bank transfer through Nickel, our secure payments partner. Add your bank details once and each month\'s payout goes straight to your account.'}
     : {h:'Let\'s get you set up to be paid by direct deposit', p:'PHD Properties pays vendors by bank transfer through <b>Nickel</b>, our secure payments partner. Add your bank details once and every invoice we approve goes straight to your account — no checks in the mail.', t:'PHD Properties pays vendors by bank transfer through Nickel, our secure payments partner. Add your bank details once and every invoice we approve goes straight to your account.'};
 }
 function vendorAskText_(a, link){
-  return 'Hello from PHD Properties,\n\n' + vaCopy_(a).t + '\n\nAdd your payment details here (about 2 minutes, no sign-up needed):\n' + link + '\n\n' +
+  return 'Hello from PHD Properties,\n\n' + vaCopy_(a).t + '\n\n' + (a.kind === 'autopay' ? 'Add your bank account here' : 'Add your payment details here') + ' (about 2 minutes, no sign-up needed):\n' + link + '\n\n' +
     (a.bills.length ? 'Waiting to be paid:\n' + a.bills.map(b => '- ' + (b[0] ? 'Invoice #' + b[0] + ' · ' : '') + b[1] + ': $' + (b[2] / 100).toFixed(2)).join('\n') + '\n\n' : '') +
     'Your bank information goes directly to Nickel\'s secure portal. PHD Properties never sees or stores your full account number. This link is just for you, so please don\'t forward it.\n\nLink expired, or prefer paper? Reply to this email and we can send a new link or an ACH authorization form.\n\nPHD Properties · Billing · Charleston, SC\nbilling@phdproperties.realestate · 843-212-6383';
 }
@@ -1334,7 +1339,7 @@ function vendorAskHtml_(a, link, gif){
     '<h1 style="margin:0 0 14px;font-size:25px;line-height:1.25;font-weight:700;letter-spacing:-0.4px;color:' + H + ';">' + vaCopy_(a).h + '</h1>' +
     '<p style="margin:0 0 24px;font-size:15.5px;line-height:1.6;color:' + T + ';">' + vaCopy_(a).p + '</p></td></tr>' +
     '<tr><td align="center" style="padding:0 36px 10px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-radius:12px;background:' + P + ';box-shadow:0 6px 16px rgba(107,34,64,0.28);">' +
-    '<a href="' + href + '" style="display:inline-block;padding:16px 34px;font-size:16px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:12px;">Add my payment details</a></td></tr></table></td></tr>' +
+    '<a href="' + href + '" style="display:inline-block;padding:16px 34px;font-size:16px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:12px;">' + (vaCopy_(a).btn || 'Add my payment details') + '</a></td></tr></table></td></tr>' +
     '<tr><td align="center" style="padding:6px 36px 30px;font-size:13px;color:' + L + ';">Takes about 2 minutes · no sign-up needed</td></tr></table></td></tr>' +
     '<tr><td style="height:18px;font-size:0;line-height:0;">&nbsp;</td></tr>' + bills + walk +
     '<tr><td style="background:#fbf7f9;border-radius:16px;border:1px solid ' + B + ';padding:20px 26px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td valign="top" width="34" style="font-size:20px;line-height:1;padding-top:1px;">🔒</td>' +

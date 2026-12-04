@@ -13769,13 +13769,13 @@ function ownerNickelCard(o){
       <div class="ps-kv"><span>Nickel customer</span><b>${esc(c.name || "")}${(c.emails || []).length ? " · " + esc(c.emails.join(", ")) : ""}</b></div>
       <div class="ps-kv"><span>Account on file</span><b>${onFile.length ? onFile.map(m => esc(m.label)).join(", ") : info && info.loading ? "Checking…" : "None"}</b></div>
       <p class="help">${onFile.length ? "Invoices for this owner can be charged to the account on file from the invoice (you confirm each charge)." : "With a bank account on file, you can charge this owner's invoices from the console instead of waiting for them to pay the link. Nickel's form lets the owner add it themselves."}</p>
-      ${onFile.length ? "" : `<div class="bl-pay"><button class="btn sm" id="owAuto">${c.autopayAsked ? "Email the form again" : "Email the owner Nickel's form"}</button>${c.autopayAsked ? `<span class="muted" style="font-size:12.5px">Sent ${esc(fdateS(String(c.autopayAsked).slice(0, 10)))}</span>` : ""}</div>`}
+      ${onFile.length ? "" : `<div class="bl-pay"><button class="btn sm" id="owAuto">${c.autopayAsked ? "Send bank-account email again" : "Send bank-account email"}</button>${c.autopayAsked ? `<span class="muted" style="font-size:12.5px">Sent ${esc(fdateS(String(c.autopayAsked).slice(0, 10)))}</span>` : ""}</div>`}
     </div>`;
   const b = card.querySelector("#owAuto");
   if(b) b.onclick = async () => {
     const emails = [o.email].concat(String(o.cc || "").split(/[,;\s]+/)).filter(e => e && /@/.test(e));
     if(!emails.length) return toast("Add the owner's email first");
-    try{ const r = await nkRun("owner.autopay", {ownerId:o.id, emails}, `Email ${ownerLabel(o)} Nickel's form to add a bank account`); if(r.ok){ toast(`Nickel emailed the form to ${emails.join(", ")}`); render(); } }catch(e){ toast(e.message); }
+    try{ const r = await nkRun("owner.autopay", {ownerId:o.id, emails}, `Email ${ownerLabel(o)} the link to put a bank account on file`); if(r.ok){ toast(r.via === "PHD Billing" ? `PHD Billing will email ${emails.join(", ")} the link in the next few minutes` : `Nickel emailed its form to ${emails.join(", ")}`, true); render(); } }catch(e){ toast(e.message); }
   };
   return card;
 }
@@ -15007,7 +15007,7 @@ function brandOf(el){
   if(/docs\.google\.com\/spreadsheets/.test(h)) return "sheets";
   if(/mail\.google|^mailto:/.test(h)) return "gmail";
   if(/nickel/.test(h)) return "nickel";
-  if(el.id === "vnAsk" || el.dataset.vask != null || el.dataset.pask != null || /payment-details email|bank details/i.test(t)) return "gmail";   // sent from PHD Billing
+  if(el.id === "vnAsk" || el.id === "owAuto" || el.dataset.vask != null || el.dataset.pask != null || /payment-details email|bank details/i.test(t)) return "gmail";   // sent from PHD Billing
   if(/nickel/i.test(t) || /^create in quickbooks/i.test(t) || el.dataset.rc != null) return "nickel";
   if(el.id === "poSend" || el.id === "dnGo" || /by bank transfer/i.test(t)) return "nickel";
   if(/^(email|send|remind|save (as|\d+ as) gmail|save .*draft)/i.test(t)) return "gmail";

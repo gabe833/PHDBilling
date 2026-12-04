@@ -276,7 +276,7 @@ async function inboxCall(conn: Obj, body: Obj | null, q: Obj = {}): Promise<Obj>
   if (!j.ok) throw new Error(S(j.error) || "The receipt inbox didn't answer");
   return j;
 }
-async function bankAsk(o: { key: string; name: string; nickelName?: string; to: string[]; nickelVendorId: string; kind?: string; bills?: unknown[] }, confirm: Ask, title: string): Promise<Obj> {
+async function bankAsk(o: { key: string; name: string; nickelName?: string; to: string[]; nickelVendorId: string; kind?: string; bills?: unknown[]; call?: (emails: string[]) => Promise<Obj> }, confirm: Ask, title: string): Promise<Obj> {
   const conn = (await docData("shared", "inbox")) || {};
   let mailbox = "", ask: Obj | null = null;
   if (conn.url && conn.token) {
@@ -288,9 +288,10 @@ async function bankAsk(o: { key: string; name: string; nickelName?: string; to: 
   }
   if (mailbox) {
     ask = await inboxCall(conn, { action: "vendorAsk", vendorId: o.key, vendor: o.nickelName || o.name, display: o.name, nickelVendorId: o.nickelVendorId, kind: o.kind || "vendor",
-      to: o.to[0], bills: (o.bills || []).slice(0, 8), gifUrl: GIF_URL });
+      to: o.to.join(","), bills: (o.bills || []).slice(0, 8), gifUrl: GIF_URL });
   }
-  const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: o.nickelVendorId, emails: mailbox ? [mailbox] : o.to }] }, confirm);
+  const emails = mailbox ? [mailbox] : o.to;
+  const r = o.call ? await o.call(emails) : await tool("request_vendor_delivery_details", { requests: [{ vendorId: o.nickelVendorId, emails }] }, confirm);
   if (!r.ok) {
     if (ask) { try { await inboxCall(conn, { action: "vendorAskCancel", id: ask.id, why: "Nickel didn't make the link" }); } catch { /* shows as not sent after 2 hours */ } }
     return { ...r, via: mailbox ? "PHD Billing" : "Nickel" };
@@ -1095,11 +1096,14 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const c = (map.customers || {})[o.id]; if (!c || !c.id) throw new Error("Add the owner to Nickel first");
     const to = ((body.emails || []) as unknown[]).map((e) => S(e).trim()).filter(isEmail).slice(0, 5); if (!to.length && isEmail(o.email)) to.push(S(o.email).trim());
     if (!to.length) throw new Error("Add the owner's email");
-    const req: Obj = { customerId: c.id, emails: to }; if (S(body.memo).trim()) req.memo = S(body.memo).trim().slice(0, 240);
-    const r = await tool("request_payment_method_on_file", { requests: [req] }, ask(`Email ${S(o.name || o.company)} Nickel's form to put a bank account on file`));
+    // sent from PHD Billing like the bank-details emails: Nickel's link for this owner (as a Nickel customer) goes to
+    // the billing mailbox and the inbox script emails the owner PHD's version with it
+    const confirm = ask(`Email ${S(o.name || o.company)} the link to put a bank account on file for their invoices`);
+    const r = await bankAsk({ key: "autopay:" + o.id, name: S(o.company || o.name), nickelName: S(c.name), to, nickelVendorId: S(c.id), kind: "autopay",
+      call: async (emails) => { const req: Obj = { customerId: c.id, emails }; if (S(body.memo).trim()) req.memo = S(body.memo).trim().slice(0, 240); return await tool("request_payment_method_on_file", { requests: [req] }, confirm); } }, confirm, "");
     if (!r.ok) return refused(r, "The request");
-    await saveMap((m) => { m.customers[o.id] = { ...(m.customers[o.id] || {}), autopayAsked: new Date().toISOString() }; });
-    return { ok: true };
+    await saveMap((m) => { m.customers[o.id] = { ...(m.customers[o.id] || {}), autopayAsked: new Date().toISOString(), autopayVia: r.via }; });
+    return { ok: true, via: r.via };
   }
 
   /* ---- a payee that isn't one of the console's vendors (a tenant getting a deposit back) ---- */
