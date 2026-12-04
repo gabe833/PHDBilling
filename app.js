@@ -5259,6 +5259,7 @@ function pmStartMonth(m, quiet){
 /* the first person to open the console in a new month starts it, so nobody has to remember */
 function pmAutoStart(){
   const m = thisMonth(), P2 = pmState();
+  if(typeof mdReady === "function" && mdReady() && S.ui._mdLinked !== S.md.syncedAt){ S.ui._mdLinked = S.md.syncedAt; try{ mdLinkBills(); }catch(e){ console.warn("mdLinkBills", e); } }
   if(P2.properties.length && pmMonthRows(m).length && S.ui._filled !== m){ S.ui._filled = m; if(mdFillMonth(m)){ commit(); } return false; }
   if(!P2.properties.length || pmMonthRows(m).length || S.ui._autoTried === m) return false;
   S.ui._autoTried = m;
@@ -5339,7 +5340,7 @@ function billNkCell(b){
 }
 function mdBillCell(b){
   if(b.movedTo) return `<span class="muted" title="On a project invoice — not a MagicDoor bill">—</span>`;
-  const f = mdFindBillItem(b.id); if(!f) return `<span class="muted">—</span>`;
+  const f = mdFindBillItem(b.id); if(!f) return b.mdBill ? `<span class="md-ok bl-ok" title="This bill is in MagicDoor (no owner month here charges it yet)">${icon("check")} In MagicDoor</span>` : `<span class="muted">—</span>`;
   const st = mdItemState(f.it);
   if(st === "in") return `<span class="md-ok bl-ok" title="This bill is in MagicDoor">${icon("check")} In MagicDoor</span>`;
   if(st === "added") return mdItemTag(f.it, true);
@@ -5351,6 +5352,46 @@ function mdItemTag(it, short){
   if(s === "missing") return `<span class="tag red md-miss" title="Entered in the console only — MagicDoor's owner statement doesn't include it yet">${short ? "Not in MD" : "Not in MagicDoor"}</span>`;
   if(s === "added") return `<span class="tag gold md-added" title="${esc(`Marked as entered in MagicDoor${it.mdAdded.at ? " on " + fdateS(String(it.mdAdded.at).slice(0, 10)) : ""}${it.mdAdded.by ? " by " + it.mdAdded.by : ""} — the next sync links it`)}">${short ? "Entered in MD" : "Entered in MagicDoor · waiting to match"}</span>`;
   return "";
+}
+// a console bill that never got linked to its MagicDoor bill (entered here and in MagicDoor separately, before the sync
+// linked bills): the one MagicDoor bill on the same rental, same vendor and amount, dated within 120 days, that no other
+// console bill holds — and the owner-row item that charged it (MagicDoor's copy, or one typed in). Only a single match counts.
+function mdBillMatches(){
+  if(typeof mdReady !== "function" || !mdReady()) return [];
+  const C = cents, dn = d => PMCore.dayNum(String(d).slice(0, 10)), out = [];
+  const claimed = new Set(billList().filter(b => b.mdBill).map(b => String(b.mdBill)));
+  Object.values(pmState().rows).forEach(r => (r.repairItems || []).forEach(i => { if(i.billId && i.mdBill) claimed.add(String(i.mdBill)); }));
+  const usedItems = new Set();
+  billList().forEach(b => {
+    if(b.status === "void" || b.movedTo || !b.propertyId || b.mdBill || mdFindBillItem(b.id) || !(C(b.amount) > 0)) return;
+    const p = pmProp(b.propertyId), x = p && mdFor(p.id), mp = x && x.property && x.property.id; if(!mp) return;
+    const c = (S.md.bills || []).filter(m => !m.company && m.date && !claimed.has(String(m.id)) && mdVendorLoose(m.vendor) === mdVendorLoose(b.vendor)
+      && (m.lines || []).some(l => l.propertyId === mp && C(l.amount) === C(b.amount)) && Math.abs(dn(m.date) - dn(b.date || m.date)) <= 120);
+    if(c.length !== 1) return;
+    const mb = c[0]; let row = null, it = null;
+    for(const r of Object.values(pmState().rows)){ if(r.propertyId !== p.id || r.deleted) continue;
+      it = (r.repairItems || []).find(i => !i.billId && !usedItems.has(i) && (String(i.mdBill) === String(mb.id) || (mb.lines || []).some(l => l.id === i.mdLine)))
+        || (r.repairItems || []).find(i => !i.billId && !usedItems.has(i) && !i.mdLine && !i.mdBill && C(i.amount) === C(b.amount) && (!i.vendor || mdVendorLoose(i.vendor) === mdVendorLoose(b.vendor)));
+      if(it){ row = r; usedItems.add(it); break; } }
+    claimed.add(String(mb.id)); out.push({b, mb, row, it});
+  });
+  return out;
+}
+function mdLinkBills(){
+  const L = mdBillMatches(); if(!L.length) return 0;
+  snapshot();
+  L.forEach(({b, mb, row, it}) => {
+    b.mdBill = String(mb.id);
+    if(it){ it.billId = b.id; if(!it.mdBill) it.mdBill = String(mb.id); if(!it.mdLine){ const li = (mb.lines || []).find(l => cents(l.amount) === cents(b.amount)); if(li) it.mdLine = li.id; } pmTouch(row);
+      // already charged on that month's statement: the bill only tracks paying the vendor (billSyncDeduction leaves it)
+      if(!(b.charged && b.charged.month)) b.charged = {month:row.month, via:"MagicDoor"};
+      if(b.recover === "deduct" && !(b.deduct && b.deduct.month)) b.deduct = {month:row.month, pid:b.propertyId}; }
+    // saved as is, not through billSave: re-running the deduction would add a second line to an owner month
+    b.updatedAt = new Date().toISOString(); b.updatedBy = "Automatic"; pmState().bills[b.id] = b;
+  });
+  commit();
+  if(typeof actLog === "function") actLog("bills", `Linked ${L.length} bill${L.length === 1 ? "" : "s"} to MagicDoor: ${L.map(({b}) => `${b.vendor} ${usd(cents(b.amount))} · ${(pmProp(b.propertyId) || {}).name || ""}`).join("; ")}`, {side:"pm"});
+  return L.length;
 }
 function mdFindBillItem(billId){
   for(const r of Object.values(pmState().rows)){ if(r.deleted) continue; const it = (r.repairItems || []).find(i => i.billId === billId); if(it) return {row:r, it}; }
