@@ -22386,8 +22386,16 @@ function rcMdSettleable(prop, mp, st){
   (S.md.bills || []).filter(b => b.owed > 0.004 && (b.lines || []).some(l => l.propertyId === mp)).forEach(mb => {
     // the console bill it is: linked by id, or same rental, amount and vendor
     const cb = billList().find(b => b.status === "paid" && b.propertyId === prop.id && ((b.mdBill && String(b.mdBill) === String(mb.id)) || (cents(b.amount) === cents(mb.total) && mdVendorLoose(b.vendor) === mdVendorLoose(mb.vendor))));
-    // its admin fee bill (PHD Property Management, "10% Admin Fee - <memo>")
-    const parent = !cb && /admin fee/i.test(String(mb.memo || "")) ? billList().find(b => b.status === "paid" && b.propertyId === prop.id && String(mb.memo || "").toLowerCase().includes(String(b.memo || "~~").toLowerCase().slice(0, 30))) : null;
+    // its admin fee bill (PHD Property Management, "10% Admin Fee - <the vendor bill's memo>"): PHD's own fee, collected when
+    // the owner payout that took it off goes out — so it's marked paid only once that payout has gone, never with the vendor bill
+    let parent = null;
+    if(!cb && /admin fee/i.test(String(mb.memo || ""))){
+      const tail = String(mb.memo || "").replace(/^.*?admin fee\s*-\s*/i, "").trim().toLowerCase();
+      const pmb = (S.md.bills || []).find(x => x !== mb && (x.lines || []).some(l => l.propertyId === mp) && String(x.memo || "").trim().toLowerCase() === tail);
+      const pb = pmb && billList().find(b => b.propertyId === prop.id && b.status !== "void" && ((b.mdBill && String(b.mdBill) === String(pmb.id)) || (cents(b.amount) === cents(pmb.total) && mdVendorLoose(b.vendor) === mdVendorLoose(pmb.vendor))));
+      const f = pb && typeof mdFindBillItem === "function" ? mdFindBillItem(pb.id) : null;
+      if(pb && f && f.row && f.row.paidOut && !f.row.paidOut.pending) parent = Object.assign({}, pb, {pay:{date:String(f.row.paidOut.date || todayISO()).slice(0, 10), ref:f.row.paidOut.ref || ""}});
+    }
     const b = cb || parent; if(!b || seen.has(mb.id) || b.mdSettledAll) return; seen.add(mb.id);
     out.push({mb, b, amtC:cents(mb.owed), date:String((b.pay || {}).date || todayISO()).slice(0, 10), label:`${mb.vendor || b.vendor} ${usd(cents(mb.owed))}${parent ? " (admin fee)" : ""}`});
   });
