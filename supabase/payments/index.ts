@@ -1439,7 +1439,10 @@ async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
   // a payment sent from the console that was cancelled (or failed) in Nickel: the bill goes back to To pay right away
   let gone = false;
   if (ps === "UNPAID" && paidC === 0 && ["paid", "paying"].includes(b.status) && b.pay && b.pay.method === "Nickel" && b.pay.paymentId && spend(bud)) {
-    const pi = await billPaymentInfo(S(b.pay.paymentId)); if (pi && /CANCEL|FAIL|RETURN|REJECT/.test(S(pi.delivery))) { gone = true; rc = pi; }
+    // Nickel's bill says nothing was paid: the payment was cancelled or failed (a payment on its way shows the bill as paid
+    // or scheduled in Nickel, never unpaid) — at once when the payment's record says so, otherwise 10 minutes after sending
+    const pi = await billPaymentInfo(S(b.pay.paymentId));
+    if ((pi && /CANCEL|FAIL|RETURN|REJECT/.test(S(pi.delivery))) || Date.now() - Date.parse(S(b.pay.at) || "0") > 10 * 60_000) { gone = true; if (pi) rc = pi; }
   }
   return patch("pm_bill", id, (x) => {
     if (x.status === "void") return;
