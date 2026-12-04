@@ -22252,6 +22252,8 @@ function ibPayCard(it, nos){
   card.querySelector('[data-x="asbill"]').onclick = e => { e.preventDefault(); d.notPayment = true; card.replaceWith(inboxCard(it)); };
   card.querySelector('[data-x="paid"]').onclick = async () => {
     const b = billList().find(x => x.id === d.payPick); if(!b || b.status !== "open") return toast("That bill isn't open any more — refresh");
+    // a bill that's also waiting in Nickel would still be paid from there: say so before it's marked paid here
+    if(b.nickel && b.nickel.billId && !confirm(`${b.vendor} ${usd(cents(b.amount))} is also in Nickel as unpaid.\n\nAfter marking it paid here, delete it in Nickel (reference ${b.nickel.ref || "PHD-" + b.id.replace(/^bl_/, "")}) so it isn't paid a second time. Continue?`)) return;
     snapshot();
     b.status = "paid";
     b.pay = {method:"Paid outside Nickel", date:when, ref:nos.length ? "Invoice #" + nos[0] : "", by:billWho(), at:new Date().toISOString(),
