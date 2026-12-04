@@ -1436,9 +1436,15 @@ async function syncBill(id: string, b: Obj, bud: Budget): Promise<boolean> {
     const pid = S((b.pay || {}).paymentId || (rc && rc.id)) || await findBillPayment(nb);
     if (pid) rc = (await billPaymentInfo(pid)) || rc;
   }
+  // a payment sent from the console that was cancelled (or failed) in Nickel: the bill goes back to To pay right away
+  let gone = false;
+  if (ps === "UNPAID" && paidC === 0 && ["paid", "paying"].includes(b.status) && b.pay && b.pay.method === "Nickel" && b.pay.paymentId && spend(bud)) {
+    const pi = await billPaymentInfo(S(b.pay.paymentId)); if (pi && /CANCEL|FAIL|RETURN|REJECT/.test(S(pi.delivery))) { gone = true; rc = pi; }
+  }
   return patch("pm_bill", id, (x) => {
     if (x.status === "void") return;
     x.pay = x.pay || null;
+    if (gone && ["paid", "paying"].includes(x.status)) { x.status = "open"; x.pay = { ...(x.pay || {}), canceled: true, canceledAt: new Date().toISOString() }; if (x.approval) x.approval = { ...x.approval, status: "removed" }; return; }
     if (ps === "PAID") {
       if (x.status !== "paid") { x.status = "paid"; x.pay = { ...(x.pay || {}), method: viaNickel ? "Nickel" : (x.pay && x.pay.method) || "Recorded in Nickel", date: day(nb.paidDate) || today(), by: (x.pay && x.pay.by) || "Nickel", approval: false }; }
       else if (viaNickel && x.pay && x.pay.method === "Nickel" && nb.paidDate) x.pay.date = day(nb.paidDate);
@@ -2200,7 +2206,10 @@ async function apCreate(ids: string[], o: Obj): Promise<{ a: Obj | null; problem
   for (const id of ids.slice(0, AP_MAX)) { const r = await apItem(id, ctx, o.create !== false, o.by); if (r.item) items.push(r.item); else problems.push(r.why); }
   if (ids.length > AP_MAX) problems.push(`${ids.length - AP_MAX} more bill(s) — up to ${AP_MAX} per card`);
   if (!items.length) return { a: null, problems };
-  const pf = await payFrom(), acct = pf.find((m) => m.id === o.from) || pf.find((m) => m.isDefault) || pf[0]; if (!acct) throw new Error("No account to pay from in Nickel");
+  // pay-from: the account picked, else the console's default for paying bills (Nickel PM Operating), never Nickel's own
+  // default (RE Operating) — a card sent automatically or from Chat has no account picked
+  const pf = await payFrom(), dflt = S((await accounting()).nickelPayFrom);
+  const acct = pf.find((m) => m.id === o.from) || pf.find((m) => m.id === dflt) || pf.find((m) => /PM Operating Account/i.test(S(m.label))) || pf.find((m) => m.isDefault) || pf[0]; if (!acct) throw new Error("No account to pay from in Nickel");
   const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16), now = new Date();
   const a: Obj = { id, by: o.by, byName: S(o.byName).slice(0, 60) || o.by, approver: o.to, from: acct.id, fromLabel: acctName(acct.label), byDue: o.byDue === true, items, status: "open", group: !!o.group,
     createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + AP_DAYS * 864e5).toISOString(), space: o.space, questions: [], log: [{ at: now.toISOString(), by: o.by, did: o.did || "sent" }] };
@@ -2347,7 +2356,7 @@ async function blBuild(f: Obj, email: string): Promise<Obj> {
     const r = { id: b.id, vendor: S(b.vendor), amountC: cents(b.amount), due: S(b.due), property: S(b.propertyName), memo: S(b.memo).slice(0, 80), why };
     (why ? off : rows).push(r);
   }
-  const pf = await payFrom(), def = pf.find((m) => m.isDefault) || pf[0];
+  const pf = await payFrom(), dflt = S((await accounting()).nickelPayFrom), def = pf.find((m) => m.id === dflt) || pf.find((m) => /PM Operating Account/i.test(S(m.label))) || pf.find((m) => m.isDefault) || pf[0];
   const L: Obj = { id: crypto.randomUUID().replace(/-/g, "").slice(0, 16), by: email, title: S(f.title).slice(0, 80), rows: rows.slice(0, AP_MAX), more: Math.max(0, rows.length - AP_MAX), off: off.slice(0, 15), offMore: Math.max(0, off.length - 15), selectAll: f.select_all === true, from: def ? def.id : "", view: "list", at: new Date().toISOString(),
     accounts: pf.map((m) => ({ id: m.id, name: acctName(m.label), balC: acctBal(m.label) })) };
   return L;
