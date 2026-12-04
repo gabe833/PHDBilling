@@ -22338,7 +22338,13 @@ function rcMdWhy(m, row, prop){
   }
   // 4 · bills and admin fees new this month: each console bill against MagicDoor's statement
   const st0 = PMCore.mdStmt(S.md, mp, PMCore.monthAdd(m, -1)), row0 = pmRow(PMCore.monthAdd(m, -1), prop.id);
-  const fresh = mdStmtFresh(st, st0, row0, row, prop), mdB = fresh("bills").map(b => ({...b, used:false})), mdA = fresh("admin").map(b => ({...b, used:false}));
+  // MagicDoor lists every bill still unpaid on any statement it gives now, so a statement read after the month ended can
+  // carry next month's bills (31 Radcliffe's November listed a Dec 15 lawn bill and its admin fee): those belong to the
+  // month of their date, not this one
+  const inM = b => !b.d || String(b.d).slice(0, 7) <= m;
+  const fresh = mdStmtFresh(st, st0, row0, row, prop), mdB = fresh("bills").filter(inM).map(b => ({...b, used:false})), mdA = fresh("admin").filter(inM).map(b => ({...b, used:false}));
+  // MagicDoor's figure worked out from its statement as it reads today (a closed month keeps the figure saved back then)
+  const mdLiveC = stRent + stOther - mdFee - sumA(mdB) - sumA(mdA);
   const take = (L, aC) => { const f = L.find(b => !b.used && cents(b.a) === aC); if(f){ f.used = true; return f; } return null; };
   (row.repairItems || []).forEach(it => {
     const aC = cents(it.amount); if(!aC || it.payer === "tenant") return;
@@ -22363,7 +22369,8 @@ function rcMdWhy(m, row, prop){
     why:`On MagicDoor's statement (${fd(b.d)}: ${esc(String(b.t || "").slice(0, 90))}) but not on the console's ${monthLabel(m)} — add it here if the owner pays it, or delete it in MagicDoor if it's a mistake.`, acts:[{id:"addCon", label:"Add it here", run:() => rcAddFromMd(m, prop, b)}]}));
   mdA.filter(b => !b.used).forEach(b => add({k:"mda:" + b.d + b.a, label:`Admin fee ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"fix", why:`MagicDoor charged an admin fee (${esc(String(b.t || "").slice(0, 90))}) the console doesn't have for ${monthLabel(m)}.`}));
   // 5 · unpaid bills MagicDoor keeps carrying — already taken off last month's payout; mark them paid there when they were paid
-  const pay0 = rcMdSettleable(prop, mp, st, fresh);
+  // only bills charged on this month's payout or earlier — a later month's bill is settled from that month
+  const pay0 = rcMdSettleable(prop, mp, st, fresh).filter(p => !p.month || p.month <= m);
   if(!carry.c && pay0.length) add({k:"settle", label:"Paid here, unpaid in MagicDoor", conC:0, mdC:pay0.reduce((t, p) => t + p.amtC, 0), diffC:0, always:true, kind:"carried",
     why:`${pay0.map(p => `${esc(p.label)}, paid ${fd(p.date)}`).join("; ")} — MagicDoor still shows ${pay0.length === 1 ? "it" : "them"} unpaid. It doesn't change the payout, but MagicDoor's statement keeps listing ${pay0.length === 1 ? "it" : "them"} until marked paid.`,
     acts:[{id:"settle", label:`Mark ${pay0.length === 1 ? "it" : pay0.length} paid in MagicDoor`, run:() => rcSettleInMd(pay0)}]});
@@ -22377,8 +22384,17 @@ function rcMdWhy(m, row, prop){
   const adjs = (row.adjustments || []).filter(a => !a.md && cents(a.amount));
   if(adjs.length){ const aC = adjs.reduce((t, a) => t + cents(a.amount), 0);
     add({k:"adj", label:"Console adjustments", conC:aC, mdC:0, diffC:aC, kind:"timing", why:adjs.map(a => `${a.amount < 0 ? "−" : "+"}${usd(Math.abs(cents(a.amount)))} ${esc(a.note || "")}`).join(" · ") + " — entries the console keeps for itself (late rent, carry-overs, recoveries); MagicDoor has them in other months."}); }
-  const explained = lines.reduce((t, l) => t + (l.diffC || 0), 0), residualC = rawC - explained;
-  return {lines, residualC, rawC, fixes:lines.filter(l => l.kind === "fix"), timing:lines.filter(l => l.kind === "timing")};
+  const explained = lines.reduce((t, l) => t + (l.diffC || 0), 0);
+  let residualC = rawC - explained, mdC = cents(row.mdNet), raw2 = rawC;
+  // the saved figure is out of date (payments or bills MagicDoor posted after it was saved): when today's statement
+  // explains the difference better, compare against that and say so
+  const liveRaw = c.calcC - mdLiveC - carry.c, liveRes = liveRaw - explained;
+  if(Math.abs(mdC - mdLiveC) > 1 && Math.abs(liveRes) + 1 < Math.abs(residualC)){
+    lines.push({k:"mdnow", label:"MagicDoor's figure", conC:0, mdC:mdLiveC, diffC:0, always:true, kind:"timing",
+      why:`The console saved MagicDoor's ${monthLabel(m)} figure as ${usd(mdC)}${row.md && row.md.at ? ` on ${fdateS(String(row.md.at).slice(0, 10))}` : ""}; MagicDoor's statement now works out to ${usd(mdLiveC)} — it changed after that. The lines here use today's statement.`});
+    residualC = liveRes; raw2 = liveRaw; mdC = mdLiveC;
+  }
+  return {lines, residualC, rawC:raw2, mdC, fixes:lines.filter(l => l.kind === "fix"), timing:lines.filter(l => l.kind === "timing")};
 }
 // MagicDoor bills still owed on this rental that the console has as paid (paid outside Nickel or through it)
 function rcMdSettleable(prop, mp, st){
@@ -22397,7 +22413,8 @@ function rcMdSettleable(prop, mp, st){
       if(pb && f && f.row && f.row.paidOut && !f.row.paidOut.pending) parent = Object.assign({}, pb, {pay:{date:String(f.row.paidOut.date || todayISO()).slice(0, 10), ref:f.row.paidOut.ref || ""}});
     }
     const b = cb || parent; if(!b || seen.has(mb.id) || b.mdSettledAll) return; seen.add(mb.id);
-    out.push({mb, b, amtC:cents(mb.owed), date:String((b.pay || {}).date || todayISO()).slice(0, 10), label:`${mb.vendor || b.vendor} ${usd(cents(mb.owed))}${parent ? " (admin fee)" : ""}`});
+    const fm = typeof mdFindBillItem === "function" ? mdFindBillItem((parent || cb).id) : null, month = fm && fm.row ? String(fm.row.month || "").slice(0, 7) || null : null;
+    out.push({mb, b, month, amtC:cents(mb.owed), date:String((b.pay || {}).date || todayISO()).slice(0, 10), label:`${mb.vendor || b.vendor} ${usd(cents(mb.owed))}${parent ? " (admin fee)" : ""}`});
   });
   return out;
 }
@@ -22438,12 +22455,13 @@ function rcAddFromMd(m, prop, b){
       const md = r.steps.md; if(!md || md.s === "ok" || md.s === "na") return r;
       const w = rcMdWhy(m, row, prop); if(!w || w.shared) return r;
       r.mdWhy = w;
+      const mdA0 = w.mdC != null ? w.mdC : md.a;
       const res = Math.abs(w.residualC) > 100;   // within a dollar counts as explained
       if(!w.fixes.length && !res){
-        r.steps.md = {s:m < todayISO().slice(0, 7) ? "ok" : "wait", a:md.a, t:`MagicDoor says ${usd(md.a)} — the same once timing is allowed for: ${w.timing.map(l => l.label.toLowerCase()).join(", ") || "carried bills"}`};
+        r.steps.md = {s:m < todayISO().slice(0, 7) ? "ok" : "wait", a:mdA0, t:`MagicDoor says ${usd(mdA0)} — the same once timing is allowed for: ${w.timing.map(l => l.label.toLowerCase()).join(", ") || "carried bills"}`};
       } else {
         const parts = w.fixes.map(l => l.label + (l.k === "rent" ? " differs" : l.diffC < 0 ? " not in MagicDoor" : " only in MagicDoor"));
-        r.steps.md = Object.assign({}, md, {t:`MagicDoor ${usd(md.a)} vs console ${usd(r.c.calcC)}: ${parts.join(" · ")}${w.timing.length ? ` · plus timing (${w.timing.map(l => l.label.toLowerCase()).join(", ")})` : ""}${res ? ` · ${usd(Math.abs(w.residualC))} not explained` : ""}`});
+        r.steps.md = Object.assign({}, md, {a:mdA0, t:`MagicDoor ${usd(mdA0)} vs console ${usd(r.c.calcC)}: ${parts.join(" · ")}${w.timing.length ? ` · plus timing (${w.timing.map(l => l.label.toLowerCase()).join(", ")})` : ""}${res ? ` · ${usd(Math.abs(w.residualC))} not explained` : ""}`});
       }
       // recount the card's state the same way rcRow0 did
       r.bad = RC_STEPS.filter(([k]) => r.steps[k].s === "bad").map(([k]) => k);
@@ -22468,7 +22486,7 @@ function rcAddFromMd(m, prop, b){
       if(!w.lines.length && Math.abs(w.residualC) <= 100) return;
       const tag = {timing:["green", "Timing — nothing to do"], carried:["grey", "Carried over"], fix:["gold", "Needs a fix"]};
       const sgn = d => d ? `${d > 0 ? "+" : "−"}${usd(Math.abs(d))}` : "";
-      box.innerHTML = `<div class="rc-sec">Why MagicDoor is different <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0">· console ${usd(r.c.calcC)} vs MagicDoor ${usd(cents(r.row.mdNet))}</span></div>
+      box.innerHTML = `<div class="rc-sec">Why MagicDoor is different <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0">· console ${usd(r.c.calcC)} vs MagicDoor ${usd(w.mdC != null ? w.mdC : cents(r.row.mdNet))}</span></div>
         <div class="rcw">${w.lines.map((l, i) => `<div class="rcw-r k-${l.kind}">
             <div class="rcw-h"><b>${esc(l.label)}</b><span class="tag ${tag[l.kind][0]}">${tag[l.kind][1]}</span><span class="num rcw-d">${sgn(l.diffC)}</span></div>
             <div class="rcw-n">${l.conC || l.mdC ? `<span>Console <b class="num">${usd(l.conC || 0)}</b></span><span>MagicDoor <b class="num">${usd(l.mdC || 0)}</b></span>` : ""}</div>
