@@ -22307,9 +22307,9 @@ function rcMdWhy(m, row, prop){
   // what MagicDoor's ledger applied to a month's rent: its allocation of every payment (oldest charge first), so rent paid
   // ahead in an earlier month counts for the month it paid (16 Duncan: Oct 23 and Nov 1 payments covered December)
   const lm = mm => leases.reduce((a, l) => {
-    if(Array.isArray(l.alloc) && l.alloc.length){ l.alloc.forEach(([d, , parts]) => (parts || []).forEach(([pm2, k, cC]) => { if(pm2 === mm && k === "rent" && cC){ a.paid += Number(cC) || 0; a.pays.push([d, (Number(cC) || 0) / 100]); } })); }
+    if(Array.isArray(l.alloc) && l.alloc.length){ l.alloc.forEach(([d, , parts]) => (parts || []).forEach(([pm2, k, cC]) => { if(pm2 !== mm || !cC) return; if(k === "rent"){ a.paid += Number(cC) || 0; a.pays.push([d, (Number(cC) || 0) / 100]); } else a.other += Number(cC) || 0; })); }
     else { const o = (l.months || {})[mm]; if(o){ a.paid += cents(o.paid); a.pays.push(...(o.pays || [])); } }
-    return a; }, {paid:0, pays:[]});
+    return a; }, {paid:0, pays:[], other:0});
   const merge = P => { const g = {}; P.forEach(([d, a]) => { g[d] = (g[d] || 0) + cents(a); }); return Object.entries(g).sort().map(([d, aC]) => [d, aC / 100]); };
   const L0 = lm(m); L0.pays = merge(L0.pays); const stRent = cents(st.rentIn), rentD = c.recv - stRent;
   if(Math.abs(rentD) > 1){
@@ -22322,7 +22322,7 @@ function rcMdWhy(m, row, prop){
     else {
       const can = !row.locked && !row.paidOut && open !== null;
       add({k:"rent", label:"Rent", conC:c.recv, mdC:stRent, diffC:rentD, kind:"fix",
-        why:`MagicDoor's tenant ledger shows ${usd(L0.paid)} paid toward ${monthLabel(m)}${L0.pays.length ? ` (${list(L0.pays)})` : ""}; the console has ${usd(c.recv)}.${early.length ? ` ${usd(early$)} of it was paid in ${monthLabel(PMCore.monthAdd(m, -1))}.` : ""}${row.paidOut ? " The payout already went out on the console's figure." : ""}`,
+        why:`MagicDoor's tenant ledger applied ${usd(L0.paid)} to ${monthLabel(m)}'s rent${L0.pays.length ? ` (${list(L0.pays)})` : ""}${L0.other ? ` and ${usd(L0.other)} to the month's other charges (filters, fees)` : ""}; the console counts ${usd(c.recv)} as rent received.${L0.other && Math.abs(L0.paid + L0.other - c.recv) <= 1 ? " The difference is the other charges, which the console is counting as rent." : ""}${early.length ? ` ${usd(early$)} of it was paid in ${monthLabel(PMCore.monthAdd(m, -1))}.` : ""}${row.paidOut ? " The payout already went out on the console's figure." : ""}`,
         acts:can ? [{id:"rentMd", label:`Use MagicDoor's ${usd(L0.paid)}`, run:() => rcUseMdRent(m, prop, L0.paid / 100)}] : []});
     }
   }
