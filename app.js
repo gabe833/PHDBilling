@@ -4603,7 +4603,7 @@ const PMCore = (function(){
     let byMd = _bm.get(md); if(!byMd){ byMd = {}; _bm.set(md, byMd); }
     if(byMd[mdPropId]) return byMd[mdPropId];
     const st = md.stmts[mdPropId], months = Object.keys(st).sort(), pool = [];
-    months.forEach(m => (st[m].bills || []).forEach(x => pool.push({m, v:vkey(x.v), c:cents(x.a), unpaid:!!x.unpaid, used:false})));
+    months.forEach(m => (st[m].bills || []).forEach(x => pool.push({m, v:vkey(x.v), t:vkey(x.t), c:cents(x.a), unpaid:!!x.unpaid, used:false})));
     const lines = [];
     (md.bills || []).forEach(b => { if(b.company || !b.date) return; (b.lines || []).forEach(li => { if(li.propertyId === mdPropId && mdIsRepairLine(li, b)) lines.push({li, b}); }); });
     lines.sort((x, y) => String(x.b.date).localeCompare(y.b.date));
@@ -4613,8 +4613,12 @@ const PMCore = (function(){
     // a bill MagicDoor still owes belongs to the latest statement that lists it (that's the month it comes off what the
     // owner is paid); a paid one to the statement it was paid in
     const rev = pool.slice().reverse();
+    // the statement entry's description is the bill's memo (or the line's text): when both are there they have to agree,
+    // so a $100 Salty Blades payment on Dec 3 for October's invoice 348 is never taken as June's paid $100 Salty bill
+    // (31 Radcliffe, Dec 2026 — June's statement isn't loaded, so that bill had no payment of its own to match)
+    const sameText = (e, li, b) => { const a = [vkey(b.memo), vkey(li.text)].filter(Boolean); return !e.t || !a.length || a.includes(e.t); };
     const take = (li, b, sameVendor) => (Number(b.owed) > 0 ? rev : pool).find(e => !e.used && e.c === cents(li.amount) && e.m >= b.date.slice(0, 7)
-      && e.unpaid === (Number(b.owed) > 0) && (e.v ? !vkey(b.vendor) || e.v === vkey(b.vendor) : !sameVendor || true));
+      && e.unpaid === (Number(b.owed) > 0) && sameText(e, li, b) && (e.v ? !vkey(b.vendor) || e.v === vkey(b.vendor) : !sameVendor || true));
     [true, false].forEach(sameVendor => lines.forEach(({li, b}) => { if(map.has(li.id)) return; const e = take(li, b, sameVendor); if(e){ e.used = true; map.set(li.id, e.m); } }));
     byMd[mdPropId] = map;
     return map;
