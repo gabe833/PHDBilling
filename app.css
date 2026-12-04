@@ -3044,3 +3044,9 @@ table.tbl.bl-tbl{width:100%;table-layout:auto}
 .pp-more>.card{margin:0!important}
 @media (max-width:1200px){ .pph{grid-template-columns:repeat(3,minmax(0,1fr))} .pph-cell:nth-child(4){border-left:0} .pph-cell:nth-child(n+4){border-top:1px solid var(--line-2)} }
 @media (max-width:760px){ .pph{grid-template-columns:1fr 1fr} .pph-cell{border-left:0;border-top:1px solid var(--line-2)} .pph-main{grid-column:span 2;border-top:0} .pp-more{grid-template-columns:1fr} }
+
+/* receipt inbox: a payment receipt picks the bill it paid */
+.ib-paylist{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.ib-payrow{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line,#e5e7eb);border-radius:10px;cursor:pointer;font-size:13.5px;line-height:1.4}
+.ib-payrow:has(input:checked){border-color:var(--accent,#1f5c56);background:rgba(31,92,86,.06)}
+.ib-payrow input{margin-top:3px}

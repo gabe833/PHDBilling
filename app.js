@@ -22202,3 +22202,76 @@ function mdFixCard(v){
     };
   };
 }
+
+/* ---------- a payment receipt for a bill that's already here ----------
+   The vendor's "Payment applied to Invoice #380" (someone paid it outside Nickel and forwarded the receipt) is not a new
+   bill: approving it would add the cost a second time. It marks the open bill paid instead: the one with that invoice
+   number, or (older bills were saved without one) the one the person picks from that vendor's open bills of that amount. */
+function ibPayInvoices(it){
+  const txt = [it.subject, it.description, it.notes, it.reason, it.office_note, ...(it.line_items || []).map(li => li.desc)].map(x => String(x || "")).join(" \n ");
+  const paidWords = /payment (applied|received|confirmation|for invoice)|receipt for (your )?payment|payment receipt|thank you for your payment|paid in full/i;
+  if(it.status === "error" || it.pay_status !== "paid" || !paidWords.test(txt)) return null;
+  const nos = new Set(); (txt.match(/invoice\s*#?\s*(\d{2,})/gi) || []).forEach(m => nos.add(m.replace(/\D/g, "")));
+  if(it.order_no && /^\d{2,}$/.test(String(it.order_no).trim())) nos.add(String(it.order_no).trim());
+  return [...nos];
+}
+function ibPayMatches(it, nos){
+  const v = exqVendor(it.vendor), c = cents(Number(it.total) || 0);
+  const open = billList().filter(b => b.status === "open" && exqVendor(b.vendor) === v);
+  const byNo = open.filter(b => b.billNo && nos.includes(String(b.billNo).trim()));
+  if(byNo.length) return {exact:true, list:byNo};
+  return {exact:false, list:open.filter(b => cents(b.amount) === c && !b.billNo).sort((a, b) => String(a.date).localeCompare(String(b.date)))};
+}
+function ibPayCard(it, nos){
+  const d = INBOX.draft[it.id] = INBOX.draft[it.id] || inboxDraft(it);
+  const m = ibPayMatches(it, nos), card = elm("div", "card ib-card");
+  if(m.list.length === 1 && !d.payPick) d.payPick = m.list[0].id;
+  const when = it.date || (it.received_at ? String(it.received_at).slice(0, 10) : todayISO());
+  const row = b => { const p = pmProp(b.propertyId); return `<label class="ib-payrow"><input type="radio" name="pp_${esc(it.id)}" value="${esc(b.id)}" ${d.payPick === b.id ? "checked" : ""}>
+      <span><b>${esc(p ? p.name : "—")}</b> <span class="muted">· ${usd(cents(b.amount))} · ${esc(b.memo || "")} · billed ${fdateS(b.date)}${b.due ? " · due " + fdateS(b.due) : ""}${b.billNo ? " · invoice " + esc(b.billNo) : ""}</span>
+      ${b.nickel && b.nickel.billId ? `<span class="tag gold" title="Mark it paid in Nickel too, or use Not in Nickel on the bill">Also in Nickel</span>` : ""}</span></label>`; };
+  card.innerHTML = `
+    <div class="ib-top"><div class="ib-src">${icon("check")}<div><b>${esc(it.vendor || "Payment receipt")}</b>
+      <span>${esc([it.from || "Email", it.received_at ? fdateS(String(it.received_at).slice(0, 10)) : "", nos.length ? "Invoice " + nos.join(", ") : ""].filter(Boolean).join(" · "))}</span></div></div>
+      <span class="tag green">Payment receipt</span>
+      ${it.file_url ? `<a class="btn sm" href="${esc(it.file_url)}" target="_blank" rel="noopener">${icon("file")} Open receipt</a>` : ""}</div>
+    <div class="ib-why">${icon("check")} A receipt for paying ${nos.length ? "invoice #" + esc(nos.join(", #")) : "an invoice"} (${usd(cents(Number(it.total) || 0))}${it.date ? " on " + fdateS(it.date) : ""}). It isn't a new bill, so it marks the bill it paid as paid.</div>
+    <div class="ib-body" style="display:block">
+      ${m.list.length ? `<div class="label" style="margin:4px 0 8px">${m.exact ? "The bill with that invoice number" : m.list.length > 1 ? `Which ${esc(it.vendor || "")} bill did this pay? <span class="muted">(open, ${usd(cents(Number(it.total) || 0))} — open the receipt to see the address if it shows one)</span>` : "The open bill it matches"}</div>
+        <div class="ib-paylist">${m.list.map(row).join("")}</div>`
+      : `<div class="ib-errline">No open ${esc(it.vendor || "")} bill of ${usd(cents(Number(it.total) || 0))} is waiting to be paid${nos.length ? " for invoice #" + esc(nos.join(", #")) : ""}. If it's already marked paid, dismiss this; if it's a bill that was never entered, add it as a new bill.</div>`}
+    </div>
+    <div class="ib-foot">
+      <button class="btn sm ghost danger" data-x="reject">Dismiss</button>
+      <a href="#" class="muted" data-x="asbill" style="font-size:12.5px">It's a new bill instead</a>
+      <span style="flex:1"></span>
+      <button class="btn sm primary" data-x="paid" ${d.payPick ? "" : "disabled"}>Mark that bill paid</button>
+    </div>`;
+  card.querySelectorAll(`input[name="pp_${CSS.escape(it.id)}"]`).forEach(r => r.onchange = () => { d.payPick = r.value; card.querySelector('[data-x="paid"]').disabled = false; });
+  card.querySelector('[data-x="reject"]').onclick = () => inboxReject(it);
+  card.querySelector('[data-x="asbill"]').onclick = e => { e.preventDefault(); d.notPayment = true; card.replaceWith(inboxCard(it)); };
+  card.querySelector('[data-x="paid"]').onclick = async () => {
+    const b = billList().find(x => x.id === d.payPick); if(!b || b.status !== "open") return toast("That bill isn't open any more — refresh");
+    snapshot();
+    b.status = "paid";
+    b.pay = {method:"Paid outside Nickel", date:when, ref:nos.length ? "Invoice #" + nos[0] : "", by:billWho(), at:new Date().toISOString(),
+      receipt:it.file_url ? {url:it.file_url, name:it.file_name || "Payment receipt"} : null, inbox:it.id};
+    if(!b.billNo && nos.length === 1) b.billNo = nos[0];
+    billSave(b);
+    const msg = {decision:"approved", txnId:"bill:" + b.id, propertyName:(pmProp(b.propertyId) || {}).name || "", fileName:it.file_name || ""};
+    inboxDone()[it.id] = {txn:msg.txnId, msg};
+    INBOX.items = INBOX.items.filter(x => x.id !== it.id); delete INBOX.draft[it.id];
+    commit(); render();
+    toast(`Marked paid — ${b.vendor} ${usd(cents(b.amount))} · ${(pmProp(b.propertyId) || {}).name || ""}`);
+    try{ await inboxPost(Object.assign({action:"decide", id:it.id}, msg)); delete inboxDone()[it.id]; Store.save(S); }catch(e){}
+  };
+  return card;
+}
+{
+  const ibCard0 = inboxCard;
+  inboxCard = function(it){
+    const d = INBOX.draft[it.id];
+    if(!(d && d.notPayment)){ const nos = ibPayInvoices(it); if(nos) return ibPayCard(it, nos); }
+    return ibCard0(it);
+  };
+}
