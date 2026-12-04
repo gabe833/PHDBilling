@@ -261,6 +261,43 @@ function newId(d: any, ...keys: string[]): string {
    CONFIRMATIONS: Nickel asks → the console shows it → the person clicks
    ==================================================================== */
 const pendKey = (runId: string) => "nkc:" + runId;
+/* ---- bank-details requests, sent from PHD Billing ----
+   Nickel's link for a payee to enter their bank details is that payee's own and it expires, and Nickel only hands it out
+   by email. So Nickel emails it to PHD's billing mailbox, and the receipt inbox script there (v21+) sends the payee PHD's
+   own email with that exact link. The script is told first which payee is waiting (and Nickel's id for them), so a link
+   only ever goes to the payee it was made for. Without the script, Nickel emails its own form to the payee as before. */
+const GIF_URL = "https://phdbilling.vercel.app/vendor-walkthrough.gif";
+async function inboxCall(conn: Obj, body: Obj | null, q: Obj = {}): Promise<Obj> {
+  const url = S(conn.url), sep = url.includes("?") ? "&" : "?";
+  const r = body
+    ? await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ token: conn.token, ...body }), signal: AbortSignal.timeout(30000) })
+    : await fetch(url + sep + new URLSearchParams({ token: S(conn.token), ...q }).toString(), { signal: AbortSignal.timeout(20000) });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error(S(j.error) || "The receipt inbox didn't answer");
+  return j;
+}
+async function bankAsk(o: { key: string; name: string; nickelName?: string; to: string[]; nickelVendorId: string; kind?: string; bills?: unknown[] }, confirm: Ask, title: string): Promise<Obj> {
+  const conn = (await docData("shared", "inbox")) || {};
+  let mailbox = "", ask: Obj | null = null;
+  if (conn.url && conn.token) {
+    try {
+      const p = await inboxCall(conn, null, { action: "ping" });
+      const mb = S(p.mailbox).toLowerCase();
+      if (Number(p.version) >= 21 && /^[a-z0-9._%+-]+@phdproperties\.realestate$/.test(mb)) mailbox = mb;
+    } catch { /* not reachable: Nickel's own email */ }
+  }
+  if (mailbox) {
+    ask = await inboxCall(conn, { action: "vendorAsk", vendorId: o.key, vendor: o.nickelName || o.name, display: o.name, nickelVendorId: o.nickelVendorId, kind: o.kind || "vendor",
+      to: o.to[0], bills: (o.bills || []).slice(0, 8), gifUrl: GIF_URL });
+  }
+  const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: o.nickelVendorId, emails: mailbox ? [mailbox] : o.to }] }, confirm);
+  if (!r.ok) {
+    if (ask) { try { await inboxCall(conn, { action: "vendorAskCancel", id: ask.id, why: "Nickel didn't make the link" }); } catch { /* shows as not sent after 2 hours */ } }
+    return { ...r, via: mailbox ? "PHD Billing" : "Nickel" };
+  }
+  return { ok: true, via: mailbox ? "PHD Billing" : "Nickel", mailbox, askId: ask ? ask.id : "" };
+}
+
 function confirmer(runId: string, by: string, title: string): Ask {
   return async (params: Obj) => {
     const props = (params.requestedSchema && params.requestedSchema.properties) || {};
@@ -491,15 +528,11 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const v = (await vendorsList()).find((x) => x.id === S(body.vendorId)); if (!v) throw new Error("Vendor not found");
     const nv = (map.vendors || {})[v.id]; if (!nv || !nv.id) throw new Error("Add the vendor to Nickel first");
     if (!isEmail(v.email)) throw new Error("Add the vendor's billing email first (Vendors page)");
-    // "Send from PHD Billing": Nickel's link goes to PHD's own billing mailbox, and the receipt inbox script there sends the
-    // vendor PHD's own email with that link — only ever one of PHD's own addresses, never anyone else
-    const self = S(body.viaSelf).trim().toLowerCase();
-    if (self && !/^[a-z0-9._%+-]+@phdproperties\.realestate$/.test(self)) throw new Error("The billing mailbox has to be a phdproperties.realestate address");
-    const to = self || S(v.email).trim();
-    const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nv.id, emails: [to] }] }, ask(self ? `Get ${v.name}'s bank-details link for PHD Billing's email` : `Email ${v.name} Nickel's bank-details form`));
+    const bills = ((body.bills || []) as unknown[]).filter(Array.isArray).slice(0, 8);
+    const r = await bankAsk({ key: v.id, name: S(v.name), nickelName: S(nv.name), to: [S(v.email).trim()], nickelVendorId: nv.id, bills }, ask(`Email ${v.name} the link to add their bank details`), "");
     if (!r.ok) return refused(r, "The request");
-    await saveMap((m) => { m.vendors[v.id] = { ...(m.vendors[v.id] || {}), requested: new Date().toISOString(), ...(self ? { requestedVia: "PHD Billing" } : {}) }; });
-    return { ok: true, nickelVendorId: nv.id };
+    await saveMap((m) => { m.vendors[v.id] = { ...(m.vendors[v.id] || {}), requested: new Date().toISOString(), requestedVia: r.via }; });
+    return { ok: true, nickelVendorId: nv.id, via: r.via };
   }
 
   if (op === "bill.create") {
@@ -550,10 +583,11 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const o = (await ownersList()).find((x) => x.id === S(body.ownerId)); if (!o) throw new Error("Owner not found");
     const nid = S((acct.ownerVendor || {})[o.id] || body.nickelVendorId); if (!nid) throw new Error("Add the owner to Nickel first");
     if (!isEmail(o.email)) throw new Error("Add the owner's email first (Owners page)");
-    const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nid, emails: [S(o.email).trim()] }] }, ask(`Email ${o.name} Nickel's bank-details form`));
+    const onv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === nid);
+    const r = await bankAsk({ key: "owner:" + o.id, name: S(o.company || o.name), nickelName: S(onv && onv.name), to: [S(o.email).trim()], nickelVendorId: nid, kind: "owner" }, ask(`Email ${o.name} the link to add their bank details for owner payouts`), "");
     if (!r.ok) return refused(r, "The request");
     await updateDoc("shared", "accounting", (a) => { a.ownerAsked = { ...(a.ownerAsked || {}), [o.id]: new Date().toISOString() }; });
-    return { ok: true };
+    return { ok: true, via: r.via };
   }
   // the bill number for a property's payout: street words dropped and the unit kept, so "#A" and "#B" never share a number
   // (the same short form the office uses and the Nickel sync reads back: "1635 Memminger Avenue #A" → 1635MEMMINGERA)
@@ -1122,9 +1156,9 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const nid = S(body.nickelVendorId), nv = ((map.nickelVendors || []) as Obj[]).find((x) => x.id === nid); if (!nv) throw new Error("Pick the payee in Nickel");
     const to = ((body.emails || []) as unknown[]).map((e) => S(e).trim()).filter(isEmail).slice(0, 3); if (!to.length) (nv.emails || []).filter(isEmail).slice(0, 1).forEach((e: string) => to.push(e));
     if (!to.length) throw new Error("Add the payee's email");
-    const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nid, emails: to }] }, ask(`Email ${S(nv.name)} Nickel's bank-details form`));
+    const r = await bankAsk({ key: "nk:" + nid, name: S(nv.name), nickelName: S(nv.name), to, nickelVendorId: nid, kind: S(body.kind) === "owner" ? "owner" : "vendor" }, ask(`Email ${S(nv.name)} the link to add their bank details`), "");
     if (!r.ok) return refused(r, "The request");
-    return { ok: true };
+    return { ok: true, via: r.via };
   }
 
   /* ---- security deposit back to a tenant, from the console (Deposits → a deposit at move-out) ----
@@ -2138,18 +2172,21 @@ async function apSend(body: Obj, by: string): Promise<Obj> {
 }
 
 /* ---------- vendors without a bank account: ask them (Nickel's bank-details form), then tell the chat when they're ready ---------- */
-async function apAskBank(x: Obj, by: string) {
+async function apAskBank(x: Obj, by: string, items?: Obj[]) {
   const vl = await vendorsList(), b = await docData("pm_bill", x.billId);
   const v = vl.find((y) => y.id === x.vendorRef) || (b ? vendorOf(vl, b) : null); if (!v) throw new Error("vendor not found in the console");
   if (!isEmail(v.email)) throw new Error(`no email for ${v.name} — add it on the Vendors page, then tap Request again`);
   const nvId = S(x.nickelVendorId) || S(((await nkMap()).vendors || {})[v.id]?.id); if (!nvId) throw new Error(`${v.name} isn't in Nickel`);
   x.vendorRef = v.id; x.nickelVendorId = nvId;
-  const r = await tool("request_vendor_delivery_details", { requests: [{ vendorId: nvId, emails: [S(v.email).trim()] }] }, autoYes);   // the tap in Chat is the confirmation
+  // the bills on this card for that vendor, so the email says what's waiting
+  const bl: unknown[] = [];
+  for (const y of (items || [x]) as Obj[]) { if (y !== x && !(y.state === "needs-bank" && S(y.vendor) === S(x.vendor))) continue; const yb = y === x ? b : await docData("pm_bill", S(y.billId)); bl.push([S(yb && yb.billNo), S(y.property || "PHD Property Management"), Number(y.amountC) || 0]); }
+  const r = await bankAsk({ key: v.id, name: S(v.name), nickelName: S(((await nkMap()).vendors || {})[v.id]?.name), to: [S(v.email).trim()], nickelVendorId: nvId, bills: bl }, autoYes, "");   // the tap in Chat is the confirmation
   if (!r.ok) throw new Error(S((r.error || {}).message || r.error || "Nickel didn't send it"));
   const at = new Date().toISOString();
   await saveMap((m) => { m.vendors[v.id] = { ...(m.vendors[v.id] || {}), requested: at }; });
   x.requested = at;
-  try { await rest("audit_log", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ actor: by, kind: "nickel", doc_id: nvId, action: "request_bank_details", data: { vendor: v.name, email: v.email, from: "Google Chat" } }) }); } catch { /* logged in the approval too */ }
+  try { await rest("audit_log", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ actor: by, kind: "nickel", doc_id: nvId, action: "request_bank_details", data: { vendor: v.name, email: v.email, from: "Google Chat", via: r.via } }) }); } catch { /* logged in the approval too */ }
 }
 // every 10 minutes (with the automatic run): a vendor that now has a bank account in Nickel → the bill can be approved
 async function apBankWatch(): Promise<number> {
@@ -2609,7 +2646,7 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   if (fn === "ap_acct") { await apAccts(a); await apSave(a); return upd(); }
   if (fn === "ap_bank") {
     const x = a.items[Number(P.n)]; if (!x || x.state !== "needs-bank") return upd();
-    try { await apAskBank(x, email); a.log.push({ at: new Date().toISOString(), by: email, did: "asked " + x.vendor + " for bank details" }); await apSave(a); }
+    try { await apAskBank(x, email, a.items); a.log.push({ at: new Date().toISOString(), by: email, did: "asked " + x.vendor + " for bank details" }); await apSave(a); }
     catch (e) { await apSave(a); later(chatSend(a.space, { text: `Couldn't ask ${x.vendor} for their bank details: ${S((e as Error).message).slice(0, 200)}` }, a.thread)); }
     return upd();
   }

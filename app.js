@@ -9634,7 +9634,7 @@ async function billPaySheet(ids){
       ${ready.length ? `<div class="sm-list" style="margin-top:12px">${ready.map(x => { const b = billById(x.id); return `<div class="sm-r np-r"><span></span><div class="sm-t"><b>${esc(b.vendor)}</b><span>${esc((pmProp(b.propertyId) || {}).name || "")}${b.memo ? " · " + esc(b.memo) : ""}${b.due ? " · due " + esc(fdateS(b.due)) : ""}</span></div><span class="muted" style="font-size:12px">${esc(x.delivery || "")}${x.need === "bill" ? `<br><span class="tag grey">adds to Nickel</span>` : ""}</span><b class="num">${usd(cents(b.amount))}</b><span></span></div>`; }).join("")}</div>` : ""}
       ${blocked.length ? `<div class="label" style="margin:14px 0 6px">Not ready yet · ${blocked.length}</div><div class="sm-list">${blocked.map(x => { const b = billById(x.id), v = pmVendors().find(y => y.id === x.vendorId);
           const btn = x.need === "vendor" && x.vendorId ? `<button class="btn sm" data-vadd="${esc(x.vendorId)}">Add to Nickel</button>`
-            : x.need === "details" && x.vendorId ? (v && v.email ? `<button class="btn sm ${/^Waiting/.test(x.why || "") ? "ghost" : ""}" data-vask="${esc(x.vendorId)}">${/^Waiting/.test(x.why || "") ? "Email the form again" : "Email bank-details form"}</button>` : `<button class="btn sm ghost" data-vedit="${esc(x.vendorId)}">Add vendor email</button>`) : "<span></span>";
+            : x.need === "details" && x.vendorId ? (v && v.email ? `<button class="btn sm ${/^Waiting/.test(x.why || "") ? "ghost" : ""}" data-vask="${esc(x.vendorId)}">${/^Waiting/.test(x.why || "") ? "Send payment-details email again" : "Send payment-details email"}</button>` : `<button class="btn sm ghost" data-vedit="${esc(x.vendorId)}">Add vendor email</button>`) : "<span></span>";
           return `<div class="sm-r off np-r"><span></span><div class="sm-t"><b>${esc(b ? b.vendor : "")}</b><span>${esc(x.why || "")}</span></div><span></span><b class="num">${b ? usd(cents(b.amount)) : ""}</b>${btn}</div>`; }).join("")}</div>` : ""}
       ${ready.length ? `<div class="nk-how"><b>What happens when you press Pay</b><ol>${toAdd.length ? `<li>Nickel asks you to confirm adding ${toAdd.length === 1 ? "the bill" : `each of the ${toAdd.length} bills`} (${toAdd.length} confirmation${toAdd.length === 1 ? "" : "s"}).</li>` : ""}<li>Nickel shows the payment${ready.length === 1 ? "" : "s"}. One confirmation sends ${ready.length === 1 ? "it" : "them all"}.</li><li>The bill${ready.length === 1 ? " shows" : "s show"} “Payment processing” here, then “Paid” once Nickel shows ${ready.length === 1 ? "it" : "them"} paid.</li></ol></div>` : ""}
     ${ready.length ? `<div class="nk-how" style="margin-top:8px"><b>Or send it to ${esc(apName || "an approver")} to approve</b><p class="muted" style="margin:4px 0 0;font-size:12.5px">${apWhy ? esc(apWhy) + "." : `${esc(apName)} gets one card in Google Chat with these ${ready.length === 1 ? "bill" : ready.length + " bills"}, the account above and the total. Approving pays straight away from that account, with nothing more for you to do. Any bill changed after you send it isn't paid. The card expires in 3 days.`}</p></div>` : ""}
@@ -10106,7 +10106,7 @@ function vendorSheet(id){
         : !nk.id ? `<p class="help" style="margin-top:0">Not in Nickel yet${v.email ? "" : ". Add a billing email first so Nickel can send payment notices"}.</p><div class="bl-pay"><button class="btn sm" id="vnAdd">Add to Nickel</button></div>`
         : `<div class="bl-nk">${nkVendorTag(v.id)}${nk.name && vendorKey(nk.name) !== vendorKey(v.name) ? `<span class="muted">as “${esc(nk.name)}” in Nickel</span>` : ""}</div>
           ${(nk.payout || []).map(m => `<div class="ps-kv"><span>${m.type === "CHECK" ? "Check" : "Bank"}</span><b>${esc(m.label)}</b></div>`).join("")}
-          <p class="help">${(nk.payout || []).length ? "Ready to pay from the console." : "Nickel needs the vendor's bank account (or a check address) before you can pay them."} Nickel's form lets the vendor type their own bank details. They never pass through this console.</p>
+          <p class="help">${(nk.payout || []).length ? "Ready to pay from the console." : "Nickel needs the vendor's bank account (or a check address) before you can pay them."} The payment-details email (from PHD Billing) gives the vendor their own secure Nickel link to type in their bank details. They never pass through this console.</p>
           <div class="bl-pay">${v.email ? `<button class="btn sm" id="vnAsk">${(nk.payout || []).length ? "Ask them to update bank details" : nk.requested ? "Send payment-details email again" : "Send payment-details email"}</button>` : `<span class="muted">Add a billing email to send the bank-details link.</span>`}<button class="btn sm ghost" id="vnPush" title="Name, email and address">Send changes to Nickel</button>${nk.url ? `<a class="btn sm ghost" href="${esc(nk.url)}" target="_blank" rel="noopener">Open in Nickel</a>` : ""}</div>`}`}
     </div>
     <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn primary" id="vnSave">Save</button></div>`;
@@ -10161,24 +10161,12 @@ function vendorSheet(id){
 async function vendorAskDetails(vendorId){
   const v = pmVendors().find(x => x.id === vendorId); if(!v) return;
   if(!v.email) return toast("Add the vendor's billing email first");
-  // sent from PHD Billing in PHD's own email: Nickel's link for this vendor goes to the billing mailbox, and the receipt
-  // inbox script there sends the vendor PHD's email with it (needs script v21). Without it, Nickel emails its own form.
-  let mailbox = "";
-  if(typeof inboxConn === "function" && inboxConn()){ try{ const j = await inboxGet({action:"ping"}); if(Number(j.version) >= 21) mailbox = String(j.mailbox || "").toLowerCase(); }catch(e){} }
-  if(!/@phdproperties\.realestate$/.test(mailbox)){
-    try{ const r = await nkRun("vendor.ask", {vendorId}, `Email ${v.name} Nickel's bank-details form`); if(r.ok) toast(`Nickel emailed the form to ${v.email}${typeof inboxConn === "function" && inboxConn() ? " (update the receipt inbox script to v21 to send it from PHD Billing)" : ""}`); }
-    catch(e){ toast(e.message); }
-    return;
-  }
+  // the payments function has Nickel make this vendor's own link and sends it to PHD Billing's mailbox; the receipt inbox
+  // script there emails the vendor PHD's email with that link (Nickel emails its own form only if the script can't)
   const bills = vendorBills(v).filter(x => x.open || x.paying).slice(0, 8).map(x => [x.kind === "bill" ? String(x.b.billNo || "") : "", x.where, x.amountC]);
-  let ask;
-  try{ ask = await inboxPost({action:"vendorAsk", vendorId, vendor:v.name, to:v.email, bills, gifUrl:location.origin + "/vendor-walkthrough.gif", by:(typeof Cloud !== "undefined" && Cloud.email) || ""}); }
-  catch(e){ return toast("The receipt inbox didn't answer: " + e.message); }
-  try{
-    const r = await nkRun("vendor.ask", {vendorId, viaSelf:mailbox}, `Email ${v.name} the bank-details link from PHD Billing`);
-    if(r.ok) toast(`PHD Billing will email ${v.email} their bank-details link in the next few minutes`, true);
-    else await inboxPost({action:"vendorAskCancel", id:ask.id, why:"Not sent to Nickel"}).catch(() => {});
-  }catch(e){ toast(e.message); await inboxPost({action:"vendorAskCancel", id:ask.id, why:String(e.message || e)}).catch(() => {}); }
+  try{ const r = await nkRun("vendor.ask", {vendorId, bills}, `Email ${v.name} the link to add their bank details`);
+    if(r.ok) toast(r.via === "PHD Billing" ? `PHD Billing will email ${v.email} their bank-details link in the next few minutes` : `Nickel emailed its form to ${v.email} (update the receipt inbox script to v21 to send it from PHD Billing)`, true); }
+  catch(e){ toast(e.message); }
 }
 // what happened to the emails sent from PHD Billing (for the vendor page)
 async function vendorAskLog(){
@@ -15019,7 +15007,8 @@ function brandOf(el){
   if(/docs\.google\.com\/spreadsheets/.test(h)) return "sheets";
   if(/mail\.google|^mailto:/.test(h)) return "gmail";
   if(/nickel/.test(h)) return "nickel";
-  if(/nickel/i.test(t) || /^create in quickbooks/i.test(t) || el.id === "vnAsk" || el.dataset.rc != null) return "nickel";
+  if(el.id === "vnAsk" || el.dataset.vask != null || el.dataset.pask != null || /payment-details email|bank details/i.test(t)) return "gmail";   // sent from PHD Billing
+  if(/nickel/i.test(t) || /^create in quickbooks/i.test(t) || el.dataset.rc != null) return "nickel";
   if(el.id === "poSend" || el.id === "dnGo" || /by bank transfer/i.test(t)) return "nickel";
   if(/^(email|send|remind|save (as|\d+ as) gmail|save .*draft)/i.test(t)) return "gmail";
   if(/^pay(\b| \d)/i.test(t) && typeof nickelOn === "function" && nickelOn()) return "nickel";
@@ -20377,7 +20366,7 @@ function pgPayouts(){
     const who = !nickelOn() ? `<span class="muted">Nickel isn't connected</span>`
       : !PO.plan ? `<span class="muted">Checking Nickel…</span>`
       : !pe.id ? `<span class="po-no">Not a payee in Nickel</span> <button class="btn sm" data-padd="${esc(x.o.id)}">Add to Nickel</button> <button class="btn sm ghost" data-ppick="${esc(x.p.id)}">Pick payee</button>`
-      : !(pe.payout || []).length ? `<span class="po-no">${esc(pe.name)} · ${pe.checkOnly ? "only a check address in Nickel — owner payouts go by bank transfer" : "no bank on file"}</span> <button class="btn sm ghost" data-ppick="${esc(x.p.id)}">Pick payee</button> ${x.o.email ? `<button class="btn sm" data-pask="${esc(x.o.id)}">${pe.asked ? "Email the form again" : "Email bank-details form"}</button>` : `<span class="muted">add the owner's email first</span>`} <button class="btn sm ghost" data-ppick="${esc(x.p.id)}">Pick payee</button>`
+      : !(pe.payout || []).length ? `<span class="po-no">${esc(pe.name)} · ${pe.checkOnly ? "only a check address in Nickel — owner payouts go by bank transfer" : "no bank on file"}</span> <button class="btn sm ghost" data-ppick="${esc(x.p.id)}">Pick payee</button> ${x.o.email ? `<button class="btn sm" data-pask="${esc(x.o.id)}">${pe.asked ? "Send payment-details email again" : "Send payment-details email"}</button>` : `<span class="muted">add the owner's email first</span>`} <button class="btn sm ghost" data-ppick="${esc(x.p.id)}">Pick payee</button>`
       : `<span>${esc(pe.name)} · <span class="muted">${esc(oneB.label || oneB.type || "")}</span></span> <a href="#" data-ppick="${esc(x.p.id)}" class="muted" style="font-size:12px">change</a>`;
     return `<tr class="${ok ? "" : "off"}"><td><input type="checkbox" data-po="${esc(k)}" ${sel[k] && ok ? "checked" : ""} ${ok ? "" : "disabled"}></td>
       <td><b>${esc(ownerLabel(x.o))}</b><div class="sub"><a href="#" data-pp="${esc(x.p.id)}">${esc(x.p.name)}</a>${x.via === "magicdoor" ? ` · <span class="tag">MagicDoor pays this one</span>` : ""} ${poTag(x)} ${dcC(x)}</div></td>
@@ -20430,7 +20419,7 @@ function pgPayouts(){
   const md = $("#poMd"); if(md) md.onclick = e => { e.preventDefault(); S.ui.poMd = !S.ui.poMd; persistUi(); render(); };
   v.querySelectorAll("[data-pp]").forEach(a2 => a2.onclick = e => { e.preventDefault(); S.ui.pmPropId = a2.dataset.pp; S.ui.pmPropM = m; go("pmProperty"); });
   v.querySelectorAll("[data-padd]").forEach(b => b.onclick = async () => { const o = ownerById(b.dataset.padd); try{ const r = await nkRun("owner.payee", {ownerId:o.id}, `Add ${ownerLabel(o)} to Nickel as a payee`); if(r.ok){ snapshot(); S.acct = Object.assign({}, S.acct || {}, {ownerVendor:Object.assign({}, (S.acct || {}).ownerVendor || {}, {[o.id]:r.nickelId})}); commit(); toast(`${ownerLabel(o)} added — email them the bank-details form next`, true); } }catch(e){ toast(e.message); } await poLoadPlan(ownerIds, true); render(); });
-  v.querySelectorAll("[data-pask]").forEach(b => b.onclick = async () => { const o = ownerById(b.dataset.pask); try{ const r = await nkRun("owner.ask", {ownerId:o.id, nickelVendorId:poPayee(o.id).id}, `Email ${ownerLabel(o)} Nickel's bank-details form`); if(r.ok) toast(`Sent to ${o.email}`, true); }catch(e){ toast(e.message); } await poLoadPlan(ownerIds, true); render(); });
+  v.querySelectorAll("[data-pask]").forEach(b => b.onclick = async () => { const o = ownerById(b.dataset.pask); try{ const r = await nkRun("owner.ask", {ownerId:o.id, nickelVendorId:poPayee(o.id).id}, `Email ${ownerLabel(o)} the link to add their bank details for owner payouts`); if(r.ok) toast(r.via === "PHD Billing" ? `PHD Billing will email ${o.email} their bank-details link in the next few minutes` : `Nickel emailed its form to ${o.email}`, true); }catch(e){ toast(e.message); } await poLoadPlan(ownerIds, true); render(); });
   v.querySelectorAll("[data-ppick]").forEach(b => b.onclick = e => { e.preventDefault(); const p = pmProp(b.dataset.ppick); if(p) poPickSheet(p); });
   v.querySelectorAll("[data-psplit]").forEach(b => b.onclick = e => { e.preventDefault(); poSplitSheet(b.dataset.psplit); });
   $("#poSend").onclick = () => poSend(picked, {when, date, from:(top.querySelector("#poF") || {}).value, acctLabel:acct ? acct.label : "", batchName:(($("#poBatch") || {}).value || "").trim()});
