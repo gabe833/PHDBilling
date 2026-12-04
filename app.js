@@ -3701,14 +3701,31 @@ async function inboxPost(body){
 async function inboxSyncConfig(force){
   const list = live().map(p => ({id:p.id, name:p.name, address:p.address || "", side:"projects", units:p.units.map(u => ({id:u.id, name:u.name}))}))
     .concat(pmLiveProps().map(p => ({id:p.id, name:p.name + " (managed rental)", address:p.address || "", side:"pm", units:[]})));
-  const senders = ibVendorSenders();
-  const sig = JSON.stringify([list, senders]);
+  const senders = ibVendorSenders(), known = ibKnownBills();
+  const sig = JSON.stringify([list, senders, known]);
   let last = ""; try{ last = localStorage.getItem(INBOX_KEY + "-cfg") || ""; }catch(e){}
   if(!force && last === sig) return;
-  await inboxPost({action:"config", properties:list, senders});
+  await inboxPost({action:"config", properties:list, senders, bills:known.bills, vmap:known.vmap});
   try{ localStorage.setItem(INBOX_KEY + "-cfg", sig); }catch(e){}
 }
 
+/* Bills already here, for the inbox script to recognise a payment reminder for one of them without reading it with
+   Claude (a vendor sends 2–3 reminders per unpaid bill and the office forwards each one): [vendor key, invoice no.,
+   cents, o(pen)/p(aid), vendor name] for the last 8 months, plus which sender email or domain is which vendor.
+   The vendor key is mdVendorLoose — the script works it out the same way. */
+function ibKnownBills(){
+  const since = PMCore.monthAdd(todayISO().slice(0, 7), -8) + "-01", bills = [], vmap = {};
+  try{ billList().filter(b => b.status !== "void" && b.vendor && String(b.date || "") >= since && cents(b.amount) > 0)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+    .forEach(b => bills.push([mdVendorLoose(b.vendor).slice(0, 30), String(b.billNo || "").trim().slice(0, 20), cents(b.amount), b.status === "paid" ? "p" : "o", String(b.vendor).slice(0, 28)])); }catch(e){}
+  const ok = x => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(x);
+  const add = (name, list) => { const k = mdVendorLoose(name).slice(0, 30); if(!k) return;
+    String((list || []).join(",")).split(/[,;\s]+/).map(e => e.trim().toLowerCase()).filter(ok).forEach(e => { const d = e.split("@")[1]; if(IB_OURS.test(d)) return;
+      vmap[e] = k; if(!IB_FREEMAIL.test(d)) vmap["@" + d] = k; }); };
+  try{ nkVendorList().forEach(v => add(v.name, (v.emails || []).concat(v.email || []))); }catch(e){}
+  try{ pmVendors().forEach(v => add(v.name, [v.email])); }catch(e){}
+  return {bills, vmap};
+}
 /* Vendors the receipt inbox accepts mail from: every vendor email the console knows (Nickel vendors and the vendor list),
    plus the company domains among them (anyone @banddheating.com) — never a free-mail domain like gmail.com, and never our own */
 const IB_FREEMAIL = /^(gmail|gmai|gmal|gnail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|aol|icloud|me|mac|comcast|att|sbcglobal|bellsouth|verizon|proton|protonmail|pm|gmx|mail|zoho|charter|cox|earthlink|windstream|frontier|hughes)\./i;
@@ -18729,7 +18746,7 @@ if(typeof pgInbox === "function"){
 
 
 /* the receipt-inbox Apps Script is code you deploy by hand: when the console needs a newer copy, it says so */
-const IB_SCRIPT_NEED = 19;
+const IB_SCRIPT_NEED = 20;
 const IBV = {checked:0, version:null};
 async function ibScriptCheck(){
   if(!inboxConn() || Date.now() - IBV.checked < 30 * 60 * 1000) return;

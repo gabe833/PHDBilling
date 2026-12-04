@@ -58,7 +58,7 @@ const CFG = {
 };
 
 // bumped whenever this file changes in a way the console relies on; the console asks you to redeploy when it's behind
-const SCRIPT_VERSION = 19;   // 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
+const SCRIPT_VERSION = 20;   // 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
 
 const HEADERS = ['id','status','received_at','source','from','subject','file_id','file_url','file_name','file_hash',
   'vendor','date','total','is_credit','description','property_id','property_name','unit_id','unit_name',
@@ -180,6 +180,17 @@ function processGmail_(budget){
         const payTag = payTag_(msg.getSubject(), emailText);
         // someone in the office forwarding it: what they wrote above the forwarded part is an instruction
         const officeNote = internal_(addr, me) ? noteOf_(msg.getSubject(), emailText) : '';
+        // a payment reminder for a bill that's already in the console: recorded and set aside without reading it with
+        // Claude (no API credits) — unless it was picked by hand in Check Gmail
+        if(!forced){
+          const rem = reminderDup_(msg.getSubject(), emailText, msg.getAttachments({includeInlineImages:false}).map(a => a.getName()), addr);
+          if(rem){
+            appendRow_({status:'rejected', source:'email', from:addr, subject:msg.getSubject(), file_hash:msgKey + ':reminder', notes:'reminder', msg_id:msg.getId(), thread_id:th.getId(),
+              error:'Payment reminder for ' + rem + ' — already in the console, so it was set aside without being read (no AI used).'});
+            seen.add(msgKey); inConsole = true;
+            continue;
+          }
+        }
         if(atts.length){
           for(const a of atts){
             if(used >= budget) break;
@@ -513,6 +524,9 @@ function doPostBody_(b, lock){
         units:(Array.isArray(p.units) ? p.units : []).slice(0, 40).map(u => ({id:String(u.id).slice(0, 40), name:String(u.name || '').slice(0, 40)}))
       }));
       PropertiesService.getScriptProperties().setProperty('PROPERTIES', JSON.stringify(list));
+      // bills already in the console and which sender is which vendor (for recognising payment reminders)
+      if(Array.isArray(b.bills)) setBig_('KNOWN_BILLS', b.bills.filter(x => Array.isArray(x)).slice(0, 1500).map(x => [String(x[0] || '').slice(0, 30), String(x[1] || '').slice(0, 20), Math.round(Number(x[2]) || 0), x[3] === 'p' ? 'p' : 'o', String(x[4] || '').slice(0, 28)]));
+      if(b.vmap && typeof b.vmap === 'object'){ const vm = {}; Object.keys(b.vmap).slice(0, 2000).forEach(k => { const kk = String(k).toLowerCase().slice(0, 80); if(/^@?[^@\s]*@?[a-z0-9.-]+\.[a-z]{2,}$/i.test(kk)) vm[kk] = String(b.vmap[k] || '').slice(0, 30); }); setBig_('VENDOR_MAP', vm); }
       if(b.senders && typeof b.senders === 'object'){
         const okE = x => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(x), okD = x => /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(x);
         const v = {emails:(b.senders.emails || []).map(x => String(x).toLowerCase().trim()).filter(okE).slice(0, 400),
@@ -1218,6 +1232,56 @@ function rememberMsg_(k){
   if(arr.indexOf(k) >= 0) return;
   arr.push(k);
   p.setProperty('SEEN_MSGS', JSON.stringify(arr.slice(-400)));   // Gmail labels also move handled threads out of the inbox
+}
+/* ---- payment reminders for bills already in the console ----
+   A vendor sends 2–3 reminders for each unpaid bill, and the office forwards each one. Reading every one with Claude
+   only to find a bill that's already in the console wastes API credits, so each email is first checked against the
+   console's bill list (sent with its config): which vendor it's from (any email address in it — the forwarded
+   original's sender too — or the vendor's name), and which of that vendor's invoices it's about (its invoice number,
+   or its amount when it names none). Set aside only when it's plainly a reminder, it's about a bill that's there, and
+   it names no invoice number the console doesn't have. A payment receipt is never set aside: it marks a bill paid. */
+const REMIND_RE_ = /remind|past[\s-]*due|overdue|outstanding|balance\s*(is\s*)?due|payment\s*(is\s*)?due|amount\s*due|due\s*(date|soon|today|now)|unpaid|still\s*open|(final|second|third|late)\s*notice|friendly\s*note|has\s*not\s*been\s*paid|awaiting\s*payment/i;
+const PAIDLIKE_RE_ = /payment\s*(has\s*been\s*|was\s*)?(received|applied|processed|confirmed|successful)|payment\s*confirmation|thank\s*you\s*for\s*(your\s*)?payment|receipt\s*for\s*(your\s*)?payment|paid\s*in\s*full|was\s*paid|you\s*paid/i;
+function vkey_(s){ return String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/\b(llc|llp|inc|co|corp|the)\b/g, '').replace(/[^a-z0-9]/g, ''); }   // the console's mdVendorLoose
+function invNo_(s){ return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+/, ''); }
+function reminderDup_(subject, text, names, addr){
+  const bills = getBig_('KNOWN_BILLS') || []; if(!bills.length) return null;
+  const head = String(subject || '') + '\n' + String(text || '').slice(0, 3000);
+  if(!REMIND_RE_.test(head) || PAIDLIKE_RE_.test(head)) return null;
+  const hay = [subject, text, (names || []).join(' ')].join('\n');
+  const vmap = getBig_('VENDOR_MAP') || {}, vks = new Set();
+  (hay.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []).concat([addr]).forEach(e => { e = String(e).toLowerCase(); if(vmap[e]) vks.add(vmap[e]); const d = e.split('@')[1]; if(d && vmap['@' + d]) vks.add(vmap['@' + d]); });
+  const flat = vkey_(hay);
+  bills.forEach(b => { if(b[0] && b[0].length >= 6 && flat.indexOf(b[0]) >= 0) vks.add(b[0]); });
+  if(!vks.size) return null;
+  const mine = bills.filter(b => vks.has(b[0])), theirs = new Set(mine.map(b => invNo_(b[1])).filter(Boolean));
+  // invoice numbers it names ("Invoice #66973", "Inv 379", "invoice number: 38833")
+  const nos = new Set(); let m; const re = /\b(?:invoice|inv)\b\.?\s*(?:number|num|no\.?|#)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{2,})/gi;
+  while((m = re.exec(hay))){ const n = invNo_(m[1]); if(n.length >= 3 && /\d/.test(n)) nos.add(n); }
+  const hashNos = new Set(); const re2 = /#\s*([0-9][0-9-]{2,})/g; while((m = re2.exec(hay))){ const n = invNo_(m[1]); if(n.length >= 3) hashNos.add(n); }
+  if([...nos].some(n => !theirs.has(n))) return null;                       // names an invoice the console doesn't have: read it
+  const label = b => b[4] + (b[1] ? ' invoice #' + b[1] : '') + ' ($' + (b[2] / 100).toFixed(2) + ', ' + (b[3] === 'p' ? 'paid' : 'unpaid') + ')';
+  const byNo = mine.filter(b => b[1] && (nos.has(invNo_(b[1])) || hashNos.has(invNo_(b[1]))));
+  if(byNo.length) return byNo.slice(0, 3).map(label).join(', ') + (byNo.length > 3 ? ' and ' + (byNo.length - 3) + ' more' : '');
+  if(nos.size) return null;
+  // no invoice number: the amount, when exactly one of this vendor's bills is that much
+  const amts = new Set(); const re3 = /\$\s?([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})|[0-9]+\.[0-9]{2})/g;
+  while((m = re3.exec(hay))) amts.add(Math.round(Number(m[1].replace(/,/g, '')) * 100));
+  // only for a plain reminder ("amount due" is on every invoice) and one open bill: a vendor that bills the same amount
+  // every two weeks sends a new $50 invoice that looks just like a reminder for the last one
+  if(!/remind|past[\s-]*due|overdue|(final|second|third|late)\s*notice|has\s*not\s*been\s*paid|still\s*open|awaiting\s*payment/i.test(head)) return null;
+  const byAmt = mine.filter(b => b[3] === 'o' && amts.has(b[2]));
+  return byAmt.length === 1 && mine.filter(b => amts.has(b[2])).length === 1 ? label(byAmt[0]) : null;
+}
+// a list or map too big for one script property (9 KB each) kept in numbered pieces
+function setBig_(key, val){
+  const p = PropertiesService.getScriptProperties(), txt = JSON.stringify(val), n = Math.ceil(txt.length / 8500) || 1;
+  for(let i = 0; i < 30; i++){ if(i < n) p.setProperty(key + '_' + i, txt.slice(i * 8500, (i + 1) * 8500)); else if(p.getProperty(key + '_' + i) != null) p.deleteProperty(key + '_' + i); else if(i >= n) break; }
+  p.setProperty(key + '_n', String(n));
+}
+function getBig_(key){
+  try{ const p = PropertiesService.getScriptProperties(), n = Number(p.getProperty(key + '_n') || 0); if(!n) return null;
+    let t = ''; for(let i = 0; i < n; i++) t += p.getProperty(key + '_' + i) || ''; return JSON.parse(t); }catch(e){ return null; }
 }
 function knownProperties_(){
   try{ return JSON.parse(PropertiesService.getScriptProperties().getProperty('PROPERTIES') || '[]'); }catch(e){ return []; }
