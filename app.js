@@ -22369,6 +22369,20 @@ function rcMdWhy(m, row, prop){
       why:`On the console's ${monthLabel(m)} statement${it.date ? ` (${fd(it.date)})` : ""}${b && b.billNo ? `, invoice ${esc(b.billNo)}` : ""}${feeC ? ` with its ${usd(feeC)} admin fee` : ""}, but not in MagicDoor.`,
       acts:[{id:"addMd", label:"Add to MagicDoor", run:() => mdAddBill(row, it)}]});
   });
+  // a bill the console charged on another month's payout that MagicDoor counts this month (it files a bill by the day it
+  // was marked paid: 31 Radcliffe's invoice 348, charged on November's payout, marked paid in MagicDoor Dec 3) — timing
+  const vk = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const elsewhere = b => { for(const r0 of Object.values(pmState().rows)){ if(r0.propertyId !== prop.id || r0.deleted || r0.month === m) continue;
+    const it = (r0.repairItems || []).find(i => cents(i.amount) === cents(b.a) && i.mdBill && (() => { const mb = (S.md.bills || []).find(z => String(z.id) === String(i.mdBill)); return mb && (!b.t || vk(mb.memo) === vk(b.t) || (mb.lines || []).some(l => vk(l.text) === vk(b.t))); })());
+    if(it) return {r0, it}; } return null; };
+  mdB.filter(b => !b.used).forEach(b => { const e = elsewhere(b); if(!e) return; b.used = true;
+    add({k:"mdb:" + b.d + b.a, label:`${b.v || e.it.vendor || "Bill"} ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"timing",
+      why:`Charged on the console's ${monthLabel(e.r0.month)} payout${e.r0.paidOut ? ` (paid out ${fd(e.r0.paidOut.date)})` : ""}; MagicDoor counts it in ${monthLabel(m)} because it was marked paid ${fd(b.d)}. The owner is charged once.`}); });
+  mdA.filter(b => !b.used).forEach(b => { const tail = vk(String(b.t || "").replace(/^.*?admin fee\s*-\s*/i, "")); if(!tail) return;
+    for(const r0 of Object.values(pmState().rows)){ if(r0.propertyId !== prop.id || r0.deleted || r0.month === m) continue;
+      const it = (r0.repairItems || []).find(i => i.mdBill && (() => { const mb = (S.md.bills || []).find(z => String(z.id) === String(i.mdBill)); return mb && vk(mb.memo) === tail; })());
+      if(it && itemFeeC(it, prop) === cents(b.a)){ b.used = true;
+        add({k:"mda:" + b.d + b.a, label:`Admin fee ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"timing", why:`The admin fee on ${esc(it.vendor || "a bill")} ${usd(cents(it.amount))}, charged on the console's ${monthLabel(r0.month)} payout; MagicDoor counts it in ${monthLabel(m)} because it was marked paid ${fd(b.d)}.`}); break; } } });
   mdB.filter(b => !b.used).forEach(b => add({k:"mdb:" + b.d + b.a, label:`${b.v || "Bill"} ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"fix",
     why:`On MagicDoor's statement (${fd(b.d)}: ${esc(String(b.t || "").slice(0, 90))}) but not on the console's ${monthLabel(m)} — add it here if the owner pays it, or delete it in MagicDoor if it's a mistake.`, acts:[{id:"addCon", label:"Add it here", run:() => rcAddFromMd(m, prop, b)}]}));
   mdA.filter(b => !b.used).forEach(b => add({k:"mda:" + b.d + b.a, label:`Admin fee ${usd(cents(b.a))}`, conC:0, mdC:cents(b.a), diffC:cents(b.a), kind:"fix", why:`MagicDoor charged an admin fee (${esc(String(b.t || "").slice(0, 90))}) the console doesn't have for ${monthLabel(m)}.`}));
