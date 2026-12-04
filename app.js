@@ -22384,8 +22384,6 @@ function rcMdWhy(m, row, prop){
 function rcMdSettleable(prop, mp, st){
   const out = [], seen = new Set();
   (S.md.bills || []).filter(b => b.owed > 0.004 && (b.lines || []).some(l => l.propertyId === mp)).forEach(mb => {
-    const onSt = (st.bills || []).concat(st.admin || []).some(l => cents(l.a) === cents(mb.owed) || cents(l.a) === cents(mb.total));
-    if(!onSt) return;
     // the console bill it is: linked by id, or same rental, amount and vendor
     const cb = billList().find(b => b.status === "paid" && b.propertyId === prop.id && ((b.mdBill && String(b.mdBill) === String(mb.id)) || (cents(b.amount) === cents(mb.total) && mdVendorLoose(b.vendor) === mdVendorLoose(mb.vendor))));
     // its admin fee bill (PHD Property Management, "10% Admin Fee - <memo>")
