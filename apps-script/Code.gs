@@ -58,7 +58,7 @@ const CFG = {
 };
 
 // bumped whenever this file changes in a way the console relies on; the console asks you to redeploy when it's behind
-const SCRIPT_VERSION = 21;   // 21: vendors' bank-details link emailed from PHD Billing in PHD's own email · 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
+const SCRIPT_VERSION = 22;   // 22: reminders need a reminder word and the same amount, set-aside reminders can be read again · 21: vendors' bank-details link emailed from PHD Billing in PHD's own email · 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
 
 const HEADERS = ['id','status','received_at','source','from','subject','file_id','file_url','file_name','file_hash',
   'vendor','date','total','is_credit','description','property_id','property_name','unit_id','unit_name',
@@ -933,7 +933,7 @@ Call the describe_work tool once with one short line (under 110 characters) an o
       for(let i = 1; i < data.length; i++){
         if(String(data[i][col('id')]) !== String(b.id)) continue;
         if(!data[i][col('file_id')]){
-          const mid = String(data[i][col('notes')] || '');
+          const mid = String(data[i][col('notes')] === 'reminder' ? data[i][col('msg_id')] : data[i][col('notes')] || '');
           if(!mid) return json_({ok:false, error:'Nothing to retry for this row'});
           const p = PropertiesService.getScriptProperties();
           p.setProperty('SEEN_MSGS', JSON.stringify(JSON.parse(p.getProperty('SEEN_MSGS') || '[]').filter(x => x !== 'msg:' + mid)));
@@ -1356,7 +1356,8 @@ function vendorAskHtml_(a, link, gif){
    original's sender too — or the vendor's name), and which of that vendor's invoices it's about (its invoice number,
    or its amount when it names none). Set aside only when it's plainly a reminder, it's about a bill that's there, and
    it names no invoice number the console doesn't have. A payment receipt is never set aside: it marks a bill paid. */
-const REMIND_RE_ = /remind|past[\s-]*due|overdue|outstanding|balance\s*(is\s*)?due|payment\s*(is\s*)?due|amount\s*due|due\s*(date|soon|today|now)|unpaid|still\s*open|(final|second|third|late)\s*notice|friendly\s*note|has\s*not\s*been\s*paid|awaiting\s*payment/i;
+// only words a reminder uses — "amount due", "balance due" and "due date" are on every invoice
+const REMIND_RE_ = /remind|past[\s-]*due|overdue|(final|second|third|late)\s*notice|has\s*not\s*been\s*paid|still\s*(open|unpaid|outstanding)|awaiting\s*payment|friendly\s*note/i;
 const PAIDLIKE_RE_ = /payment\s*(has\s*been\s*|was\s*)?(received|applied|processed|confirmed|successful)|payment\s*confirmation|thank\s*you\s*for\s*(your\s*)?payment|receipt\s*for\s*(your\s*)?payment|paid\s*in\s*full|was\s*paid|you\s*paid/i;
 function vkey_(s){ return String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/\b(llc|llp|inc|co|corp|the)\b/g, '').replace(/[^a-z0-9]/g, ''); }   // the console's mdVendorLoose
 function invNo_(s){ return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+/, ''); }
@@ -1371,8 +1372,9 @@ function inboxBills_(){
   return inboxBills__;
 }
 function reminderDup_(subject, text, names, addr){
-  const head = String(subject || '') + '\n' + String(text || '').slice(0, 3000);
-  if(!REMIND_RE_.test(head) || PAIDLIKE_RE_.test(head)) return null;
+  // the reminder words have to be in the subject or near the top — not in an invoice's fine print
+  const head = String(subject || '') + '\n' + String(text || '').slice(0, 1200);
+  if(!REMIND_RE_.test(head) || PAIDLIKE_RE_.test(String(subject || '') + '\n' + String(text || '').slice(0, 3000))) return null;
   const bills = (getBig_('KNOWN_BILLS') || []).concat(inboxBills_()); if(!bills.length) return null;
   const hay = [subject, text, (names || []).join(' ')].join('\n');
   const vmap = getBig_('VENDOR_MAP') || {}, vks = new Set();
@@ -1400,6 +1402,9 @@ function reminderDup_(subject, text, names, addr){
     return null;                                                    // an invoice the console doesn't have: read it
   }
   mine.filter(b => b[1] && hashNos.has(invNo_(b[1]))).forEach(b => found.add(b));
+  // some vendors number every invoice the same (Carolina Sky uses the address: "#1372 ORANGE GROVE" each time) — when the
+  // email names amounts, one of them has to be the bill's, or it's a new invoice
+  if(found.size && amts.size && ![...found].some(b => amts.has(b[2]))) return null;
   if(found.size){ const L = [...found]; return L.slice(0, 3).map(label).join(', ') + (L.length > 3 ? ' and ' + (L.length - 3) + ' more' : ''); }
   if(nos.size) return null;
   // no invoice number: the amount — only for a plain reminder ("amount due" is on every invoice) and only one bill at that
