@@ -5276,6 +5276,7 @@ function pmStartMonth(m, quiet){
 /* the first person to open the console in a new month starts it, so nobody has to remember */
 function pmAutoStart(){
   const m = thisMonth(), P2 = pmState();
+  try{ if(S.ui.mode === "pm" && (!NKBAL.at || Date.now() - NKBAL.at > 600000) && !NKBAL.busy && typeof payCall === "function"){ NKBAL.at = Date.now(); setTimeout(() => poBalLoad(true), 4000); } }catch(e){}
   if(typeof mdReady === "function" && mdReady() && S.ui._mdLinked !== S.md.syncedAt){ S.ui._mdLinked = S.md.syncedAt; try{ mdLinkBills(); }catch(e){ console.warn("mdLinkBills", e); } }
   if(P2.properties.length && pmMonthRows(m).length && S.ui._filled !== m){ S.ui._filled = m; if(mdFillMonth(m)){ commit(); } return false; }
   if(!P2.properties.length || pmMonthRows(m).length || S.ui._autoTried === m) return false;
@@ -5610,7 +5611,7 @@ function pmRowSheet(m, pid, focus){
       <div class="sheet-h"><div><h3>${esc(prop.name)}</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${monthLabel(m)} · ${feeRuleText(prop.feeRule)} PM fee · ${prop.adminRate ?? 10}% admin fee on repairs</div></div>
         <button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
       <div class="sheet-b">
-        ${ro ? `<div class="pm-banner">${row.locked && row.lockedBy === "Nickel" ? `🔒 Locked — the owner was paid in Nickel${row.paidOut && row.paidOut.date ? " on " + esc(fdateS(row.paidOut.date)) : ""}${row.paidOut && PMCore.has(row.paidOut.amount) ? " (" + usd(cents(row.paidOut.amount)) + ")" : ""}. MagicDoor and the workbook no longer change this month's figures.${!closed ? ` <button class="btn sm" id="rwUnlock" style="margin-left:6px">Unlock to edit</button>` : ""}` : row.locked ? `Imported from the workbook — numbers are shown exactly as recorded.${row.wbStatus ? " Sheet: " + esc(row.wbStatus) + "." : ""}${row.wbNotes ? " " + esc(row.wbNotes) + "." : ""}${!closed ? ` <button class="btn sm" id="rwUnlock" style="margin-left:6px">Unlock to edit</button>` : " Reopen the month to edit."}` : "This month is closed. Reopen the month to edit."}</div>` : ""}
+        ${ro ? `<div class="pm-banner">${row.locked && row.lockedBy === "Held" ? `🔒 Locked — this owner's money was moved to the held account${(row.heldMoved || []).length ? " on " + esc(fdateS(row.heldMoved[row.heldMoved.length - 1].date)) + " (" + usd(cents(row.heldMoved.reduce((a, x) => a + x.amount, 0))) + ")" : ""}. MagicDoor and the workbook no longer change this month's figures.${!closed ? ` <button class="btn sm" id="rwUnlock" style="margin-left:6px">Unlock to edit</button>` : ""}` : row.locked && row.lockedBy === "Nickel" ? `🔒 Locked — the owner was paid in Nickel${row.paidOut && row.paidOut.date ? " on " + esc(fdateS(row.paidOut.date)) : ""}${row.paidOut && PMCore.has(row.paidOut.amount) ? " (" + usd(cents(row.paidOut.amount)) + ")" : ""}. MagicDoor and the workbook no longer change this month's figures.${!closed ? ` <button class="btn sm" id="rwUnlock" style="margin-left:6px">Unlock to edit</button>` : ""}` : row.locked ? `Imported from the workbook — numbers are shown exactly as recorded.${row.wbStatus ? " Sheet: " + esc(row.wbStatus) + "." : ""}${row.wbNotes ? " " + esc(row.wbNotes) + "." : ""}${!closed ? ` <button class="btn sm" id="rwUnlock" style="margin-left:6px">Unlock to edit</button>` : " Reopen the month to edit."}` : "This month is closed. Reopen the month to edit."}</div>` : ""}
         ${c.flags.length ? `<div class="pm-flags">${c.flags.map(x => `<div class="${x.level}">${esc(x.text)}</div>`).join("")}</div>` : ""}
         ${typeof pmUnitTableHTML === "function" ? pmUnitTableHTML(prop, m, row) : ""}
         <div class="f2">${num("rentDue","Rent due")}${num("rentReceived","Rent received")}</div>
@@ -5686,7 +5687,7 @@ function pmRowSheet(m, pid, focus){
     $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
     $("#pmStmt").onclick = () => { pmCommitRow(m, pid, row, ro); printDoc(pmStatementHTML(m, [pid])); };
     const ul = $("#rwUnlock");
-    if(ul) ul.onclick = () => { snapshot(); const live = pmState().rows[pmKey(m, pid)]; if(live){ if(live.lockedBy === "Nickel") live.lockOff = true; delete live.locked; delete live.lockedBy; delete live.lockedAt; } commit(); closeSheet(); pmRowSheet(m, pid); };
+    if(ul) ul.onclick = () => { snapshot(); const live = pmState().rows[pmKey(m, pid)]; if(live){ if(live.lockedBy === "Nickel" || live.lockedBy === "Held") live.lockOff = true; delete live.locked; delete live.lockedBy; delete live.lockedAt; } commit(); closeSheet(); pmRowSheet(m, pid); };
     if(ro) return;
     const poD = $("#poD"), poM = $("#poM"), so = $("#shortOk");
     if(poD) poD.onchange = poM.onchange = () => { row.paidOut = poD.value ? {date:poD.value, method:poM.value, by:(typeof Cloud !== "undefined" && Cloud.email) || ""} : undefined; if(!poD.value) delete row.paidOut; };
@@ -20717,9 +20718,25 @@ async function poBalLoad(force){
         moves.push({name:mm[1].trim(), month:`${y}-${String(mi + 1).padStart(2, "0")}`, c:x.amountC, at:x.at}); });
       if(!r.hasMore || !its.length || String(its[its.length - 1].at) < since) break;
     }
-    NKBAL.heldMoves = moves; }
+    NKBAL.heldMoves = moves; try{ poHeldLock(moves); }catch(e){ console.warn("held lock", e); } }
   catch(e){ NKBAL.err = e.message; }
   NKBAL.busy = false; NKBAL.at = Date.now(); if(S.ui.view === "payouts") render();
+}
+/* Held owner money moved out to its own account is as final as a payout: lock that month's row so MagicDoor and the
+   workbook stop changing it (the same lock a Nickel payout gets). "Unlock to edit" still works. */
+function poHeldLock(moves){
+  const nm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, ""), hit = [];
+  moves.forEach(t => { const p = pmLiveProps().find(q => nm(q.name) === nm(t.name)); if(!p) return;
+    const r = pmState().rows[pmKey(t.month, p.id)]; if(!r || r.deleted || r.lockOff) return;
+    const had = (r.heldMoved || []).some(x => x.at === t.at);
+    if(r.locked && had) return;
+    hit.push({r, p, t, had}); });
+  if(!hit.length) return;
+  snapshot();
+  hit.forEach(({r, p, t, had}) => { if(!had) r.heldMoved = (r.heldMoved || []).concat({at:t.at, date:String(t.at).slice(0, 10), amount:t.c / 100});
+    if(!r.locked){ r.locked = true; r.lockedBy = "Held"; r.lockedAt = new Date().toISOString();
+      ACTX.auto = true; try{ actLog("finance", `Locked ${p.name} ${monthLabel(t.month)}: owner money moved to the held account (${usd(t.c)})`, {side:"pm"}); } finally{ ACTX.auto = false; } } });
+  commit();
 }
 function poZeroData(m){
   const meta = pmState().meta[m] || {}, z = meta.zero || {};
