@@ -20705,7 +20705,19 @@ async function poBalLoad(force){
   if(NKBAL.busy || (!force && NKBAL.at && Date.now() - NKBAL.at < 120000)) return;   // also when Nickel had no balance to give: no reload loop
   NKBAL.busy = true;
   try{ const a = await payCall("nk.activity", {source:"OWNERPAY", page:1}, {noSave:true}); const b = (a.balances || []).find(x => /rental income/i.test(x.name));
-    NKBAL.c = b ? b.balanceC : null; NKBAL.name = b ? `${b.name} ····${b.last4}` : ""; NKBAL.err = b ? "" : "No rental income account in Nickel"; }
+    NKBAL.c = b ? b.balanceC : null; NKBAL.name = b ? `${b.name} ····${b.last4}` : ""; NKBAL.err = b ? "" : "No rental income account in Nickel";
+    // transfers out of Rental Income that set held owner money aside: "27 Smith St Owner Money Held (November)"
+    const MON = ["january","february","march","april","may","june","july","august","september","october","november","december"], moves = [];
+    const since = PMCore.monthAdd(todayISO().slice(0, 7), -3) + "-01";
+    for(let pg = 1; pg <= 6; pg++){
+      const r = await payCall("nk.activity", {source:"", page:pg}, {noSave:true}), its = r.items || [];
+      its.forEach(x => { const mm = /^(.+?)\s+Owner Money Held\s*\((\w+)\)/i.exec(x.desc || ""); if(!mm || x.source !== "NB_TRANSFER" || !/rental income/i.test(x.account) || x.status !== "COMPLETED") return;
+        const mi = MON.indexOf(mm[2].toLowerCase()); if(mi < 0) return;
+        const at = String(x.at).slice(0, 7), y = Number(at.slice(0, 4)) - (mi + 1 > Number(at.slice(5, 7)) ? 1 : 0);
+        moves.push({name:mm[1].trim(), month:`${y}-${String(mi + 1).padStart(2, "0")}`, c:x.amountC, at:x.at}); });
+      if(!r.hasMore || !its.length || String(its[its.length - 1].at) < since) break;
+    }
+    NKBAL.heldMoves = moves; }
   catch(e){ NKBAL.err = e.message; }
   NKBAL.busy = false; NKBAL.at = Date.now(); if(S.ui.view === "payouts") render();
 }
@@ -20716,13 +20728,19 @@ function poZeroData(m){
   [PMCore.monthAdd(m, -1), m].forEach(mm => poRows(mm).forEach(x => { if(x.amountC <= 0 || x.row.paidOut) return;
     if(x.k === "held" || (x.s.hold && x.k !== "owed")) held.push(x); else if(x.k === "owed") owed.push(x); }));
   const sum = xs => xs.reduce((a, x) => a + x.amountC, 0);
+  // held money already moved out to its own account (Chris Murphy's) isn't in Rental Income any more
+  const nm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  let heldMovedC = 0;
+  held.forEach(x => { const mv = (NKBAL.heldMoves || []).filter(t => t.month === x.m && nm(t.name) === nm(x.p.name)).reduce((a, t) => a + t.c, 0);
+    const take = Math.min(mv, x.amountC); x.movedC = take; heldMovedC += take; });
+  const heldLeft = held.map(x => Object.assign({}, x, {amountC:x.amountC - (x.movedC || 0)})).filter(x => x.amountC > 0);
   // PHD's income and the repairs taken from owners this month both go to operating (vendors are paid from there) — one
   // transfer; "already moved" counts against the two together. Repairs count as applied this month (carried ones next month).
   const R = pmMonthRoll(m), movedC = cents(z.moved || 0), toOpC = R.netC + R.repairsC, incomeC = Math.max(0, toOpC - movedC);
-  const pb = (S.recov || {}).payabli || {}, payabliC = Math.max(0, (pb.owedC || 0) - (pb.paid || []).reduce((a, x) => a + cents(x.amount), 0));
+  const pb = (S.recov || {}).payabli || {}, payabliC = Math.max(0, (pb.owedC || 0) - (pb.paid || []).reduce((a, x) => a + (x.amountC != null ? Number(x.amountC) || 0 : cents(x.amount)), 0));
   const bills = [], billsC = 0;   // vendor bills are paid from operating, so they never leave this account themselves
   const transitC = cents(z.transit || 0);
-  return {z, owed, held, owedC:sum(owed), heldC:sum(held), R, movedC, incomeC, payabliC, bills, billsC, transitC};
+  return {z, owed, held:heldLeft, heldAll:held, heldMovedC, owedC:sum(owed), heldC:sum(heldLeft), R, movedC, incomeC, payabliC, bills, billsC, transitC};
 }
 function poZeroCard(v, m){
   poBalLoad(false);
@@ -20739,7 +20757,7 @@ function poZeroCard(v, m){
       ${line("In Nickel now", balC)}
       ${line(`Rent MagicDoor collected, still on its way <a href="#" id="pzT">${d.transitC ? "change" : "enter"}</a>`, d.transitC, d.z.transitAt ? `MagicDoor's Funding activity, "In transit" · entered ${esc(fdateS(String(d.z.transitAt).slice(0, 10)))}` : "From MagicDoor → Funding activity, the payments still \"In transit\"")}
       ${line("Owner payouts still to send", -d.owedC, d.owed.length ? names(d.owed) : "None")}
-      ${line("Owner payouts held", -d.heldC, d.held.length ? names(d.held) : "None")}
+      ${line("Owner payouts held, not moved to their own account yet", -d.heldC, (d.held.length ? names(d.held) : "None") + (d.heldMovedC ? ` · ${usd(d.heldMovedC)} already moved out (transfers named "… Owner Money Held (Month)")` : ""))}
       ${line(`To move to operating <a href="#" id="pzM">${d.movedC ? "change" : "already moved some?"}</a>`, -d.incomeC, `${esc(monthLabel(m))} PHD income ${usd(d.R.netC)} + repairs taken from owners ${usd(d.R.repairsC)} (vendors are paid from operating)${d.movedC ? ` · ${usd(d.movedC)} already moved` : ""}`)}
       ${line("Owed back to Payabli (October's duplicate payouts)", -d.payabliC, "")}
       ${line("<b>Left over</b>", leftC, leftC == null ? "" : Math.abs(leftC) <= 100 ? "Comes to $0 — everything in the account is accounted for." : leftC > 0 ? "Money in the account nothing here accounts for — rent paid ahead for next month, an earlier month's PHD income not moved yet, or a deposit that belongs elsewhere." : "The account is short of what's owed out of it.", "due")}
