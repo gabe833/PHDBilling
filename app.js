@@ -10739,10 +10739,32 @@ function bmFields(p, unit, inv){
     no: String(inv.no),
     number: nk.number || (typeof pjInvNumber === "function" ? pjInvNumber(p, unit, inv) : `Invoice ${inv.no}`),
     url: (nk.url && !nk.canceled) ? nk.url : (reg.link || ""),
-    amount: usd(inv.totalC)
+    amount: usd(inv.totalC),
+    // what's been paid on it (Nickel, including payments recorded there such as a check) and what's still owed
+    paid: usd(bmPaidC(inv)), balance: usd(Math.max(0, inv.totalC - bmPaidC(inv))),
+    paidC: bmPaidC(inv), balanceC: Math.max(0, inv.totalC - bmPaidC(inv))
   };
 }
-const bmFill = (tpl, f) => String(tpl || "").replace(/\{(first|property|address|unit|no|number|amount)\}/g, (_, k) => f[k] || "");
+function bmPaidC(inv){ const c = typeof invPaidC === "function" ? invPaidC(inv) : null; return c && c > 0 ? Math.min(c, inv.totalC) : 0; }
+const bmFill = (tpl, f) => String(tpl || "").replace(/\{(first|property|address|unit|no|number|amount|paid|balance)\}/g, (_, k) => f[k] || "");
+// "Email owner again": a reminder, for the balance still owed (what was paid is thanked for, not asked for again)
+const BM_REMIND = {
+  subject: "Reminder: {address}{unit} - Invoice #{no}",
+  body: `Hi {first},
+
+I hope you're doing well! This is a friendly reminder that invoice {link} for {property}{unit} still has a balance of {balance}.
+
+You can pay the balance using the link above. Please let me know if you have any questions.
+
+Sincerely,`,
+  bodyPaid: `Hi {first},
+
+I hope you're doing well! Thank you for your payment of {paid} on invoice {link} for {property}{unit}. This is a friendly reminder that the remaining balance of {balance} is still open.
+
+You can pay the remaining balance using the link above. Please let me know if you have any questions.
+
+Sincerely,`
+};
 // the body as an email: paragraphs, and {link} as the invoice number linked to the pay link
 function bmHTML(body, f){
   const linkHtml = f.url ? `<a href="${esc(f.url)}">${esc(f.number)}</a>` : esc(f.number);
@@ -10756,7 +10778,10 @@ function pjEmailSheet(p, unit, inv){
   const officeCc = splitE((S.billMail || {}).alwaysCc);
   const to = o ? [o.email].filter(Boolean).join(", ") : "", cc = [...new Set([...splitE(o && o.cc), ...officeCc])].filter(e => e !== String(o && o.email || "").toLowerCase()).join(", ");
   const sig = c && c.signature, prior = reg.email;
-  sh.innerHTML = `<div class="sheet-h"><div><h3>Email invoice ${esc(f.no)} to the owner</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(p.name)}${esc(f.unit)} · ${usd(inv.totalC)} · from ${esc((c && c.mailbox) || "billing@phdproperties.realestate")}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+  // already emailed once: this one is a reminder for what's still owed (its own saved wording, if any)
+  const remind = !!(prior && prior.sent), rt = (S.billMail || {}).reminder || {};
+  const useTpl = remind ? {subject:rt.subject || BM_REMIND.subject, body:(f.paidC ? rt.bodyPaid || BM_REMIND.bodyPaid : rt.body || BM_REMIND.body)} : tpl;
+  sh.innerHTML = `<div class="sheet-h"><div><h3>${remind ? "Remind the owner about" : "Email"} invoice ${esc(f.no)}${remind ? "" : " to the owner"}</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(p.name)}${esc(f.unit)} · ${f.paidC ? `${usd(inv.totalC)} · ${esc(f.paid)} paid · <b>${esc(f.balance)} still owed</b>` : usd(inv.totalC)} · from ${esc((c && c.mailbox) || "billing@phdproperties.realestate")}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
     <div class="sheet-b">
       ${!c ? `<div class="sm-setup"><b>Connect billing@ (once for the office)</b>
           <p class="help" style="margin:6px 0 10px">In the billing@phdproperties.realestate Google account, install <code>apps-script/ProjectInvoices.gs</code> (steps at the top of the file), deploy it as a web app, then paste its URL and the key from its log.</p>
@@ -10766,12 +10791,13 @@ function pjEmailSheet(p, unit, inv){
       ${prior ? `<div class="pm-banner" style="background:var(--panel-2)">${prior.sent ? "Emailed" : "Draft saved in Gmail"} ${esc(fdateS(String(prior.at).slice(0, 10)))} to ${esc(prior.to)}${prior.by ? " by " + esc(typeof cloudWhoSafe === "function" ? cloudWhoSafe(prior.by) : prior.by) : ""}.</div>` : ""}
       ${!f.url ? `<div class="pm-banner">This invoice has no pay link yet. Create it in QuickBooks + Nickel first, or paste the invoice link on the invoice.</div>` : ""}
       <div class="f2"><label class="fld"><span>To</span><input type="text" id="bmTo" value="${esc(to)}"></label><label class="fld"><span>Cc</span><input type="text" id="bmCc" value="${esc(cc)}"></label></div>
-      <label class="fld"><span>Subject</span><input type="text" id="bmSub" value="${esc(bmFill(tpl.subject, f))}"></label>
-      <label class="fld"><span>Message <span class="muted" style="font-weight:400">· <code>{link}</code> is the invoice number, linked to the pay link</span></span><textarea id="bmBody" rows="10">${esc(bmFill(tpl.body, f))}</textarea></label>
+      ${remind && !f.balanceC ? `<div class="pm-banner">This invoice is paid in full — nothing to remind the owner about.</div>` : ""}
+      <label class="fld"><span>Subject</span><input type="text" id="bmSub" value="${esc(bmFill(useTpl.subject, f))}"></label>
+      <label class="fld"><span>Message <span class="muted" style="font-weight:400">· <code>{link}</code> is the invoice number, linked to the pay link</span></span><textarea id="bmBody" rows="10">${esc(bmFill(useTpl.body, f))}</textarea></label>
       <div class="bm-prev-h"><b>Preview</b><span class="muted">what ${esc(f.first === "there" ? "the owner" : f.first)} will see</span></div>
       <div class="bm-prev" id="bmPrev"></div>
       <label class="ps-chk"><input type="checkbox" id="bmPdf"> Attach the invoice PDF</label>
-      <label class="ps-chk"><input type="checkbox" id="bmTpl"> Use this subject and message for future invoice emails</label>
+      <label class="ps-chk"><input type="checkbox" id="bmTpl"> Use this subject and message for future ${remind ? "reminders" : "invoice emails"}</label>
       <label class="fld" style="margin-top:10px"><span>Always CC on every invoice email <span class="muted" style="font-weight:400">· for the whole office, on top of each owner's own CC</span></span><input type="text" id="bmAlwaysCc" value="${esc((S.billMail || {}).alwaysCc || "")}" placeholder="e.g. gabe@phdproperties.realestate"></label>
       ${c ? `<p class="help">Sent from ${esc(c.mailbox || "billing@")} as “${esc(c.fromName || "PHD Billing")}”${sig ? ", with billing@'s Gmail signature" : ". No Gmail signature was found — add the Gmail API service in the script to include it"}. <a href="#" id="bmDisc">Change connection</a></p>` : ""}
     </div>
@@ -10803,7 +10829,7 @@ function pjEmailSheet(p, unit, inv){
     if(send && !confirm(`Send this email to ${to.join(", ")} from ${(c && c.mailbox) || "billing@"} now?`)) return;
     const btn = send ? $("#bmSend") : $("#bmDraft"); btn.disabled = true; btn.textContent = send ? "Sending…" : "Saving…";
     try{
-      if($("#bmTpl").checked) bmSave({template:{subject:bmUnfill(sub.value, f), body:bmUnfill(body.value, f)}});
+      if($("#bmTpl").checked){ if(remind) bmSave({reminder:Object.assign({}, rt, {subject:bmUnfill(sub.value, f)}, f.paidC ? {bodyPaid:bmUnfill(body.value, f)} : {body:bmUnfill(body.value, f)})}); else bmSave({template:{subject:bmUnfill(sub.value, f), body:bmUnfill(body.value, f)}}); }
       { const ac = splitE($("#bmAlwaysCc").value).join(", "); if(ac !== ((S.billMail || {}).alwaysCc || "")) bmSave({alwaysCc:ac}); }
       // a fresh signature each time (picks up changes made in Gmail)
       const req = {action:send ? "send" : "draft", to:to.join(","), cc:ccs.join(","), subject:sub.value, html:bmHTML(body.value, f), text:bmText(body.value, f)};
@@ -10823,7 +10849,7 @@ function pjEmailSheet(p, unit, inv){
 function bmUnfill(text, f){
   let t = String(text);
   const rx = v => new RegExp("(^|[^A-Za-z0-9])" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![A-Za-z0-9])", "g");
-  [["number", f.number], ["address", f.address], ["property", f.property], ["first", f.first !== "there" ? f.first : ""]].forEach(([k, v]) => { if(v && v.length > 1) t = t.replace(rx(v), (m, pre) => pre + `{${k}}`); });
+  [["balance", f.paidC ? f.balance : ""], ["paid", f.paidC ? f.paid : ""], ["number", f.number], ["address", f.address], ["property", f.property], ["first", f.first !== "there" ? f.first : ""]].forEach(([k, v]) => { if(v && v.length > 1) t = t.replace(rx(v), (m, pre) => pre + `{${k}}`); });
   if(f.unit) t = t.split(f.unit).join("{unit}");
   return t.replace(/Invoice #\d+/g, "Invoice #{no}");
 }
