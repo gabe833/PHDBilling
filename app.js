@@ -12048,6 +12048,7 @@ function qbUnmatch(p, t){
   const r = qbResult(p, t), keys = r && r.units ? r.units.map(u => u.k) : [];
   snapshot(); delete t.qb;
   t.qbNot = [...new Set((t.qbNot || []).concat(keys))]; t.qbNotAt = todayISO();
+  if(t.vendorPaid && t.vendorPaid.by === "QuickBooks" && keys.includes(t.vendorPaid.qb)) delete t.vendorPaid;
   commit(); render();
 }
 function qbRematch(p, t){ snapshot(); delete t.qbNot; delete t.qbNotAt; commit(); render(); }
@@ -19464,9 +19465,16 @@ function qbAutoPaid(){
     });
   });
   S.properties.forEach(p => (p.transactions || []).forEach(t => {
+    // undo a QuickBooks "paid" whose record was later unmatched
+    if(t.vendorPaid && t.vendorPaid.by === "QuickBooks" && t.vendorPaid.qb && t.qbNot && t.qbNot.includes(t.vendorPaid.qb)){
+      changes.push(() => { const was = t.vendorPaid; delete t.vendorPaid;
+        ACTX.auto = true; try{ actLog("qb", `Back to unpaid: ${t.vendor || "Vendor"} ${usd(cents(t.amount))} · ${p.name} (QuickBooks ${was.qb} was unmatched)`, {pid:p.id}); } finally{ ACTX.auto = false; } });
+      return;
+    }
     if(!pjVendorOpen(t)) return;
     const r = qbResult(p, t); if(!r || r.state !== "matched") return;
-    const pay = (r.units || []).map(u => u.qt).find(paidRec); if(!pay) return;
+    // only proof of payment when the QuickBooks record names this vendor (an amount-only match is not)
+    const pay = (r.units || []).map(u => u.qt).find(qt => paidRec(qt) && qbVendorHit(t.vendor, qt)); if(!pay) return;
     changes.push(() => { t.vendorPaid = {date:String(pay.date).slice(0, 10), by:"QuickBooks", qb:qbKey(pay.type, pay.id)};
       ACTX.auto = true; try{ actLog("qb", `Marked paid from QuickBooks: ${t.vendor || "Vendor"} ${usd(cents(t.amount))} · ${p.name}`, {pid:p.id}); } finally{ ACTX.auto = false; } });
   }));
