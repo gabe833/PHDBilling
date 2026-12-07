@@ -19473,8 +19473,8 @@ function qbAutoPaid(){
     }
     if(!pjVendorOpen(t)) return;
     const r = qbResult(p, t); if(!r || r.state !== "matched") return;
-    // only proof of payment when the QuickBooks record names this vendor (an amount-only match is not)
-    const pay = (r.units || []).map(u => u.qt).find(qt => paidRec(qt) && qbVendorHit(t.vendor, qt)); if(!pay) return;
+    // proof of payment only when a person linked it, or the QuickBooks record names this vendor (an amount-only match is not)
+    const pay = (r.units || []).map(u => u.qt).find(qt => paidRec(qt) && (r.how === "manual" || qbVendorHit(t.vendor, qt))); if(!pay) return;
     changes.push(() => { t.vendorPaid = {date:String(pay.date).slice(0, 10), by:"QuickBooks", qb:qbKey(pay.type, pay.id)};
       ACTX.auto = true; try{ actLog("qb", `Marked paid from QuickBooks: ${t.vendor || "Vendor"} ${usd(cents(t.amount))} · ${p.name}`, {pid:p.id}); } finally{ ACTX.auto = false; } });
   }));
