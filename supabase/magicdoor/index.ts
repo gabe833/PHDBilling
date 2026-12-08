@@ -603,7 +603,7 @@ function ledgerAlloc(body: Obj, accounts: Record<string, string>, from: string) 
   const big = (x: unknown) => { try { return BigInt(S(x) || "0"); } catch { return 0n; } };
   const C = (n: unknown) => Math.round(Math.abs(N(n) || 0) * 100);
   type Ch = { id: string; month: string; kind: string; left: number };
-  type Py = { id: string; day: string; left: number; cash: boolean; out: [string, string, number][]; total: number };
+  type Py = { id: string; day: string; left: number; cash: boolean; out: [string, string, number][]; total: number; tag?: string };
   const charges = new Map<string, Ch>(), open: Ch[] = [], pool: Py[] = [], pays: Py[] = [];
   const evs = ((body.entries as Obj[]) || []).filter((e) => {
     const st = S(e.status).toLowerCase(); return C(e.amount) && !/void|deleted|cancel|reversed|fail|return|declin/.test(st);
@@ -631,7 +631,11 @@ function ledgerAlloc(body: Obj, accounts: Record<string, string>, from: string) 
     const acct = names[S(((e.chartOfAccountIds as unknown[]) || [])[0])] || "";
     if (type === "payment" || type === "credit" || N(e.amount) < 0) {
       if (type === "payment" && !(st === "settled" || st === "paid" || st === "completed")) continue;   // still processing
-      const py: Py = { id: S(e.id), day, left: C(e.amount), cash: type === "payment", out: [], total: C(e.amount) };
+      // a security deposit released onto the rent pays rent like a payment, but its money sits in the deposit account;
+      // a payment recorded by hand (a check) pays rent too, but its money reaches whatever account the check went into
+      const depIn = type !== "payment" && /SecurityDeposit/i.test(S(e.description)) && N(e.amount) < 0;
+      const tag = depIn ? "dep" : type === "payment" && S(e.externalTransactionType) === "offline" ? "off" : "";
+      const py: Py = { id: S(e.id), day, left: C(e.amount), cash: type === "payment" || depIn, out: [], total: C(e.amount), tag };
       for (const tid of ((e.targetChargeIds as unknown[]) || []).map(S)) { const ch = charges.get(tid); if (ch) give(py, ch); }
       fill(py);
       for (let i = open.length - 1; i >= 0; i--) if (!open[i].left) open.splice(i, 1);
@@ -652,7 +656,7 @@ function ledgerAlloc(body: Obj, accounts: Record<string, string>, from: string) 
   }
   return pays.filter((p) => p.day.slice(0, 7) >= from).map((p) => {
     const parts = p.out.slice(); if (p.left) parts.push(["", "ahead", p.left]);
-    return [p.day, p.total, parts];
+    return p.tag ? [p.day, p.total, parts, p.tag] : [p.day, p.total, parts];
   });
 }
 // One property's owner statement for one month — MagicDoor's own account of what the owner is paid.
