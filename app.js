@@ -20747,7 +20747,9 @@ function poZeroData(m){
   const meta = pmState().meta[m] || {}, z = meta.zero || {};
   // owner payouts not sent yet: this month's, and any earlier month's still owed (held ones included — the money waits here)
   const owed = [], held = [];
-  [PMCore.monthAdd(m, -1), m].forEach(mm => poRows(mm).forEach(x => { if(x.amountC <= 0 || x.row.paidOut) return;
+  const sinceM = [];   // every month since Rental Income opened (Oct 2026) — an old payout never sent is still owed from here
+  for(let mm = "2026-10"; mm <= m; mm = PMCore.monthAdd(mm, 1)) sinceM.push(mm);
+  sinceM.forEach(mm => poRows(mm).forEach(x => { if(x.amountC <= 0 || x.row.paidOut || (x.row.locked && x.row.lockedBy === "Held")) return;
     if(x.k === "held" || (x.s.hold && x.k !== "owed")) held.push(x); else if(x.k === "owed") owed.push(x); }));
   const sum = xs => xs.reduce((a, x) => a + x.amountC, 0);
   // held money already moved out to its own account (Chris Murphy's) isn't in Rental Income any more
@@ -20794,10 +20796,13 @@ function poZeroData(m){
   // the Nickel activity only reaches back a few pages: anything older than it is taken as settled
   const oldest = (NKBAL.oldestAt || "").slice(0, 10);
   if(oldest){ offline.forEach(x => { if(x.day < oldest) x.unknown = true; }); depIn.forEach(x => { if(x.day < oldest) x.unknown = true; }); depBack.forEach(x => { if(x.day < oldest) x.unknown = true; }); }
-  const depInC = depIn.filter(x => !x.moved).reduce((a, x) => a + x.c, 0), depBackC = depBack.filter(x => !x.moved).reduce((a, x) => a + x.c, 0), offlineC = offline.filter(x => !x.moved).reduce((a, x) => a + x.c, 0);
+  const skip = new Set(z.offSkip || []); offline.forEach(x => { x.key = x.where + "|" + x.day + "|" + x.c; if(skip.has(x.key)) x.skipped = true; });
+  depIn.forEach(x => x.moved = x.moved || x.c < 100);   // a few dollars is a fee posted to the deposit side, not a deposit
+  const depsManualC = cents(z.deps || 0);
+  const depInC = depIn.filter(x => !x.moved).reduce((a, x) => a + x.c, 0) + depsManualC, depBackC = depBack.filter(x => !x.moved).reduce((a, x) => a + x.c, 0), offlineC = offline.filter(x => !x.moved && !x.skipped).reduce((a, x) => a + x.c, 0);
   // what the account should end at: tenants' credit (rent paid ahead), MagicDoor's prepaid total
   const prepaidC = (S.md && S.md.leases || []).filter(l => !l.draft && (l.balance || 0) < 0).reduce((a, l) => a + Math.round(-(l.balance) * 100), 0);
-  return {z, owed, held:heldLeft, heldAll:held, heldMovedC, owedC:sum(owed), heldC:sum(heldLeft), R, movedC, incomeC:incomeNetC, incomeAllC:incomeC, owesBack, owesBackC, incomeKeptC, payabliC, bills, billsC, transitC, depIn, depBack, offline, depInC, depBackC, offlineC, prepaidC};
+  return {z, owed, held:heldLeft, heldAll:held, heldMovedC, owedC:sum(owed), heldC:sum(heldLeft), R, movedC, incomeC:incomeNetC, incomeAllC:incomeC, owesBack, owesBackC, incomeKeptC, payabliC, bills, billsC, transitC, depIn, depBack, offline, depInC, depBackC, offlineC, prepaidC, depsManualC};
 }
 function poZeroCard(v, m){
   poBalLoad(false);
@@ -20821,9 +20826,9 @@ function poZeroCard(v, m){
       ${line(`To move to operating <a href="#" id="pzM">${d.movedC ? "change" : "already moved some?"}</a>`, -d.incomeC, `${esc(monthLabel(m))} PHD income ${usd(d.R.netC)} + repairs taken from owners ${usd(d.R.repairsC)} (vendors are paid from operating)${d.movedC ? ` · ${usd(d.movedC)} already moved` : ""}`)}
       ${d.owesBackC ? line("Kept for owners whose charges ran past their rent", 0, `${usd(d.incomeKeptC)} of repairs and fees stays until their rent covers it (not moved to operating): ${list(d.owesBack, x => esc(x.p.name) + " " + usd(x.c))}`) : ""}
       ${d.payabliC ? line("Owed back to Payabli (October's duplicate payouts)", -d.payabliC, "") : ""}
-      ${line("Rent paid by check — bring it into Rental Income", d.offlineC, d.offline.length ? list(d.offline, x => esc(x.where) + " " + usd(x.c) + " (" + esc(fdateS(x.day)) + (x.moved ? ", in" : x.unknown ? ", check" : "") + ")") + (d.offlineC ? ". Recorded in MagicDoor but not deposited here yet: deposit it in Nickel, or move it from the account it went into, before payouts." : "") : "None this month")}
+      ${line("Rent paid by check — bring it into Rental Income", d.offlineC, d.offline.length ? d.offline.map(x => `${esc(x.where)} ${usd(x.c)} (${esc(fdateS(x.day))}${x.moved ? ", in" : x.skipped ? `, not coming — <a href="#" data-offon="${esc(x.key)}">undo</a>` : `, <a href="#" data-offx="${esc(x.key)}">not coming</a>`})`).join(", ") + (d.offlineC ? ". Recorded in MagicDoor but not deposited here: deposit it in Nickel, or move it from the account it went into, before payouts." : "") : "None this month")}
       ${line("Security deposit used for rent — move ··8191 → Rental Income", d.depBackC, d.depBack.length ? list(d.depBack, x => esc(x.where) + " " + usd(x.c) + (x.moved ? " (moved)" : "")) : "None")}
-      ${line("Security deposits paid here — move Rental Income → ··8191", -d.depInC, d.depIn.length ? list(d.depIn, x => esc(x.where) + " " + usd(x.c) + (x.moved ? " (moved)" : "")) : "None")}
+      ${line(`Security deposits in this account — move Rental Income → ··8191 <a href="#" id="pzD">${d.depsManualC ? "change" : "add one not paid through MagicDoor"}</a>`, -d.depInC, (d.depIn.filter(x => x.c >= 100).length ? list(d.depIn.filter(x => x.c >= 100), x => esc(x.where) + " " + usd(x.c) + (x.moved ? " (moved)" : "")) : "None paid through MagicDoor") + (d.depsManualC ? ` · plus ${usd(d.depsManualC)} entered by hand${d.z.depsNote ? " (" + esc(d.z.depsNote) + ")" : ""}` : ""))}
       ${line("Stays: tenants' prepaid rent", -d.prepaidC, "MagicDoor's prepaid rent total — the account ends here, not at $0")}
       ${line("<b>Left over</b>", leftC, leftC == null ? "" : Math.abs(leftC) <= 100 ? "Balanced — every dollar in the account is accounted for." : leftC > 0 ? "More in the account than everything above — money nothing here accounts for." : "Short by this much after every transfer above.", "due")}
     </tbody></table></div>`;
@@ -20835,6 +20840,11 @@ function poZeroCard(v, m){
     commit(); actLog("finance", `${monthLabel(m)} rental income account: ${k === "transit" ? "rent in transit from MagicDoor" : "already moved to operating"} set to ${usd(cents(n))}`, {side:"pm"}); render(); };
   c.querySelector("#pzT").onclick = e => { e.preventDefault(); ask("transit", "Rent MagicDoor collected that hasn't reached Nickel yet (MagicDoor → Funding activity, everything \"In transit\"):"); };
   c.querySelector("#pzM").onclick = e => { e.preventDefault(); ask("moved", `Already moved to operating for ${monthLabel(m)} (PHD income and repairs):`); };
+  const setZ = f => { snapshot(); const mt = pmState().meta[m] = pmState().meta[m] || {}; mt.zero = Object.assign({}, mt.zero || {}); f(mt.zero); commit(); render(); };
+  const pzD = c.querySelector("#pzD"); if(pzD) pzD.onclick = e => { e.preventDefault(); ask("deps", "Security deposits sitting in Rental Income that weren't paid through MagicDoor, still to move to ··8191 (total):");
+    const note = prompt("Which deposits? (e.g. Spaniel $4,500, Cornell $1,800)", d.z.depsNote || ""); if(note != null) setZ(z => { z.depsNote = note.slice(0, 120); }); };
+  c.querySelectorAll("[data-offx]").forEach(a => a.onclick = e => { e.preventDefault(); if(!confirm("Mark this check as not coming into Rental Income? It stops counting as money on its way (the shortfall shows it instead).")) return; setZ(z => { z.offSkip = [...new Set((z.offSkip || []).concat(a.dataset.offx))]; }); });
+  c.querySelectorAll("[data-offon]").forEach(a => a.onclick = e => { e.preventDefault(); setZ(z => { z.offSkip = (z.offSkip || []).filter(k => k !== a.dataset.offon); }); });
 }
 /* Owner payout bills in Nickel (OWN-…): every one for the month, what Nickel says about its money, which rental it pays,
    and whether its amount still matches the console. Unpaid ones can be deleted together (one confirmation) and sent again. */
