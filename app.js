@@ -20709,8 +20709,8 @@ async function poBalLoad(force){
     NKBAL.c = b ? b.balanceC : null; NKBAL.name = b ? `${b.name} ····${b.last4}` : ""; NKBAL.err = b ? "" : "No rental income account in Nickel";
     // transfers out of Rental Income that set held owner money aside: "27 Smith St Owner Money Held (November)"
     const MON = ["january","february","march","april","may","june","july","august","september","october","november","december"], moves = [];
-    const since = PMCore.monthAdd(todayISO().slice(0, 7), -3) + "-01", dep8191 = [], otherIn = [];
-    for(let pg = 1; pg <= 6; pg++){
+    const since = "2026-09-28", dep8191 = [], otherIn = []; let oldestAt = "";   // back to when Rental Income opened
+    for(let pg = 1; pg <= 30; pg++){
       const r = await payCall("nk.activity", {source:"", page:pg}, {noSave:true}), its = r.items || [];
       its.forEach(x => { const mm = /^(.+?)\s+Owner Money Held\s*\((\w+)\)/i.exec(x.desc || ""); if(!mm || x.source !== "NB_TRANSFER" || !/rental income/i.test(x.account) || x.status !== "COMPLETED") return;
         const mi = MON.indexOf(mm[2].toLowerCase()); if(mi < 0) return;
@@ -20718,11 +20718,12 @@ async function poBalLoad(force){
         moves.push({name:mm[1].trim(), month:`${y}-${String(mi + 1).padStart(2, "0")}`, c:x.amountC, at:x.at}); });
       its.forEach(x => { if(!/rental income/i.test(x.account) || /^(FAILED|CANCELLED|CANCELED|RETURNED)$/i.test(x.status)) return;
         const txt = [x.who, x.what, x.desc].join(" ");
-        if(/8191|FIRST CAPITAL/i.test(txt)) dep8191.push({c:x.amountC, at:x.at, out:x.source !== "DEPOSIT"});
+        if(/8191|FIRST CAPITAL|ESCROW|SECURITY DEPOSIT/i.test(txt)) dep8191.push({c:x.amountC, at:x.at, out:x.source !== "DEPOSIT"});
         else if(x.source === "DEPOSIT" && !/PAYABLI/i.test(txt)) otherIn.push({c:x.amountC, at:x.at, who:x.who || x.desc}); });
-      if(!r.hasMore || !its.length || String(its[its.length - 1].at) < since) break;
+      if(its.length) oldestAt = String(its[its.length - 1].at);
+      if(!r.hasMore || !its.length || oldestAt < since){ if(!r.hasMore) oldestAt = ""; break; }
     }
-    NKBAL.heldMoves = moves; NKBAL.dep8191 = dep8191; NKBAL.otherIn = otherIn; try{ poHeldLock(moves); }catch(e){ console.warn("held lock", e); } }
+    NKBAL.oldestAt = oldestAt >= since ? oldestAt : ""; NKBAL.heldMoves = moves; NKBAL.dep8191 = dep8191; NKBAL.otherIn = otherIn; try{ poHeldLock(moves); }catch(e){ console.warn("held lock", e); } }
   catch(e){ NKBAL.err = e.message; }
   NKBAL.busy = false; NKBAL.at = Date.now(); if(S.ui.view === "payouts") render();
 }
@@ -20768,7 +20769,7 @@ function poZeroData(m){
   const owesBackC = owesBack.reduce((a, x) => a + x.c, 0);
   const incomeKeptC = Math.min(incomeC, owesBackC), incomeNetC = incomeC - incomeKeptC;
   // money MagicDoor counts as rent that isn't in Rental Income, and deposits that are, over this month and last
-  const from = PMCore.monthAdd(m, -1) + "-01", to = PMCore.monthAdd(m, 1) + "-01", inWin = d => String(d) >= from && String(d) < to;
+  const from = "2026-09-28", to = PMCore.monthAdd(m, 1) + "-01", inWin = d => String(d) >= from && String(d) < to;   // since Nickel Rental Income opened
   const owner = new Map(); pmLiveProps().forEach(p => depLeasesFor(p).forEach(l => { if(!owner.has(l.id)) owner.set(l.id, p); }));
   const where = l => (owner.get(l.id) || {}).name || l.unitName || "a MagicDoor rental";
   const used = new Set();
@@ -20785,7 +20786,14 @@ function poZeroData(m){
   depIn.forEach(x => x.moved = pick(x.c, x.day, true));
   depBack.forEach(x => x.moved = pick(x.c, x.day, false));
   const OI = NKBAL.otherIn || [];
-  offline.forEach(x => { const i = OI.findIndex((y, k) => !used.has("o" + k) && y.c === x.c && String(y.at).slice(0, 10) >= PMCore.monthAdd(x.day.slice(0, 7), -1) + "-01"); if(i >= 0){ used.add("o" + i); x.moved = true; } });
+  // a check that reached Rental Income shows as a deposit of the same amount within 10 days either side (the closest one)
+  const gap = (a, b) => Math.abs(PMCore.dayNum(String(a).slice(0, 10)) - PMCore.dayNum(String(b).slice(0, 10)));
+  offline.slice().sort((a, b) => a.day.localeCompare(b.day)).forEach(x => {
+    let best = -1; OI.forEach((y, k) => { if(used.has("o" + k) || y.c !== x.c || gap(y.at, x.day) > 10) return; if(best < 0 || gap(y.at, x.day) < gap(OI[best].at, x.day)) best = k; });
+    if(best >= 0){ used.add("o" + best); x.moved = true; } });
+  // the Nickel activity only reaches back a few pages: anything older than it is taken as settled
+  const oldest = (NKBAL.oldestAt || "").slice(0, 10);
+  if(oldest){ offline.forEach(x => { if(x.day < oldest) x.unknown = true; }); depIn.forEach(x => { if(x.day < oldest) x.unknown = true; }); depBack.forEach(x => { if(x.day < oldest) x.unknown = true; }); }
   const depInC = depIn.filter(x => !x.moved).reduce((a, x) => a + x.c, 0), depBackC = depBack.filter(x => !x.moved).reduce((a, x) => a + x.c, 0), offlineC = offline.filter(x => !x.moved).reduce((a, x) => a + x.c, 0);
   // what the account should end at: tenants' credit (rent paid ahead), MagicDoor's prepaid total
   const prepaidC = (S.md && S.md.leases || []).filter(l => !l.draft && (l.balance || 0) < 0).reduce((a, l) => a + Math.round(-(l.balance) * 100), 0);
@@ -20813,7 +20821,7 @@ function poZeroCard(v, m){
       ${line(`To move to operating <a href="#" id="pzM">${d.movedC ? "change" : "already moved some?"}</a>`, -d.incomeC, `${esc(monthLabel(m))} PHD income ${usd(d.R.netC)} + repairs taken from owners ${usd(d.R.repairsC)} (vendors are paid from operating)${d.movedC ? ` · ${usd(d.movedC)} already moved` : ""}`)}
       ${d.owesBackC ? line("Kept for owners whose charges ran past their rent", 0, `${usd(d.incomeKeptC)} of repairs and fees stays until their rent covers it (not moved to operating): ${list(d.owesBack, x => esc(x.p.name) + " " + usd(x.c))}`) : ""}
       ${d.payabliC ? line("Owed back to Payabli (October's duplicate payouts)", -d.payabliC, "") : ""}
-      ${line("Rent paid by check — bring it into Rental Income", d.offlineC, d.offline.length ? list(d.offline, x => esc(x.where) + " " + usd(x.c) + " (" + esc(fdateS(x.day)) + (x.moved ? ", in" : "") + ")") + (d.offlineC ? ". Recorded in MagicDoor but not deposited here yet: deposit it in Nickel, or move it from the account it went into, before payouts." : "") : "None this month")}
+      ${line("Rent paid by check — bring it into Rental Income", d.offlineC, d.offline.length ? list(d.offline, x => esc(x.where) + " " + usd(x.c) + " (" + esc(fdateS(x.day)) + (x.moved ? ", in" : x.unknown ? ", check" : "") + ")") + (d.offlineC ? ". Recorded in MagicDoor but not deposited here yet: deposit it in Nickel, or move it from the account it went into, before payouts." : "") : "None this month")}
       ${line("Security deposit used for rent — move ··8191 → Rental Income", d.depBackC, d.depBack.length ? list(d.depBack, x => esc(x.where) + " " + usd(x.c) + (x.moved ? " (moved)" : "")) : "None")}
       ${line("Security deposits paid here — move Rental Income → ··8191", -d.depInC, d.depIn.length ? list(d.depIn, x => esc(x.where) + " " + usd(x.c) + (x.moved ? " (moved)" : "")) : "None")}
       ${line("Stays: tenants' prepaid rent", -d.prepaidC, "MagicDoor's prepaid rent total — the account ends here, not at $0")}
