@@ -4592,6 +4592,9 @@ const PMCore = (function(){
       pastDueDays:Math.max(0, ...ls.map(l => l.pastDueDays || 0)), lastPayment:max("lastPayment"), unpaidSince:owing.map(l => l.unpaidSince).filter(Boolean).sort()[0] || null,
       start:min("start"), end:null, monthToMonth:false, eviction:ls.some(l => l.eviction), owingCount:owing.length,
       tenants:ls.flatMap(l => (l.tenants || []).filter(t => !t.movedOut)),
+      // every lease's payment-to-month links together, so a building's rent paid early counts for the month it paid
+      // (1 Carriage Ln E, Dec 2026: Suites 202/207 paid December on Nov 28/30 — without these the sync guessed $339.11)
+      alloc:ls.length && ls.every(l => Array.isArray(l.alloc)) ? ls.flatMap(l => l.alloc) : null,
       months:ls.some(l => l.months) ? ls.reduce((acc, l) => { Object.entries(l.months || {}).forEach(([m, g]) => { const o = acc[m] = acc[m] || {}; Object.entries(g).forEach(([k, v]) => { if(Array.isArray(v)) o[k] = (o[k] || []).concat(v); else o[k] = Math.round(((o[k] || 0) + (Number(v) || 0)) * 100) / 100; }); }); return acc; }, {}) : null};
   }
   // nothing owed, and either a payment this month or a credit balance
@@ -7302,7 +7305,8 @@ function mdExactMonths(p, L, curM, out, mpId, mdPid){
     // MagicDoor's owner statement misses it too when last month's statement was already closed in the console
     // (1511 Larry and 2018 Riverview paid November on Oct 28/29: MagicDoor put it on October, which was already paid out).
     // If this month's statement already counts it, nothing is short and nothing is added.
-    else if(g && g0){
+    // (only a rough guess: when MagicDoor's payment-to-month links are there, the exact figure below is used instead)
+    else if(g && g0 && !(L && Array.isArray(L.alloc) && L.alloc.length)){
       const n = v => Number(v) || 0, r2 = v => Math.round(v * 100) / 100, rr0 = pmRow(pm0, p.id);
       const over = r2(n(g0.paid) - (n(g0.filters) + n(g0.lateFee) + n(g0.applications) + n(g0.rent) - n(g0.credits) + n(g0.other) + n(g0.phd)));
       const counted = rr0 && !rr0.deleted ? r2(n(rr0.rentReceived) + n(rr0.otherIncome) - (n(g0.rent) - n(g0.credits) + n(g0.other))) : 0;
