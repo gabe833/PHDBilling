@@ -9366,30 +9366,37 @@ async function nkRun(op, args, label){
 function mdMissingList(){
   if(typeof mdReady !== "function" || !mdReady()) return [];
   const out = [], since = "2026-09", L = mdLinks().links || {};
+  // MagicDoor has it if a bill there carries a line for this rental with the same amount, dated within 90 days
+  // (entered there separately, before the sync linked bills — it's in MagicDoor, just not linked here)
+  const dn = d => PMCore.dayNum(String(d).slice(0, 10)), byProp = new Map();
+  (S.md.bills || []).forEach(b => (b.lines || []).forEach(l => { const k = String(l.propertyId); if(!byProp.has(k)) byProp.set(k, []); byProp.get(k).push({c:cents(l.amount), d:b.date}); }));
+  const inMd = (p, row, it) => { const mp = (mdFor(p.id) || {}).property; if(!mp) return false; const ref = it.date && it.date < "2027-12" ? it.date : row.month + "-15", aC = cents(it.amount);
+    return (byProp.get(String(mp.id)) || []).some(x => x.c === aC && Math.abs(dn(x.d) - dn(ref)) <= 90); };
   Object.values(pmState().rows).forEach(row => {
     if(!row || row.deleted || row.month < since) return;
     const p = pmProp(row.propertyId); if(!p || p.deleted || L[p.id] === "none" || !mdFor(p.id)) return;
     (row.repairItems || []).forEach(it => {
       if(it.payer === "tenant"){ if(cents(it.amount) > 0 && !it.tenantCharge) out.push({p, row, it, st:"missing", tenant:true, twin:null, feeC:0}); return; }
-      const st = mdItemState(it); if(st !== "missing" && st !== "added") return;
+      let st = mdItemState(it); if(st !== "missing" && st !== "added") return;
+      if(st === "missing" && inMd(p, row, it)) st = "unlinked";
       out.push({p, row, it, st, twin:st === "missing" ? mdItemTwin(it, p) : null, feeC:itemFeeC(it, p)}); });
   });
-  return out.sort((a, b) => (a.st === b.st ? 0 : a.st === "missing" ? -1 : 1) || String(b.it.date || b.row.month).localeCompare(String(a.it.date || a.row.month)) || a.p.name.localeCompare(b.p.name, undefined, {numeric:true}));
+  return out.sort((a, b) => (a.st === b.st ? 0 : a.st === "missing" ? -1 : b.st === "missing" ? 1 : 0) || String(b.it.date || b.row.month).localeCompare(String(a.it.date || a.row.month)) || a.p.name.localeCompare(b.p.name, undefined, {numeric:true}));
 }
 function mdMissingCard(v){
   const L = mdMissingList(); if(typeof mdReady !== "function" || !mdReady()) return;
-  const miss = L.filter(x => x.st === "missing"), wait = L.filter(x => x.st === "added");
+  const miss = L.filter(x => x.st === "missing"), wait = L.filter(x => x.st !== "missing");
   const showAll = !!S.ui.mdMissAll, rows = showAll ? L : miss;
   const c = elm("div", "card");
   const totC = miss.reduce((a, x) => a + cents(x.it.amount) + x.feeC, 0);
   c.innerHTML = `<div class="card-h"><h3>Repairs not in MagicDoor</h3>
       <span class="tag ${miss.length ? "red" : "green"}" style="margin-left:8px">${miss.length ? `${miss.length} · ${usd(totC)} with admin fees` : "All in MagicDoor"}</span>
-      ${wait.length ? `<a href="#" id="mdmAll" style="margin-left:auto;font-size:12.5px">${showAll ? "Hide" : "Show"} ${wait.length} entered, waiting to link</a>` : ""}</div>
+      ${wait.length ? `<a href="#" id="mdmAll" style="margin-left:auto;font-size:12.5px">${showAll ? "Hide" : "Show"} ${wait.length} in MagicDoor but not linked here</a>` : ""}</div>
     ${rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Rental</th><th>Payout</th><th>Date</th><th>Vendor</th><th>What for</th><th class="r">Amount</th><th class="r">Admin fee</th><th></th></tr></thead><tbody>
       ${rows.map((x, i) => `<tr><td><a href="#" data-mmp="${esc(x.p.id)}">${esc(x.p.name)}</a></td><td class="nw">${esc(monthShort(x.row.month))}${x.row.paidOut ? ` <span class="muted" style="font-size:11.5px">paid</span>` : ""}</td>
         <td class="nw muted">${x.it.date ? esc(fdateS(x.it.date)) : "—"}</td><td>${esc(x.it.vendor || "—")}</td><td class="muted">${x.tenant ? `<span class="tag grey" style="margin-right:4px">Tenant pays</span>` : ""}${esc(String(x.it.memo || "").slice(0, 60))}</td>
         <td class="r num">${usd(cents(x.it.amount))}</td><td class="r num muted">${x.feeC ? usd(x.feeC) : "—"}</td>
-        <td class="r nw">${x.st === "added" ? mdItemTag(x.it, true) : x.twin ? mdTwinTag(x.twin) : `<button class="btn sm" data-mma="${i}">${icon("plus")} ${x.tenant ? "Charge tenant in MagicDoor" : "Add to MagicDoor"}</button>`}</td></tr>`).join("")}
+        <td class="r nw">${x.st === "unlinked" ? `<span class="tag grey" title="MagicDoor has a bill for this rental with the same amount — entered there separately, so it isn't linked here. Nothing to add.">In MagicDoor · not linked</span>` : x.st === "added" ? mdItemTag(x.it, true) : x.twin ? mdTwinTag(x.twin) : `<button class="btn sm" data-mma="${i}">${icon("plus")} ${x.tenant ? "Charge tenant in MagicDoor" : "Add to MagicDoor"}</button>`}</td></tr>`).join("")}
     </tbody></table></div>` : `<p class="help" style="margin:4px 0 0">Every repair on an owner statement since September is in MagicDoor.</p>`}`;
   v.appendChild(c);
   const a = c.querySelector("#mdmAll"); if(a) a.onclick = e => { e.preventDefault(); S.ui.mdMissAll = !showAll; render(); };
