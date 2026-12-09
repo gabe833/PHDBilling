@@ -722,25 +722,6 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
      unpaid for the same amount), then paid — Nickel's own confirmation is shown in the console first. Each line records
      its bill; a line already on its way is never sent twice. Net pay only: what's taken out toward what someone owes
      PHD never leaves the account. */
-  /* ---- a pay run sent for approval: a Chat card to each approver, privately (pay is never posted in the group space) ---- */
-  if (op === "payrun.card") {
-    const key = S(body.runKey); if (!/^run:/.test(key)) throw new Error("No pay run");
-    const run = await docData("hr", key); if (!run) throw new Error("That pay run isn't saved yet");
-    if (S(run.status) !== "submitted") throw new Error("Only a pay run waiting for approval can be sent");
-    const paid = new Set(((run.lines || []) as Obj[]).map((l) => S(l.email).toLowerCase()));
-    const to = (await prApprovers()).filter((e) => e !== by && !paid.has(e));
-    if (!to.length) return { ok: true, sent: [], why: "No other approver to send it to" };
-    const sent: string[] = [], missing: string[] = [], cards: Obj[] = [];
-    for (const e of to) {
-      const sp = await dmSpace(e); if (!sp) { missing.push(e); continue; }
-      try { const m = await chatSend(sp, { text: prText(run), cardsV2: prCard(key, run) }); cards.push({ email: e, message: S(m.name) }); sent.push(e); } catch (er) { console.error("pay run card:", er); missing.push(e); }
-    }
-    if (cards.length) await updateDoc("hr", key, (d) => { d.chat = { cards, at: new Date().toISOString(), by }; });
-    return { ok: true, sent, missing };
-  }
-  if (op === "payrun.cardSync") {   // approved or sent back in the console: every Chat copy shows it
-    const key = S(body.runKey), run = /^run:/.test(key) ? await docData("hr", key) : null; if (run) await prSync(key, run); return { ok: true };
-  }
   if (op === "payrun.send") {
     if (!(await payers()).includes(by)) throw new Error("You're not on the payments list, so you can't send money.");
     const from = S(body.payFrom), pf = await payFrom(); if (!pf.some((m) => m.id === from)) throw new Error("Pick the account to pay from");
@@ -2922,6 +2903,25 @@ async function handle(req: Request): Promise<Response> {
     const done = (r: Obj) => json({ ...r, docs: [...C().touched] });
     switch (mode) {
       case "status": return json(await status(who.email));
+  /* ---- a pay run sent for approval: a Chat card to each approver, privately (pay is never posted in the group space) ---- */
+  case "payrun.card": {
+    const key = S(body.runKey); if (!/^run:/.test(key)) throw new Error("No pay run");
+    const run = await docData("hr", key); if (!run) throw new Error("That pay run isn't saved yet");
+    if (S(run.status) !== "submitted") throw new Error("Only a pay run waiting for approval can be sent");
+    const paid = new Set(((run.lines || []) as Obj[]).map((l) => S(l.email).toLowerCase()));
+    const to = (await prApprovers()).filter((e) => e !== who.email && !paid.has(e));
+    if (!to.length) return json({ ok: true, sent: [], why: "No other approver to send it to" });
+    const sent: string[] = [], missing: string[] = [], cards: Obj[] = [];
+    for (const e of to) {
+      const sp = await dmSpace(e); if (!sp) { missing.push(e); continue; }
+      try { const m = await chatSend(sp, { text: prText(run), cardsV2: prCard(key, run) }); cards.push({ email: e, message: S(m.name) }); sent.push(e); } catch (er) { console.error("pay run card:", er); missing.push(e); }
+    }
+    if (cards.length) await updateDoc("hr", key, (d) => { d.chat = { cards, at: new Date().toISOString(), by: who.email }; });
+    return json({ ok: true, sent, missing });
+  }
+  case "payrun.cardSync": {   // approved or sent back in the console: every Chat copy shows it
+    const key = S(body.runKey), run = /^run:/.test(key) ? await docData("hr", key) : null; if (run) await prSync(key, run); return json({ ok: true });
+  }
       case "nk.lists": return json(await qbLists());
       case "nk.match": return done(await syncMatches());
       case "nk.projCustomer": {   // who a project invoice will bill (read-only)
