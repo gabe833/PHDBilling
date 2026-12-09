@@ -9354,6 +9354,40 @@ async function nkRun(op, args, label){
 /* ====================================================================
    BILLS PAGE
    ==================================================================== */
+/* Repairs not in MagicDoor: every repair on an owner statement (Sept 2026 on) for a rental linked to MagicDoor that
+   MagicDoor doesn't have yet — so its owner statement would miss it. "Entered — waiting" ones are marked as entered and
+   link on the next sync; anything still waiting a day after a sync was most likely entered differently (check it). */
+function mdMissingList(){
+  if(typeof mdReady !== "function" || !mdReady()) return [];
+  const out = [], since = "2026-09", L = mdLinks().links || {};
+  Object.values(pmState().rows).forEach(row => {
+    if(!row || row.deleted || row.month < since) return;
+    const p = pmProp(row.propertyId); if(!p || p.deleted || L[p.id] === "none" || !mdFor(p.id)) return;
+    (row.repairItems || []).forEach(it => { const st = mdItemState(it); if(st !== "missing" && st !== "added") return;
+      out.push({p, row, it, st, twin:st === "missing" ? mdItemTwin(it, p) : null, feeC:itemFeeC(it, p)}); });
+  });
+  return out.sort((a, b) => (a.st === b.st ? 0 : a.st === "missing" ? -1 : 1) || String(b.it.date || b.row.month).localeCompare(String(a.it.date || a.row.month)) || a.p.name.localeCompare(b.p.name, undefined, {numeric:true}));
+}
+function mdMissingCard(v){
+  const L = mdMissingList(); if(typeof mdReady !== "function" || !mdReady()) return;
+  const miss = L.filter(x => x.st === "missing"), wait = L.filter(x => x.st === "added");
+  const showAll = !!S.ui.mdMissAll, rows = showAll ? L : miss;
+  const c = elm("div", "card");
+  const totC = miss.reduce((a, x) => a + cents(x.it.amount) + x.feeC, 0);
+  c.innerHTML = `<div class="card-h"><h3>Repairs not in MagicDoor</h3>
+      <span class="tag ${miss.length ? "red" : "green"}" style="margin-left:8px">${miss.length ? `${miss.length} · ${usd(totC)} with admin fees` : "All in MagicDoor"}</span>
+      ${wait.length ? `<a href="#" id="mdmAll" style="margin-left:auto;font-size:12.5px">${showAll ? "Hide" : "Show"} ${wait.length} entered, waiting to link</a>` : ""}</div>
+    ${rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Rental</th><th>Payout</th><th>Date</th><th>Vendor</th><th>What for</th><th class="r">Amount</th><th class="r">Admin fee</th><th></th></tr></thead><tbody>
+      ${rows.map((x, i) => `<tr><td><a href="#" data-mmp="${esc(x.p.id)}">${esc(x.p.name)}</a></td><td class="nw">${esc(monthShort(x.row.month))}${x.row.paidOut ? ` <span class="muted" style="font-size:11.5px">paid</span>` : ""}</td>
+        <td class="nw muted">${x.it.date ? esc(fdateS(x.it.date)) : "—"}</td><td>${esc(x.it.vendor || "—")}</td><td class="muted">${esc(String(x.it.memo || "").slice(0, 60))}</td>
+        <td class="r num">${usd(cents(x.it.amount))}</td><td class="r num muted">${x.feeC ? usd(x.feeC) : "—"}</td>
+        <td class="r nw">${x.st === "added" ? mdItemTag(x.it, true) : x.twin ? mdTwinTag(x.twin) : `<button class="btn sm" data-mma="${i}">${icon("plus")} Add to MagicDoor</button>`}</td></tr>`).join("")}
+    </tbody></table></div>` : `<p class="help" style="margin:4px 0 0">Every repair on an owner statement since September is in MagicDoor.</p>`}`;
+  v.appendChild(c);
+  const a = c.querySelector("#mdmAll"); if(a) a.onclick = e => { e.preventDefault(); S.ui.mdMissAll = !showAll; render(); };
+  c.querySelectorAll("[data-mma]").forEach(b => b.onclick = () => { const x = rows[+b.dataset.mma]; mdAddBill(x.row, x.it); });
+  c.querySelectorAll("[data-mmp]").forEach(b => b.onclick = e => { e.preventDefault(); const x = rows.find(r => r.p.id === b.dataset.mmp); S.ui.pmPropM = x ? x.row.month : S.ui.pmPropM; pmOpenProperty(b.dataset.mmp); });
+}
 function pgPmBills(){
   if(!pmState().properties.length) return pmEmpty();               // a new console starts with the import/setup screen
   if(typeof pmAutoStart === "function" && pmAutoStart()) return;    // first visit in a new month starts it (rent due, recurring charges)
@@ -9388,6 +9422,7 @@ function pgPmBills(){
   v.appendChild(tiles);
   tiles.querySelectorAll("[data-bf]").forEach(c => { c.style.cursor = "pointer"; c.onclick = () => { S.ui.billF = c.dataset.bf; render(); }; });
   tiles.querySelectorAll("[data-go]").forEach(c => { c.style.cursor = "pointer"; c.onclick = () => go(c.dataset.go); });
+  mdMissingCard(v);
 
   /* ---- quick add ---- */
   const props = pmLiveProps().sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric:true}));
