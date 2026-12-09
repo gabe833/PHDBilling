@@ -266,6 +266,8 @@ const PMCore = (function(){
       pastDueDays:Math.max(0, ...ls.map(l => l.pastDueDays || 0)), lastPayment:max("lastPayment"), unpaidSince:owing.map(l => l.unpaidSince).filter(Boolean).sort()[0] || null,
       start:min("start"), end:null, monthToMonth:false, eviction:ls.some(l => l.eviction), owingCount:owing.length,
       tenants:ls.flatMap(l => (l.tenants || []).filter(t => !t.movedOut)),
+      // every lease's payment-to-month links together (1 Carriage Ln E, Dec 2026) — same as app.js
+      alloc:ls.length && ls.every(l => Array.isArray(l.alloc)) ? ls.flatMap(l => l.alloc) : null,
       months:ls.some(l => l.months) ? ls.reduce((acc, l) => { Object.entries(l.months || {}).forEach(([m, g]) => { const o = acc[m] = acc[m] || {}; Object.entries(g).forEach(([k, v]) => { if(Array.isArray(v)) o[k] = (o[k] || []).concat(v); else o[k] = Math.round(((o[k] || 0) + (Number(v) || 0)) * 100) / 100; }); }); return acc; }, {}) : null};
   }
   // nothing owed, and either a payment this month or a credit balance
