@@ -4285,7 +4285,7 @@ function billSplitSheet(gid){
     <div class="sheet-f"><span style="flex:1"></span>${C.open.length ? (nickelOn() ? `${C.open.some(billNkAddable) ? `<button class="btn" id="bgAdd">Add ${C.open.filter(billNkAddable).length} to Nickel</button>` : ""}<button class="btn" id="bgMark">Mark ${C.open.length} paid</button><button class="btn primary" id="bgPay">Pay ${usd(C.open.reduce((a, b) => a + cents(b.amount), 0))} with Nickel</button>` : `<button class="btn primary" id="bgMark">Mark ${C.open.length} paid</button>`) : `<button class="btn" id="shCancel">Close</button>`}</div>`;
   $("#shClose").onclick = closeSheet; const cc = $("#shCancel"); if(cc) cc.onclick = closeSheet;
   sh.querySelectorAll("[data-b]").forEach(tr => tr.onclick = e => { if(e.target.closest("a,button")) return; billSheet(tr.dataset.b); });
-  sh.querySelectorAll("[data-mdaddb]").forEach(bt => bt.onclick = e => { e.stopPropagation(); const f = mdFindBillItem(bt.dataset.mdaddb); if(f) mdAddBill(f.row, f.it); });
+  sh.querySelectorAll("[data-mdaddb]").forEach(bt => bt.onclick = e => { e.stopPropagation(); const f = mdFindBillItem(bt.dataset.mdaddb); if(f) mdAddOrCharge(f.row, f.it); });
   const mk = $("#bgMark"); if(mk) mk.onclick = () => billManualSheet(C.open.map(b => b.id));
   const py = $("#bgPay"); if(py) py.onclick = () => billPaySheet(C.open.map(b => b.id));
   const ad = $("#bgAdd"); if(ad) ad.onclick = () => billAddToNickel(C.open.map(b => b.id));
@@ -5359,6 +5359,9 @@ function billNkCell(b){
 function mdBillCell(b){
   if(b.movedTo) return `<span class="muted" title="On a project invoice — not a MagicDoor bill">—</span>`;
   const f = mdFindBillItem(b.id); if(!f) return b.mdBill ? `<span class="md-ok bl-ok" title="This bill is in MagicDoor (no owner month here charges it yet)">${icon("check")} In MagicDoor</span>` : `<span class="muted">—</span>`;
+  if(f.it.payer === "tenant") return f.it.tenantCharge
+    ? `<span class="md-ok bl-ok" title="${esc(`On the tenant's lease ledger in MagicDoor${f.it.tenantCharge.date ? " since " + fdateS(f.it.tenantCharge.date) : ""} — the owner isn't charged`)}">${icon("check")} Tenant charged</span>`
+    : `<button class="bl-add md-addb" type="button" data-nos data-mdaddb="${esc(b.id)}" title="The tenant pays this — add it as a charge on their lease ledger in MagicDoor">${icon("plus")} Charge tenant</button>`;
   const st = mdItemState(f.it);
   if(st === "in") return `<span class="md-ok bl-ok" title="This bill is in MagicDoor">${icon("check")} In MagicDoor</span>`;
   if(st === "added") return mdItemTag(f.it, true);
@@ -5500,8 +5503,11 @@ function mdLinkMade(it, res){
   if(typeof actLog === "function") actLog("bill", `Added to MagicDoor: ${it.vendor || "bill"} ${usd(cents(it.amount))}${res.fee ? " + admin fee" : ""}`, {side:"pm"});
   toast(`In MagicDoor now${res.feeError ? " — but the admin fee wasn't added: " + res.feeError : res.fee ? " (with the admin fee)" : ""}`, true);
 }
+// the right place in MagicDoor for a console line: the tenant's lease ledger when the tenant pays, otherwise an owner bill
+function mdAddOrCharge(row, it){ return it && it.payer === "tenant" ? mdChargeTenant(row.month, row.propertyId, it, render) : mdAddBill(row, it); }
 // "Add to MagicDoor" from the Bills page: one item, made in MagicDoor (or entered by hand and marked)
 function mdAddBill(row, it){
+  if(it && it.payer === "tenant") return mdChargeTenant(row.month, row.propertyId, it, render);
   const prop = pmProp(row.propertyId); if(!prop) return;
   const sh = $("#sheet");
   sh.innerHTML = `<div class="sheet-h"><div><h3>Add to MagicDoor</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(it.vendor || "Bill")} · ${usd(cents(it.amount))} · ${esc(prop.name)} · comes off the ${monthLabel(row.month)} payout</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
@@ -9363,7 +9369,9 @@ function mdMissingList(){
   Object.values(pmState().rows).forEach(row => {
     if(!row || row.deleted || row.month < since) return;
     const p = pmProp(row.propertyId); if(!p || p.deleted || L[p.id] === "none" || !mdFor(p.id)) return;
-    (row.repairItems || []).forEach(it => { const st = mdItemState(it); if(st !== "missing" && st !== "added") return;
+    (row.repairItems || []).forEach(it => {
+      if(it.payer === "tenant"){ if(cents(it.amount) > 0 && !it.tenantCharge) out.push({p, row, it, st:"missing", tenant:true, twin:null, feeC:0}); return; }
+      const st = mdItemState(it); if(st !== "missing" && st !== "added") return;
       out.push({p, row, it, st, twin:st === "missing" ? mdItemTwin(it, p) : null, feeC:itemFeeC(it, p)}); });
   });
   return out.sort((a, b) => (a.st === b.st ? 0 : a.st === "missing" ? -1 : 1) || String(b.it.date || b.row.month).localeCompare(String(a.it.date || a.row.month)) || a.p.name.localeCompare(b.p.name, undefined, {numeric:true}));
@@ -9379,13 +9387,13 @@ function mdMissingCard(v){
       ${wait.length ? `<a href="#" id="mdmAll" style="margin-left:auto;font-size:12.5px">${showAll ? "Hide" : "Show"} ${wait.length} entered, waiting to link</a>` : ""}</div>
     ${rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Rental</th><th>Payout</th><th>Date</th><th>Vendor</th><th>What for</th><th class="r">Amount</th><th class="r">Admin fee</th><th></th></tr></thead><tbody>
       ${rows.map((x, i) => `<tr><td><a href="#" data-mmp="${esc(x.p.id)}">${esc(x.p.name)}</a></td><td class="nw">${esc(monthShort(x.row.month))}${x.row.paidOut ? ` <span class="muted" style="font-size:11.5px">paid</span>` : ""}</td>
-        <td class="nw muted">${x.it.date ? esc(fdateS(x.it.date)) : "—"}</td><td>${esc(x.it.vendor || "—")}</td><td class="muted">${esc(String(x.it.memo || "").slice(0, 60))}</td>
+        <td class="nw muted">${x.it.date ? esc(fdateS(x.it.date)) : "—"}</td><td>${esc(x.it.vendor || "—")}</td><td class="muted">${x.tenant ? `<span class="tag grey" style="margin-right:4px">Tenant pays</span>` : ""}${esc(String(x.it.memo || "").slice(0, 60))}</td>
         <td class="r num">${usd(cents(x.it.amount))}</td><td class="r num muted">${x.feeC ? usd(x.feeC) : "—"}</td>
-        <td class="r nw">${x.st === "added" ? mdItemTag(x.it, true) : x.twin ? mdTwinTag(x.twin) : `<button class="btn sm" data-mma="${i}">${icon("plus")} Add to MagicDoor</button>`}</td></tr>`).join("")}
+        <td class="r nw">${x.st === "added" ? mdItemTag(x.it, true) : x.twin ? mdTwinTag(x.twin) : `<button class="btn sm" data-mma="${i}">${icon("plus")} ${x.tenant ? "Charge tenant in MagicDoor" : "Add to MagicDoor"}</button>`}</td></tr>`).join("")}
     </tbody></table></div>` : `<p class="help" style="margin:4px 0 0">Every repair on an owner statement since September is in MagicDoor.</p>`}`;
   v.appendChild(c);
   const a = c.querySelector("#mdmAll"); if(a) a.onclick = e => { e.preventDefault(); S.ui.mdMissAll = !showAll; render(); };
-  c.querySelectorAll("[data-mma]").forEach(b => b.onclick = () => { const x = rows[+b.dataset.mma]; mdAddBill(x.row, x.it); });
+  c.querySelectorAll("[data-mma]").forEach(b => b.onclick = () => { const x = rows[+b.dataset.mma]; mdAddOrCharge(x.row, x.it); });
   c.querySelectorAll("[data-mmp]").forEach(b => b.onclick = e => { e.preventDefault(); const x = rows.find(r => r.p.id === b.dataset.mmp); S.ui.pmPropM = x ? x.row.month : S.ui.pmPropM; pmOpenProperty(b.dataset.mmp); });
 }
 function pgPmBills(){
@@ -9488,7 +9496,7 @@ function pgPmBills(){
         <td class="bl-c bl-md">${mdBillCell(b)}</td>
         <td class="bl-o"><div class="bl-ell">${billOwnerTag(b)}</div></td><td class="bl-go"><span class="sc-go">›</span></td></tr>`; }).join("")}</tbody>`;
   t.querySelectorAll("[data-b]").forEach(tr => tr.onclick = e => { if(e.target.closest("[data-nos]")) return; billSheet(tr.dataset.b); });
-  t.querySelectorAll("[data-mdaddb]").forEach(bt => bt.onclick = e => { e.stopPropagation(); const f = mdFindBillItem(bt.dataset.mdaddb); if(f) mdAddBill(f.row, f.it); });
+  t.querySelectorAll("[data-mdaddb]").forEach(bt => bt.onclick = e => { e.stopPropagation(); const f = mdFindBillItem(bt.dataset.mdaddb); if(f) mdAddOrCharge(f.row, f.it); });
   t.querySelectorAll("[data-sel]").forEach(c => c.onchange = () => { sel[c.dataset.sel] = c.checked; render(); });
   t.querySelectorAll("[data-bnk]").forEach(bt => bt.onclick = async e => { e.stopPropagation(); bt.disabled = true; await billAddToNickel([bt.dataset.bnk]); });
   const all2 = t.querySelector("#blAll"); if(all2){ all2.checked = list.every(b => sel[b.id]); all2.onchange = () => { list.forEach(b => sel[b.id] = all2.checked); render(); }; }
