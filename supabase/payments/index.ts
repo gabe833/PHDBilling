@@ -722,6 +722,25 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
      unpaid for the same amount), then paid — Nickel's own confirmation is shown in the console first. Each line records
      its bill; a line already on its way is never sent twice. Net pay only: what's taken out toward what someone owes
      PHD never leaves the account. */
+  /* ---- a pay run sent for approval: a Chat card to each approver, privately (pay is never posted in the group space) ---- */
+  if (op === "payrun.card") {
+    const key = S(body.runKey); if (!/^run:/.test(key)) throw new Error("No pay run");
+    const run = await docData("hr", key); if (!run) throw new Error("That pay run isn't saved yet");
+    if (S(run.status) !== "submitted") throw new Error("Only a pay run waiting for approval can be sent");
+    const paid = new Set(((run.lines || []) as Obj[]).map((l) => S(l.email).toLowerCase()));
+    const to = (await prApprovers()).filter((e) => e !== by && !paid.has(e));
+    if (!to.length) return { ok: true, sent: [], why: "No other approver to send it to" };
+    const sent: string[] = [], missing: string[] = [], cards: Obj[] = [];
+    for (const e of to) {
+      const sp = await dmSpace(e); if (!sp) { missing.push(e); continue; }
+      try { const m = await chatSend(sp, { text: prText(run), cardsV2: prCard(key, run) }); cards.push({ email: e, message: S(m.name) }); sent.push(e); } catch (er) { console.error("pay run card:", er); missing.push(e); }
+    }
+    if (cards.length) await updateDoc("hr", key, (d) => { d.chat = { cards, at: new Date().toISOString(), by }; });
+    return { ok: true, sent, missing };
+  }
+  if (op === "payrun.cardSync") {   // approved or sent back in the console: every Chat copy shows it
+    const key = S(body.runKey), run = /^run:/.test(key) ? await docData("hr", key) : null; if (run) await prSync(key, run); return { ok: true };
+  }
   if (op === "payrun.send") {
     if (!(await payers()).includes(by)) throw new Error("You're not on the payments list, so you can't send money.");
     const from = S(body.payFrom), pf = await payFrom(); if (!pf.some((m) => m.id === from)) throw new Error("Pick the account to pay from");
@@ -2752,6 +2771,7 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   const P: Obj = { ...((ev.common || {}).parameters || {}) }; for (const x of ((ev.action || {}).parameters || []) as Obj[]) P[x.key] = x.value;
   const fn = S(P.fn || (ev.common || {}).invokedFunction || (ev.action || {}).actionMethodName);
   if (fn.startsWith("bl_")) return blEvent(ev, P, fn, email);
+  if (fn.startsWith("pr_")) return prEvent(ev, P, fn, email);
   const a = await apGet(S(P.id)); const say = (t: string) => ({ actionResponse: { type: "NEW_MESSAGE" }, text: t });
   if (!a) return say("That approval isn't in the console any more.");
   // anyone on the approvers list (Settings → approvers) can approve, decline or change the account; payers can also ask questions
@@ -2795,6 +2815,66 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   if (yes) later(apExecute(a.id));
   else { for (const x of which) await updateDoc("pm_bill", x.billId, (d) => { if (d.approval && d.approval.id === a.id) d.approval = { ...d.approval, status: "declined" }; }).catch(() => {}); const msg = `${who} declined: ${which.map((x: Obj) => `${x.vendor} ${money(x.amountC)}`).join(", ")}.`; later(a.group ? chatSend(a.space, { text: msg }, a.thread) : chatDM(a.by, msg)); }
   return upd();
+}
+/* ---- pay run approval cards (Office → Pay runs) ---- */
+async function prApprovers(): Promise<string[]> {
+  const st = (await docData("hr", "settings")) || {};
+  const a = ((st.approvers || []) as unknown[]).map((x) => S(x).toLowerCase()).filter((x) => x.includes("@"));
+  return a.length ? a : ["peter@phdproperties.realestate", "gabe@phdproperties.realestate"];
+}
+const prNet = (run: Obj) => ((run.lines || []) as Obj[]).reduce((t, l) => t + (Number(l.netC) || 0), 0);
+const prText = (run: Obj) => `Pay run for approval: ${money(prNet(run))}, pay date ${fd(S(run.payDate))}`;
+function prCard(key: string, run: Obj, note = ""): Obj[] {
+  const GREEN = "#137333", RED = "#b3261e", GREY = "#5f6368";
+  const act = (fn: string, dialog = false) => ({ function: GCHAT_URL, ...(dialog ? { interaction: "OPEN_DIALOG" } : {}), parameters: [{ key: "fn", value: fn }, { key: "id", value: key }] });
+  const st = S(run.status), lines = ((run.lines || []) as Obj[]).filter((l) => Number(l.netC) > 0 || Number(l.deductC) > 0);
+  const people = lines.map((l) => ({ decoratedText: { startIcon: ICON("person"), text: `<b>${S(l.name)}</b> &nbsp; ${money(Number(l.netC) || 0)}`, wrapText: true,
+    ...(Number(l.deductC) ? { bottomLabel: `${money(Number(l.grossC) || 0)} less ${money(Number(l.deductC))} toward what's owed to PHD` } : {}) } }));
+  const status = st === "approved" ? `<font color="${GREEN}"><b>Approved</b></font> by ${S(run.approvedBy)}`
+    : st === "rejected" ? `<font color="${RED}"><b>Sent back</b></font>${run.rejectNote ? ": " + S(run.rejectNote).slice(0, 200) : ""}`
+    : st === "paid" ? `<font color="${GREEN}"><b>Paid</b></font>` : st === "submitted" ? `Waiting for approval${run.submittedBy ? ` · sent by ${S(run.submittedBy)}` : ""}` : `<font color="${GREY}">${st || "Draft"}</font>`;
+  const link = `https://phdbilling.vercel.app/?view=ofRuns&r=${encodeURIComponent(key)}`;
+  const buttons = st === "submitted"
+    ? [{ text: "Approve", icon: ICON("check"), type: "FILLED", color: { red: 0.11, green: 0.36, blue: 0.34, alpha: 1 }, onClick: { action: act("pr_ok") } },
+       { text: "Send back", type: "OUTLINED", onClick: { action: act("pr_back", true) } },
+       { text: "Open in console", type: "BORDERLESS", onClick: { openLink: { url: link } } }]
+    : [{ text: "Open in console", type: "BORDERLESS", onClick: { openLink: { url: link } } }];
+  return [{ cardId: "pr", card: {
+    header: { title: `Pay run · ${money(prNet(run))}`, subtitle: `${fd(S(run.periodStart))} – ${fd(S(run.periodEnd))} · pay date ${fd(S(run.payDate))}` },
+    sections: [
+      { widgets: [{ decoratedText: { startIcon: ICON("account_balance"), topLabel: "Pays from", text: S(run.account) || "—", wrapText: true } }, { textParagraph: { text: status } }, ...(note ? [{ textParagraph: { text: note } }] : [])] },
+      { header: `${lines.length} ${lines.length === 1 ? "person" : "people"}`, collapsible: lines.length > 6, uncollapsibleWidgetsCount: 6, widgets: people.length ? people : [{ textParagraph: { text: "Nobody on this run" } }] },
+      { widgets: [{ decoratedText: { topLabel: "Net to send", text: `<b>${money(prNet(run))}</b>` } }, { buttonList: { buttons } }] }] } }];
+}
+async function prEvent(ev: Obj, P: Obj, fn: string, email: string): Promise<Obj> {
+  const key = S(P.id), say = (t: string) => ({ actionResponse: { type: "NEW_MESSAGE" }, text: t });
+  const run = await docData("hr", key); if (!run) return say("That pay run isn't in the console any more.");
+  const upd = (r: Obj, note = "") => ({ actionResponse: { type: "UPDATE_MESSAGE" }, text: prText(r), cardsV2: prCard(key, r, note) });
+  if (!(await prApprovers()).includes(email)) return say("Only the office's pay run approvers can answer this.");
+  if (((run.lines || []) as Obj[]).some((l) => S(l.email).toLowerCase() === email)) return say("You're paid in this run, so someone else has to approve it.");
+  if (S(run.status) !== "submitted") return upd(run);
+  if (fn === "pr_back") return { actionResponse: { type: "DIALOG", dialogAction: { dialog: { body: { sections: [{ header: "Send the pay run back", widgets: [{ textInput: { name: "why", label: "What needs changing?", type: "MULTIPLE_LINE" } }, { buttonList: { buttons: [{ text: "Send back", onClick: { action: { function: GCHAT_URL, parameters: [{ key: "fn", value: "pr_back_send" }, { key: "id", value: key }] } } }] } }] }] } } } } };
+  const now = new Date().toISOString(), who = S((ev.user || {}).displayName) || email;
+  if (fn === "pr_ok") {
+    const d = await updateDoc("hr", key, (x) => { if (S(x.status) !== "submitted") return false; x.status = "approved"; x.approvedBy = email; x.approvedAt = now; x.approvedIn = "Google Chat"; });
+    await prSync(key, d, email);
+    const sub = S(run.submittedBy); later(Promise.resolve().then(async () => { for (const e of await payers()) if (e !== email) await chatDM(e, `${who} approved the pay run (${money(prNet(run))}, pay date ${fd(S(run.payDate))}). It's ready to send in Office → Pay runs.${sub ? "" : ""}`); }));
+    return upd(d);
+  }
+  if (fn === "pr_back_send") {
+    const fi = ((ev.common || {}).formInputs || {}).why, why = S(fi && fi.stringInputs && fi.stringInputs.value && fi.stringInputs.value[0]).trim().slice(0, 500);
+    if (!why) return { actionResponse: { type: "DIALOG", dialogAction: { actionStatus: { statusCode: "INVALID_ARGUMENT", userFacingMessage: "Say what needs changing" } } } };
+    const d = await updateDoc("hr", key, (x) => { if (S(x.status) !== "submitted") return false; x.status = "rejected"; x.rejectNote = why; x.rejectedBy = email; x.rejectedAt = now; });
+    await prSync(key, d, email);
+    later(Promise.resolve().then(async () => { for (const e of await payers()) if (e !== email) await chatDM(e, `${who} sent the pay run back: ${why}`); }));
+    return { actionResponse: { type: "DIALOG", dialogAction: { actionStatus: { statusCode: "OK", userFacingMessage: "Sent back" } } } };
+  }
+  return upd(run);
+}
+// every approver's copy of the card shows the same state once one of them answers
+async function prSync(key: string, run: Obj, except = "") {
+  for (const c of (((run.chat || {}).cards || []) as Obj[])) { if (!c.message) continue;
+    await chatApi("PATCH", `${S(c.message)}?updateMask=text,cardsV2`, { text: prText(run), cardsV2: prCard(key, run) }).catch((e) => console.error("pay run card update:", e)); }
 }
 async function chatHandle(req: Request): Promise<Response> {
   if (!(await chatCallerOk(req))) return json({ error: "Not from Google Chat" }, 401);

@@ -18264,8 +18264,8 @@ function ofRunSheet(id){
     const sv = $("#orSave"); if(sv) sv.onclick = () => { store("draft"); closeSheet(); render(); toast("Saved as a draft"); };
     const sd = $("#orSend"); if(sd) sd.onclick = () => { if(!r.lines.length) return toast("Nobody is on this run");
       const noAcct = r.lines.filter(l => +l.netC > 0 && !l.payFromId); if(noAcct.length) return toast(`Pick the account to pay ${noAcct.map(l => l.name.split(" ")[0]).join(" and ")} from`); const d = store("submitted"); d.submittedAt = new Date().toISOString(); d.submittedBy = ofWho(); delete d.rejectNote; ofPut(r._id, d); closeSheet(); render(); ofNotifyApprovers(Object.assign({_id:r._id}, d)); };
-    const ok = $("#orOk"); if(ok) ok.onclick = () => { if(!confirm(`Approve ${usd(sum("netC"))} of pay for ${r.lines.map(l => l.name).join(", ")}?`)) return; const d = store("approved"); d.approvedBy = ofMe() || ofWho(); d.approvedAt = new Date().toISOString(); closeSheet(); render(); toast("Approved"); };
-    const bk = $("#orBack"); if(bk) bk.onclick = () => { const why = prompt("What needs changing?"); if(why == null) return; const d = store("rejected"); d.rejectNote = why.trim(); ofPut(r._id, d); closeSheet(); render(); toast("Sent back"); };
+    const ok = $("#orOk"); if(ok) ok.onclick = () => { if(!confirm(`Approve ${usd(sum("netC"))} of pay for ${r.lines.map(l => l.name).join(", ")}?`)) return; const d = store("approved"); d.approvedBy = ofMe() || ofWho(); d.approvedAt = new Date().toISOString(); closeSheet(); render(); toast("Approved"); ofCardSync(r._id); };
+    const bk = $("#orBack"); if(bk) bk.onclick = () => { const why = prompt("What needs changing?"); if(why == null) return; const d = store("rejected"); d.rejectNote = why.trim(); ofPut(r._id, d); closeSheet(); render(); toast("Sent back"); ofCardSync(r._id); };
     const dl = $("#orDel"); if(dl) dl.onclick = () => { if(!confirm("Delete this pay run? Nothing on it is lost — the items go back to waiting.")) return; ofPut(r._id, Object.assign({}, ofAll()[r._id], {deleted:true})); commit(); closeSheet(); render(); };
     const pd = $("#orPaid"); if(pd) pd.onclick = () => ofRunPaid(r);
     const rm = $("#orRemind"); if(rm) rm.onclick = () => { rm.disabled = true; ofNotifyApprovers(Object.assign({}, ofAll()[r._id], {_id:r._id})); };
@@ -22053,11 +22053,19 @@ function ofSplitBreakdowns(l){
 }
 /* a pay run sent for approval: email the approvers (not the sender, not anyone paid in it) from billing@, with a link
    that opens the run in the console. The run waits in Office → Pay runs either way. */
+// after the save reaches the server, every approver's Chat card shows the new state (no buttons left to press)
+function ofCardSync(key){ setTimeout(() => { payCall("payrun.cardSync", {runKey:key}, {noSave:true}).catch(() => {}); }, 2500); }
 async function ofNotifyApprovers(run){
   const me = ofMe(), paid = new Set((run.lines || []).map(l => String(l.email || "").toLowerCase()));
   const to = (ofSettings().approvers || []).map(x => String(x).toLowerCase()).filter(x => x && x !== me && !paid.has(x));
-  const who = to.length ? to.join(", ") : "";
-  if(!to.length){ toast("Waiting for approval in Office → Pay runs (no other approver to email)"); return; }
+  let who = to.length ? to.join(", ") : "";
+  if(!to.length){ toast("Waiting for approval in Office → Pay runs (no other approver to send it to)"); return; }
+  // a Chat card to each approver first (Approve / Send back right there); email only for anyone Chat can't reach
+  let chatTo = [];
+  try{ const r = await payCall("payrun.card", {runKey:run._id}, {noSave:true}); chatTo = (r && r.sent) || []; }catch(e){ console.warn("pay run card:", e); }
+  const left = to.filter(e => !chatTo.includes(e));
+  if(chatTo.length && !left.length){ toast(`Sent to ${chatTo.join(", ")} in Google Chat to approve`); return; }
+  if(chatTo.length){ to.splice(0, to.length, ...left); toast(`Sent to ${chatTo.join(", ")} in Google Chat`); }
   if(typeof bmConn !== "function" || !bmConn()){ toast(`Waiting for ${who} to approve in Office → Pay runs — connect billing@ email to send them a note`); return; }
   const net = (run.lines || []).reduce((a, l) => a + (+l.netC || 0), 0), link = `${location.origin}/?view=ofRuns&r=${encodeURIComponent(run._id)}`;
   const rows = (run.lines || []).map(l => `${l.name}: ${usd(l.netC)}${l.deductC ? ` (${usd(l.deductC)} toward what's owed to PHD)` : ""}` + ofSplitBreakdowns(l).map(x => "\n" + x.text).join(""));
@@ -22066,6 +22074,7 @@ async function ofNotifyApprovers(run){
   const when = daysLeft < 0 ? "late — send today" : daysLeft === 0 ? "approve today" : daysLeft === 1 ? "approve by tomorrow" : `approve by ${fdateS(by)}`;
   const subject = `Action needed: payroll ${usd(net)} · ${when} · ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}`;
   const text = `${ofWho()} sent a pay run for your approval.\n\nPeriod: ${fdateS(run.periodStart)} – ${fdateS(run.periodEnd)}\nPay date: ${fdateS(run.payDate)}\nFrom: ${run.account}\n\n${rows.join("\n")}\n\nNet to send: ${usd(net)}\n\nReview and approve: ${link}`;
+  who = to.join(", ");
   try{ OF.pf = null; OF.pfLoading = null; await ofPfLoad(); }catch(e){}      // today's balances
   const html = ofRunEmailHTML(run, link);
   try{ await bmCall({action:"send", to:to.join(","), subject, text, html, noSignature:true}); toast(`Emailed ${who} to approve it`); }
