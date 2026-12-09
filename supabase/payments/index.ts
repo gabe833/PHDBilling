@@ -2798,6 +2798,10 @@ async function chatEvent(ev: Obj): Promise<Obj> {
   return upd();
 }
 /* ---- pay run approval cards (Office → Pay runs) ---- */
+async function isOfficeAdmin(email: string): Promise<boolean> {
+  const j = await (await rest(`staff?select=admin&active=is.true&email=eq.${encodeURIComponent(email.toLowerCase())}`)).json().catch(() => []);
+  return Array.isArray(j) && j.some((x: Obj) => x.admin === true);
+}
 async function prApprovers(): Promise<string[]> {
   const st = (await docData("hr", "settings")) || {};
   const a = ((st.approvers || []) as unknown[]).map((x) => S(x).toLowerCase()).filter((x) => x.includes("@"));
@@ -2905,6 +2909,7 @@ async function handle(req: Request): Promise<Response> {
       case "status": return json(await status(who.email));
   /* ---- a pay run sent for approval: a Chat card to each approver, privately (pay is never posted in the group space) ---- */
   case "payrun.card": {
+    if (!(await isOfficeAdmin(who.email))) return json({ error: "Only an office admin can send a pay run" }, 403);
     const key = S(body.runKey); if (!/^run:/.test(key)) throw new Error("No pay run");
     const run = await docData("hr", key); if (!run) throw new Error("That pay run isn't saved yet");
     if (S(run.status) !== "submitted") throw new Error("Only a pay run waiting for approval can be sent");
@@ -2920,6 +2925,7 @@ async function handle(req: Request): Promise<Response> {
     return json({ ok: true, sent, missing });
   }
   case "payrun.cardSync": {   // approved or sent back in the console: every Chat copy shows it
+    if (!(await isOfficeAdmin(who.email))) return json({ error: "Only an office admin can do that" }, 403);
     const key = S(body.runKey), run = /^run:/.test(key) ? await docData("hr", key) : null; if (run) await prSync(key, run); return json({ ok: true });
   }
       case "nk.lists": return json(await qbLists());
