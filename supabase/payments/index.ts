@@ -2709,6 +2709,12 @@ End your reply with the line HANDOFF: yes if ${a.by} should answer this (a judgm
 async function chatEvent(ev: Obj): Promise<Obj> {
   const email = S((ev.user || {}).email).toLowerCase(), space = ev.space || {}, type = S(ev.type);
   if (type === "ADDED_TO_SPACE") {
+    // a space named for payroll ("PHD Payroll Approvals") becomes where pay run cards go — set by a pay run approver
+    if (email && space.name && !isDm(space) && /payroll/i.test(S(space.displayName))) {
+      if (!(await prApprovers()).includes(email)) return { text: "Only a pay run approver can set up the payroll space." };
+      await setSetting("gchat_payroll", S(space.name));
+      return { text: "Pay runs sent for approval from Office → Pay runs will be posted here, with Approve and Send back. Keep this space to the approvers — pay amounts show on the cards." };
+    }
     if (email && space.name && !isDm(space)) {   // a group chat: only someone who sends or approves payments can point approvals here
       const home = await groupSpace();
       // approval cards have one home; any other space just gets /ask and /bills
@@ -2721,7 +2727,8 @@ async function chatEvent(ev: Obj): Promise<Obj> {
     return { text: "Hi! This is where bill approvals from the PHD console come in. Each one has Approve and Decline buttons, and you can ask a question about any of them." };
   }
   if (type === "REMOVED_FROM_SPACE") {
-    if (space.name && S(space.name) === await groupSpace()) await delSetting("gchat_group").catch(() => {});
+    if (space.name && S(space.name) === S(await getSetting("gchat_payroll"))) await delSetting("gchat_payroll").catch(() => {});
+    else if (space.name && S(space.name) === await groupSpace()) await delSetting("gchat_group").catch(() => {});
     else if (email && isDm(space)) await delSetting("gchat_dm:" + email).catch(() => {});
     return {};
   }
@@ -2917,7 +2924,12 @@ async function handle(req: Request): Promise<Response> {
     const to = (await prApprovers()).filter((e) => e !== who.email && !paid.has(e));
     if (!to.length) return json({ ok: true, sent: [], why: "No other approver to send it to" });
     const sent: string[] = [], missing: string[] = [], cards: Obj[] = [];
-    for (const e of to) {
+    const prSpace = S(await getSetting("gchat_payroll"));
+    if (prSpace) {   // the payroll space: one card everyone there sees; Approve still only works for the approvers
+      try { const m = await chatSend(prSpace, { text: prText(run), cardsV2: prCard(key, run) }); cards.push({ email: "space", message: S(m.name) }); sent.push(...to); }
+      catch (er) { console.error("pay run card (payroll space):", er); }
+    }
+    for (const e of sent.length ? [] : to) {
       const sp = await dmSpace(e); if (!sp) { missing.push(e); continue; }
       try { const m = await chatSend(sp, { text: prText(run), cardsV2: prCard(key, run) }); cards.push({ email: e, message: S(m.name) }); sent.push(e); } catch (er) { console.error("pay run card:", er); missing.push(e); }
     }
