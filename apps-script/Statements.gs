@@ -20,7 +20,7 @@
    Updating an existing install: paste the new version, then Deploy → Manage
    deployments → edit (pencil) → Version: New version → Deploy. The URL stays.
    ===================================================================== */
-const SCRIPT_VERSION = 4;   // v4: sentList finds "Owner Statements" emails (several properties in one) too
+const SCRIPT_VERSION = 5;   // v5: an owner's several statements are counted before the email is made: if any can't be attached, nothing is drafted or sent (the console says how many it expects); v4: sentList finds "Owner Statements" emails (several properties in one) too
 //   // v3: sentList (statements sent from Gmail); a sent message in the thread counts as sent even with a newer draft there; v2: the email body comes as HTML from the console (the statement breakdown table); several statements in one email; ping says why there's no signature
 const CFG = {
   FROM_NAME: 'PHD Property Management',   // the name owners see next to pm@'s address
@@ -92,6 +92,10 @@ function makeDrafts_(items, send){
       // more statements in the same email (one owner with several properties): each becomes its own PDF, up to 30
       const more = (Array.isArray(it.statements) ? it.statements : []).slice(0, 30).map(x => Utilities.newBlob(String(x && x.html || ''), MimeType.HTML, 'statement.html').getAs(MimeType.PDF)
         .setName(safeName_(String(x && x.fileName || 'Owner Statement').replace(/\.pdf$/i, '')) + '.pdf'));
+      // the console says how many statements belong in this email: one missing means the owner gets an incomplete
+      // email (Nov 2026: one PDF went out where six belonged), so stop here instead of drafting or sending it
+      const pdfs = 1 + more.length, expect = Number(it.expectStatements) || 0;
+      if(expect && pdfs !== expect) throw new Error('Only ' + pdfs + ' of ' + expect + ' statements could be attached — nothing was drafted or sent');
       const sig = signature_();
       const opts = {attachments:[pdf].concat(more, extra), name:CFG.FROM_NAME, htmlBody:(it.bodyHtml ? String(it.bodyHtml).slice(0, 20000) : bodyHtml_(body)) + (sig ? '<br>' + sig : '')};
       if(cc) opts.cc = cc;
@@ -100,11 +104,11 @@ function makeDrafts_(items, send){
       if(send){
         const msg = d.send();
         let threadId = ''; try{ const th = msg.getThread(); threadId = th.getId(); th.addLabel(label); }catch(e){}
-        return {id:it.id, ok:true, sent:true, threadId:threadId, at:new Date().toISOString(), from:me, attached:extra.length};
+        return {id:it.id, ok:true, sent:true, threadId:threadId, at:new Date().toISOString(), from:me, attached:extra.length, pdfs:pdfs};
       }
       let labeled = true, threadId = '';
       try{ const th = d.getMessage().getThread(); threadId = th.getId(); th.addLabel(label); }catch(e){ labeled = false; }   // the draft still counts if labelling hiccups
-      return {id:it.id, ok:true, draftId:d.getId(), threadId:threadId, from:me, labeled:labeled, attached:extra.length};
+      return {id:it.id, ok:true, draftId:d.getId(), threadId:threadId, from:me, labeled:labeled, attached:extra.length, pdfs:pdfs};
     }catch(err){ return {id:it.id, ok:false, error:String(err.message || err).slice(0, 300)}; }
   });
   return {ok:true, mailbox:me, results:results};

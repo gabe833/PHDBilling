@@ -8427,7 +8427,15 @@ async function stmtMakeDrafts(m, list, opts){
   opts = opts || {};
   if(!stmtConn()) throw new Error("Connect the statements mailbox first (Month close → Email statements).");
   const done = [], failed = [], attach = opts.attach != null ? opts.attach : stmtAttachOn(), step = attach ? 3 : 10;
-  const groups = stmtGroups(list), v2 = Number((stmtConn() || {}).version) >= 2;
+  const groups = stmtGroups(list);
+  // an owner with several properties gets them all in one email: check the pm@ script as it is now (not as it was when
+  // connected) — only v5 counts the statements before making the email and refuses an incomplete one
+  let ver = Number((stmtConn() || {}).version) || 0;
+  if(groups.some(g => g.length > 1)){
+    try{ const j = await stmtCall({action:"ping"}); ver = Number(j.version) || 0; const c0 = stmtConn(); if(c0 && Number(c0.version || 0) !== ver) setStmtConn(Object.assign({}, c0, {version:ver})); }catch(e){}
+    if(opts.send && ver < 5) throw new Error("Before sending an owner several statements in one email, update the pm@ script: paste apps-script/Statements.gs into pm@'s Apps Script, then Deploy → Manage deployments → edit → New version. It checks every statement is attached before anything goes out. (November: one PDF went out where six belonged.)");
+  }
+  const v2 = ver >= 2;
   for(let i = 0; i < groups.length; i += step){
     const batch = groups.slice(i, i + step).map(g => g[0]);
     if(opts.progress) opts.progress(i, groups.length);
@@ -8444,7 +8452,7 @@ async function stmtMakeDrafts(m, list, opts){
       const toL = [...new Set(stmtSplit(c.to).filter(stmtEmailOk).map(e => e.toLowerCase()))];
       const ccL = [...new Set(toL.slice(1).concat(stmtSplit(c.cc).filter(stmtEmailOk).map(e => e.toLowerCase())))].filter(e => e !== toL[0]);
       const pids = xs.map(y => y.p.id), out = stmtBodyOut(stmtRegreet(c.body), m, pids.length > 1 ? pids : x.p.id);
-      items.push({id:x.p.id, to:toL[0] || "", toAll:toL.join(","), cc:ccL.join(","), subject:c.subject, body:out.text, bodyHtml:out.html, html:pmStatementPdfHTML(m, x.p.id, {attach:extra.length > 0}), fileName:stmtFileName(x.p, m), statements:v2 ? more : [], extra:extra.slice(0, 6 + (v2 ? 0 : more.length))});
+      items.push({id:x.p.id, to:toL[0] || "", toAll:toL.join(","), cc:ccL.join(","), subject:c.subject, body:out.text, bodyHtml:out.html, html:pmStatementPdfHTML(m, x.p.id, {attach:extra.length > 0}), fileName:stmtFileName(x.p, m), statements:v2 ? more : [], extra:extra.slice(0, 6 + (v2 ? 0 : more.length)), expectStatements:xs.length});
     }
     let res;
     try{ res = await stmtCall({action:opts.send ? "send" : "drafts", items}); }
@@ -8452,6 +8460,10 @@ async function stmtMakeDrafts(m, list, opts){
     (res.results || []).forEach(r => { const gi = batch.findIndex(b => b.p.id === r.id); if(gi < 0) return;
       const want = (items.find(it => it.id === r.id) || {}).extra || [];
       if(r.ok && want.length && r.attached == null) r.note = "the pm@ script needs updating to attach invoices";
+      // every statement must be in the email: a short count is an error, and an older script that can't say is a warning
+      const need = groups[i + gi].length;
+      if(r.ok && need > 1 && r.pdfs != null && r.pdfs < need){ r.ok = false; r.error = `Only ${r.pdfs} of ${need} statements were attached${r.sent ? " — it was sent anyway; send the missing ones" : " — delete that draft in Gmail and make it again"}`; }
+      else if(r.ok && need > 1 && r.pdfs == null) r.check = `open the draft and check all ${need} statement PDFs are attached`;
       groups[i + gi].forEach(x => r.ok ? done.push({x, r, with:groups[i + gi].length}) : failed.push({x, error:r.error || "failed"})); });
   }
   if(done.length){
@@ -8597,7 +8609,8 @@ function pmStatementMailSheet(m){
         cands = stmtCandidates(m).map(x => Object.assign(x, {first:(list.find(l => l.p.id === x.p.id) || x).first})); sel = {};
         failed.forEach(f => sel[f.x.p.id] = true);
         const fe = failed.length && /unknown action/i.test(failed[0].error) ? "Update the pm@ script to the new version (apps-script/Statements.gs) to send from the console." : failed.length ? failed[0].error : "";
-        const upd = done.some(d => d.r.note) ? " Invoices weren't attached — update the pm@ script (apps-script/Statements.gs) and deploy a new version." : "";
+        const upd = (done.some(d => d.r.note) ? " Invoices weren't attached — update the pm@ script (apps-script/Statements.gs) and deploy a new version." : "")
+          + (done.some(d => d.r.check) ? ` Owners with several properties: ${[...new Set(done.filter(d => d.r.check).map(d => d.r.check))].join("; ")} (update the pm@ script to v5 and it checks this itself).` : "");
         draw(null, `${done.length ? (send ? `${done.length} sent from ${esc((done[0].r.from) || "pm@")}.` : `${done.length} draft${done.length === 1 ? "" : "s"} waiting in Gmail${done[0] && done[0].r.from ? " — " + esc(done[0].r.from) + " → Drafts" : ""}.`) : ""}${failed.length ? ` ${failed.length} didn't go: ${esc(fe)}` : ""}${upd}`);
         toast(done.length ? (send ? `${done.length} statement${done.length === 1 ? "" : "s"} sent` : `${done.length} Gmail draft${done.length === 1 ? "" : "s"} created`) : "Nothing was sent", true);
       }catch(e){ draw(null, esc(e.message)); }
