@@ -7788,7 +7788,7 @@ function pgPmMd(){
   const v = $("#view"), x = mdx(), L = mdLinks(), live = pmLiveProps();
   $("#pgCrumb").textContent = "Property management"; $("#pgTitle").textContent = "MagicDoor";
   $("#pgSub").textContent = mdReady() ? `Last synced ${mdAgo(S.md.syncedAt)} · syncs every hour${S.md.took ? ` · took ${S.md.took}s` : ""}` : "Not synced yet";
-  actions([["Check more data", () => mdProbeSheet()], ["Sync now", e => mdSyncNow(e && e.currentTarget), "primary"]]);
+  actions([["Sync health", () => go("health")], ["Check more data", () => mdProbeSheet()], ["Sync now", e => mdSyncNow(e && e.currentTarget), "primary"]]);
   if(!mdReady()){
     v.appendChild(elm("div","card",`<div class="empty"><b>No MagicDoor data yet</b><p>Click <b>Sync now</b>. It reads your properties, units, leases, owners and management fees from MagicDoor (read-only) and links them to the properties here by address.</p></div>`));
     return;
@@ -19419,7 +19419,7 @@ function pgActivity(){
   const text = e => (e.what + " " + (e.by || "") + " " + (e.lines || []).map(l => l.t).join(" ")).toLowerCase();
   const list = all.filter(e => (F === "all" || F === "team" || e.src === F) && (!W || (W === "auto" ? actIsAuto(e.by) : W === "people" ? !actIsAuto(e.by) : e.by === W)) && (!q || text(e).includes(q)));
   $("#pgSub").textContent = `${list.length} entr${list.length === 1 ? "y" : "ies"}${F !== "all" ? " · " + ACT_SRC[F] : ""}${W ? " · " + (W === "auto" ? "automatic only" : W === "people" ? "people only" : actWhoName(W)) : ""}`;
-  actions([]);
+  actions([["Sync health", () => go("health")]]);
   const v = $("#view");
   const bar = elm("div", "act-bar");
   bar.innerHTML = `<div class="sc-seg act-seg">${[["all", "Everything"], ...Object.entries(ACT_SRC).filter(([k]) => !ACT_SRC_SIDE[k] || ACT_SRC_SIDE[k] === side)].map(([k, l]) => `<button data-af="${k}" class="${F === k ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
