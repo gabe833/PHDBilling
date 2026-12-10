@@ -6323,10 +6323,10 @@ function pmStatementHTML(m, ids, groupsList){
           ${items.map(it => { const L = stmtLine(it); return `<tr><td class="dt">${it.date ? docShort(it.date) : ""}</td><td>${esc(L.title)}${L.detail ? `<br><span class="sub">${esc(L.detail)}</span>` : ""}</td><td class="vn">${esc(it.vendor || "")}</td><td class="r">−${usd(cents(it.amount))}</td></tr>`; }).join("")}
           ${!items.length && c.repairsC ? `<tr><td class="dt">${dd(D.admin)}</td><td>Repairs</td><td class="vn"></td><td class="r">−${usd(c.repairsC)}</td></tr>` : ""}
           ${c.otherC ? `<tr><td class="dt">${dd(D.other)}</td><td>Other income</td><td class="vn"></td><td class="r">${usd(c.otherC)}</td></tr>` : ""}
-          ${(row.adjustments || []).filter(a => !a.recov).map(a => `<tr><td class="dt">${dd(D.adj(a))}</td><td>${esc(a.note || "Adjustment")}</td><td class="vn"></td><td class="r">${cents(a.amount) < 0 ? "−" : ""}${usd(Math.abs(cents(a.amount)))}</td></tr>`).join("")}
+          ${(row.adjustments || []).filter(a => !a.recov).map(a => `<tr><td class="dt">${dd(D.adj(a))}</td><td>${esc(stmtCarryTitle(m, a))}${stmtCarryDetail(m, p, row, a)}</td><td class="vn"></td><td class="r">${cents(a.amount) < 0 ? "−" : ""}${usd(Math.abs(cents(a.amount)))}</td></tr>`).join("")}
         </tbody>
         <tbody class="totals">
-          ${c.adminC ? `<tr><td class="dt">${dd(D.admin)}</td><td colspan="2">Admin fee on repairs${c.repairsC ? ` <span class="sub">· ${Math.round(c.adminC * 1000 / c.repairsC) / 10}% of ${usd(c.repairsC)} in repairs</span>` : ""}</td><td class="r">−${usd(c.adminC)}</td></tr>` : ""}
+          ${c.adminC ? `<tr><td class="dt">${dd(D.admin)}</td><td colspan="2">Admin fee on repairs <span class="sub">· ${esc(stmtAdminText(p, row, c))}</span></td><td class="r">−${usd(c.adminC)}</td></tr>` : ""}
           ${(UN => UN && UN.fee.length ? UN.fee.map(u => `<tr><td class="dt">${dd(u.date || D.fee)}</td><td colspan="2">Property management fee · ${esc(u.label)}${u.rate ? ` (${u.rate}%)` : ""}</td><td class="r">−${usd(u.c)}</td></tr>`).join("") + (UN.credit || []).map(x => `<tr><td class="dt">${dd(D.fee)}</td><td colspan="2">${esc(x.label)}<br><span class="sub">${esc(x.why)}</span></td><td class="r">${usd(x.c)}</td></tr>`).join("")
             : `<tr><td class="dt">${dd(D.fee)}</td><td colspan="2">Property management fee · ${esc(feeRuleText(p.feeRule))}${c.recv && (!p.feeRule || p.feeRule.type !== "flat") ? ` <span class="sub">of ${usd(c.recv)} rent received</span>` : ""}</td><td class="r">−${usd(c.pmFeeC)}</td></tr>`)(pmStmtUnits(p, m, c))}
           ${c.leasingC ? `<tr><td class="dt">${dd(D.fee)}</td><td colspan="2">Leasing fee</td><td class="r">−${usd(c.leasingC)}</td></tr>` : ""}
@@ -8352,6 +8352,56 @@ function pmStmtUnits(p, m, c){
 }
 
 /* The statement as a PDF-safe page: plain tables and system fonts, so Google's converter lays it out exactly. */
+/* ---------- statements: say where a carried balance came from and what's left ----------
+   A month whose repairs and fees ran past its rent pays the owner $0 and carries the rest to next month. The statement
+   lists what made up that balance (the earlier month's rent, each repair, the fees) and what's still owed, so the owner
+   can follow every dollar without asking (342 King St #C, Dec 2026: "Carried from November −$5,329.55" alone). */
+function stmtAdminText(p, row, c){
+  const rate = p.adminRate ?? 10, items = (row.repairItems || []).filter(it => it.payer !== "tenant" && PMCore.itemFee(it, p) > 0);
+  const base = items.reduce((a, it) => a + cents(it.amount), 0);
+  return base ? `${rate}% of ${usd(base)} in repairs${base < c.repairsC ? ` (no fee on ${usd(c.repairsC - base)} — credits and items PHD paid)` : ""}` : `${rate}%`;
+}
+function stmtCarryDetail(m, p, row, a){
+  const st = "padding:2px 0;border:0", rt = st + ";text-align:right", tot = "padding:3px 0;border:0;border-top:1px solid #dfe3e2;color:#1a2322";
+  const sg = c => (c < 0 ? "−" : "") + usd(Math.abs(c)), tr = (l, c, b) => `<tr><td style="${b ? tot : st}">${b ? `<b>${l}</b>` : l}</td><td style="${b ? tot + ";text-align:right" : rt}">${b ? `<b>${sg(c)}</b>` : sg(c)}</td></tr>`;
+  const monthLines = (mm, r, skip) => {
+    const cp = pmCalc(r, p), out = [], its = (r.repairItems || []).filter(it => it.payer !== "tenant");
+    out.push([`${esc(monthLabel(mm))} rent received`, cp.recv]);
+    its.forEach(it => { const L = stmtLine(it); out.push([`${it.date ? esc(docShort(it.date)) + " · " : ""}${esc(L.title)}${it.vendor ? " · " + esc(it.vendor) : ""}`, -cents(it.amount)]); });
+    if(!its.length && cp.repairsC) out.push(["Repairs", -cp.repairsC]);
+    if(cp.adminC) out.push([`Admin fee on repairs (${esc(stmtAdminText(p, r, cp))})`, -cp.adminC]);
+    if(cp.pmFeeC) out.push(["Property management fee", -cp.pmFeeC]);
+    if(cp.leasingC) out.push(["Leasing fee", -cp.leasingC]);
+    if(cp.otherC) out.push(["Other income", cp.otherC]);
+    (r.adjustments || []).filter(x => x !== skip && !x.carryOut && !x.recov && cents(x.amount)).forEach(x => out.push([esc(x.note || "Adjustment"), cents(x.amount)]));
+    return {cp, out};
+  };
+  const close = (lines, wantC) => { const sum = lines.reduce((x, l) => x + l[1], 0); if(Math.abs(sum - wantC) > 1) lines.push(["Late fees, filters and other charges or credits", wantC - sum]); return lines; };
+  if(a.carryIn && a.from){
+    const r0 = pmRow(a.from, p.id); if(!r0) return "";
+    const {cp, out} = monthLines(a.from, r0, null);
+    const outC = (r0.adjustments || []).filter(x => x.carryOut).reduce((x, y) => x + cents(y.amount), 0);
+    const cameC = cp.payoutC - outC;
+    return `<table style="width:100%;border-collapse:collapse;margin:6px 0 2px;font-size:12px;color:#55605e">
+      ${close(out, cameC).map(l => tr(l[0], l[1])).join("")}
+      ${tr(`${esc(monthLabel(a.from))} came to`, cameC, true)}
+      ${tr(`Paid to you for ${esc(monthLabel(a.from))}`, 0)}
+      ${tr(`Carried into ${esc(monthLabel(m))}`, cents(a.amount), true)}</table>`;
+  }
+  if(a.carryOut && a.to){
+    const owedC = -cents(a.amount);
+    return `<table style="width:100%;border-collapse:collapse;margin:6px 0 2px;font-size:12px;color:#55605e">
+      ${tr(`Every line above for ${esc(monthLabel(m))} comes to`, owedC, true)}
+      ${tr(`Paid to you for ${esc(monthLabel(m))}`, 0)}
+      ${tr(`Balance still owed — comes off ${esc(monthLabel(a.to))}'s rent before anything is paid`, owedC, true)}</table>`;
+  }
+  return "";
+}
+function stmtCarryTitle(m, a){
+  if(a.carryIn && a.from) return `Balance carried from ${monthLabel(a.from)} — ${monthLabel(a.from)}'s repairs and fees were more than its rent`;
+  if(a.carryOut && a.to) return `Balance still owed, carried to ${monthLabel(a.to)} — this month's charges were more than the rent, so nothing is paid out now`;
+  return a.note || "Adjustment";
+}
 function pmStatementPdfHTML(m, pid, opts){
   opts = opts || {};
   const p = pmProp(pid), row = pmRow(m, pid), c = pmCalc(row, p), o = p.ownerId ? ownerById(p.ownerId) : null;
@@ -8365,8 +8415,8 @@ function pmStatementPdfHTML(m, pid, opts){
     .concat(items.map(it => { const L = stmtLine(it); return line(d(it.date), `${esc(L.title)}${L.detail ? `<br><span class="m">${esc(L.detail)}</span>` : ""}${(L.link || L.mdFile) && opts.attach ? ` <span class="m">· invoice attached</span>` : ""}`, esc(it.vendor || ""), neg(cents(it.amount))); }))
     .concat(!items.length && c.repairsC ? [line(d(D.admin), "Repairs", "", neg(c.repairsC))] : [])
     .concat(c.otherC ? [line(d(D.other), "Other income", "", usd(c.otherC))] : [])
-    .concat((row.adjustments || []).filter(a => !a.recov).map(a => line(d(D.adj(a)), esc(a.note || "Adjustment"), "", (cents(a.amount) < 0 ? "−" : "") + usd(Math.abs(cents(a.amount))))));
-  const fees = [c.adminC ? line(d(D.admin), `Admin fee on repairs (${p.adminRate ?? 10}%)${c.repairsC ? ` <span class="m">of ${usd(c.repairsC)} in repairs</span>` : ""}`, "", neg(c.adminC), "fee") : "",
+    .concat((row.adjustments || []).filter(a => !a.recov).map(a => line(d(D.adj(a)), esc(stmtCarryTitle(m, a)) + stmtCarryDetail(m, p, row, a), "", (cents(a.amount) < 0 ? "−" : "") + usd(Math.abs(cents(a.amount))))));
+  const fees = [c.adminC ? line(d(D.admin), `Admin fee on repairs <span class="m">· ${esc(stmtAdminText(p, row, c))}</span>`, "", neg(c.adminC), "fee") : "",
     UN && UN.fee.length ? UN.fee.map(u => line(d(u.date || D.fee), `Property management fee · ${esc(u.label)}${u.rate ? ` (${u.rate}%)` : ""}`, "", neg(u.c), "fee")).join("") : line(d(D.fee), `Property management fee (${esc(feeRuleText(p.feeRule))})${c.recv && (!p.feeRule || p.feeRule.type !== "flat") ? ` <span class="m">of ${usd(c.recv)} rent received</span>` : ""}`, "", c.pmFeeC ? neg(c.pmFeeC) : usd(0), "fee"),
     UN && UN.credit && UN.credit.length ? UN.credit.map(x => line(d(D.fee), `${esc(x.label)}<br><span class="m">${esc(x.why)}</span>`, "", usd(x.c), "fee")).join("") : "",
     c.leasingC ? line(d(D.fee), "Leasing fee", "", neg(c.leasingC), "fee") : ""].join("") + (RC => !RC.length ? "" :
