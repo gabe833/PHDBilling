@@ -63,6 +63,7 @@ function render(){
   $("#pgActions").innerHTML = "";
   const v = $("#view"); v.innerHTML = "";
   (({portfolio:pgPortfolio, reconcile:pgReconcile, overview:pgOverview, txns:pgTxns, scope:pgScope, invoices:pgInvoices, owner:pgOwner, owners:pgOwners, inbox:pgInbox, team:pgTeam, pmMonth:pgPmMonth, pmRecon:pgPmRecon, pmHome:pgPmHome, pmPays:pgPmPays, pmAlerts:pgPmAlerts, pmProperty:pgPmProperty, pmSettings:pgPmSettings, pmMd:pgPmMd, pmProps:pgPmProps, pmDeposits:pgPmDeposits, pmIncome:pgPmIncome, pmBills:pgPmBills, pmInvoices:pgPmInvoices, pmStatements:pgPmStatements, pmVendors:pgPmVendors, pmPaySetup:pgPmPaySetup, payments:pgPayments, unpaid:pgUnpaid, activity:pgActivity, recover:pgRecover, help:pgHelp, payouts:pgPayouts, today:pgToday, charges:pgCharges, inventory:pgInventory, business:pgBusiness, settings:pgSettings, connections:pgConnections, money:pgMoney})[S.ui.view] || (window.PAGE_EXT || {})[S.ui.view] || pgOverview)();
+  try{ retBanner(); }catch(e){ console.warn("retBanner", e); }
   chip(); mbarSync();
 }
 function actions(list){
@@ -14371,7 +14372,29 @@ const Cloud = {
 };
 
 /* ---------- state <-> documents ---------- */
-const SERVER_DOCS = new Set(["shared/magicdoor", "shared/nickel", "shared/qbomap", "shared/qbo", "shared/ledger"]);
+/* ---------- returned payments: a payment that left Nickel and the vendor's bank sent back ----------
+   Found by the payments function (shared/returns). Shown at the top of every page until a person marks it handled —
+   after fixing the vendor's bank details and paying again. Nothing here changes a record by itself: a locked owner payout
+   stays locked until a person unlocks it. */
+function retOpen(){ return ((S.returns && S.returns.items) || []).filter(x => !x.handled); }
+function retBanner(){
+  if(["help", "settings"].includes(S.ui.view)) return;
+  const open = retOpen(), v = $("#view"); if(!open.length || !v) return;
+  const b = elm("div", "pm-banner ret-banner");
+  b.style.cssText = "border-left:4px solid var(--red, #c0392b)";
+  b.innerHTML = open.map(x => `<div style="display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;margin:2px 0">
+      <div style="flex:1;min-width:260px"><b>↩ Payment returned: ${usd(x.amountC)}${x.who ? ` to ${esc(x.who)}` : ""}</b>${x.desc ? ` · ${esc(x.desc)}` : ""}${x.sentAt ? ` · sent ${esc(fdateS(String(x.sentAt).slice(0, 10)))}` : ""}
+        <div class="muted" style="font-size:12.5px">${x.reason ? `Bank says: ${esc(x.reason)}. ` : ""}${x.payableId ? `They haven't been paid${x.owner ? " — this owner payout stays marked paid on a locked row until you unlock it" : ""}. Fix their bank details in Nickel, pay again, then mark this handled.` : "The console couldn't tell which payment this was — open it in Nickel."}</div></div>
+      <a class="btn sm" href="${esc(x.link || "#")}" target="_blank" rel="noopener">Open in Nickel</a>
+      <button class="btn sm" type="button" data-rethandle="${esc(x.returnId)}">Mark handled</button></div>`).join("");
+  v.insertBefore(b, v.firstChild);
+  b.querySelectorAll("[data-rethandle]").forEach(btn => btn.onclick = async () => {
+    const note = prompt("What was done? (e.g. \"Paid again Dec 12 after Matt fixed his bank details\")", ""); if(note === null) return;
+    btn.disabled = true;
+    try{ await payCall("returns.handle", {returnId:btn.dataset.rethandle, note}); toast("Marked handled", true); }catch(e){ toast(e.message); btn.disabled = false; }
+  });
+}
+const SERVER_DOCS = new Set(["shared/magicdoor", "shared/nickel", "shared/qbomap", "shared/qbo", "shared/ledger", "shared/returns", "shared/health"]);
 function cloudDocs(){
   const out = new Map();
   S.properties.forEach(p => out.set("pj_property/" + p.id, p));
@@ -14418,6 +14441,8 @@ function cloudApply(kind, id, data, deleted){
   else if(kind === "shared" && id === "mdlinks"){ S.mdLinks = deleted ? null : data; }
   else if(kind === "shared" && id === "finance"){ S.fin = deleted ? null : data; }
   else if(kind === "shared" && id === "ledger"){ S.ledger = deleted ? null : data; }     // written only by the payments function
+  else if(kind === "shared" && id === "returns"){ S.returns = deleted ? null : data; }   // returned payments (payments function)
+  else if(kind === "shared" && id === "health"){ S.health = deleted ? null : data; }     // the syncs' own checks (magicdoor function)
   else if(kind === "pm_property"){
     const L = pm().properties, i = L.findIndex(p => p.id === id);
     if(deleted){ if(i >= 0) L.splice(i, 1); } else if(i >= 0) L[i] = data; else L.push(data);
@@ -18308,6 +18333,8 @@ function ofRunSheet(id){
             ${l.owedC && l.owedC > l.deductC ? `<p class="help" style="margin:6px 0 0">${usd(l.owedC - l.deductC)} would still be owed after this run.</p>` : ""}
           </div>`; }).join("") || `<p class="muted">Nobody has pay in this period. Change the dates, or add people and their hours first.</p>`}
         ${editable ? `<div style="margin-top:8px"><select id="orAdd"><option value="">Add someone…</option>${ofPeople().filter(p => !r.lines.some(l => l.person === p.id)).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></div>` : ""}
+        ${r.status !== "paid" && !r.nickelSent && (r.lines || []).some(l => +l.netC > 0) ? `<label class="switchbox" style="margin-top:10px;display:flex;gap:8px;align-items:flex-start"><input type="checkbox" id="orHold" ${ofHoldInstant(r) ? "checked" : ""} ${ofIsAdmin() ? "" : "disabled"}><span><b>Hold for instant pay</b> — don't send it automatically when it's approved; it'll be sent from Nickel's dashboard (15-minute pay). Without this, approving sends it in Nickel right away by standard ACH.</span></label>` : ""}
+        ${r.status === "approved" && r.autoPay && r.autoPay.error ? `<p class="pm-banner late" style="margin:8px 0">Couldn't pay it automatically: ${esc(r.autoPay.error)}</p>` : ""}
         <div class="mn-sum" style="margin-top:12px;border:1px solid var(--line-2);border-radius:10px"><span>Gross <b class="num">${usd(sum("grossC"))}</b></span><span>Taken out <b class="num">${usd(sum("deductC"))}</b></span><span>Net to send <b class="num">${usd(sum("netC"))}</b></span></div>
         ${r.status === "approved" ? (typeof nickelOn === "function" && (nickelOn() || (!PAY.status && !PAY.err && payOnline())) ? `<div id="orNk" class="of-nk"><p class="muted" style="margin:0">Loading Nickel…</p></div>` : `<p class="help">Approved. Send the payments (Nickel or the bank), then record it here.${PAY.err ? ` Nickel didn't answer: ${esc(PAY.err)}` : ""}</p>`) : ""}
         ${(r.lines || []).some(l => l.nickel) && r.status !== "approved" ? `<p class="help">${r.lines.filter(l => l.nickel).map(l => `${esc(l.name)}: Nickel ${esc(l.nickel.ref)} ${l.nickel.sent ? `sent ${esc(l.nickel.delivery || "")}${l.nickel.arrives ? " for " + esc(fdateS(l.nickel.arrives)) : ""}` : "— " + esc(l.nickel.err || "not sent")}`).join("<br>")}</p>` : ""}
@@ -18337,8 +18364,9 @@ function ofRunSheet(id){
     }
     sh.querySelectorAll("[data-lpf]").forEach(x => x.onchange = () => { const l = r.lines[+x.dataset.lpf]; if(x.value) l.payFromId = x.value; else delete l.payFromId; r.account = ofRunAcctNames(r); if(!editable) ofPut(r._id, Object.assign({}, ofAll()[r._id], {lines:r.lines, account:r.account})); draw(); });
     if(!OF.pf) ofPfLoad().then(() => { if($("#sheet").classList.contains("on") && $("#orP")) draw(); });
-    const store = st => { const d = Object.assign({}, r, {type:"run", email:"", status:st, payees:r.lines.map(l => l.email).filter(Boolean)}); delete d._id; d.by = d.by || ofWho(); d.at = d.at || new Date().toISOString(); ofPut(r._id, d); return d; };
+    const store = st => { const d = Object.assign({}, r, {type:"run", email:"", status:st, payees:r.lines.map(l => l.email).filter(Boolean), holdInstant:ofHoldInstant(r)}); delete d._id; d.by = d.by || ofWho(); d.at = d.at || new Date().toISOString(); ofPut(r._id, d); return d; };
     const sv = $("#orSave"); if(sv) sv.onclick = () => { store("draft"); closeSheet(); render(); toast("Saved as a draft"); };
+    { const h = $("#orHold"); if(h) h.onchange = () => { r.holdInstant = h.checked; if(cur){ snapshot(); ofPut(r._id, Object.assign({}, ofAll()[r._id], {holdInstant:h.checked})); commit(); ofCardSync(r._id); } toast(h.checked ? "Held for instant pay — it won't send by itself" : "It sends in Nickel by standard ACH as soon as it's approved"); }; }
     const sd = $("#orSend"); if(sd) sd.onclick = () => { if(!r.lines.length) return toast("Nobody is on this run");
       const noAcct = r.lines.filter(l => +l.netC > 0 && !l.payFromId); if(noAcct.length) return toast(`Pick the account to pay ${noAcct.map(l => l.name.split(" ")[0]).join(" and ")} from`); const d = store("submitted"); d.submittedAt = new Date().toISOString(); d.submittedBy = ofWho(); delete d.rejectNote; ofPut(r._id, d); closeSheet(); render(); ofNotifyApprovers(Object.assign({_id:r._id}, d)); };
     const ok = $("#orOk"); if(ok) ok.onclick = () => { if(!confirm(`Approve ${usd(sum("netC"))} of pay for ${r.lines.map(l => l.name).join(", ")}?`)) return; const d = store("approved"); d.approvedBy = ofMe() || ofWho(); d.approvedAt = new Date().toISOString(); closeSheet(); render(); toast("Approved"); ofCardSync(r._id); };
@@ -18362,9 +18390,30 @@ function ofRunPaid(r){
   const method = prompt("How was it sent? (Nickel, ACH, check…)", "Nickel"); if(method == null) return;
   ofRunMarkPaid(r, on.trim(), method.trim());
 }
-function ofRunMarkPaid(r, on, method){
+// Gabe's and Russell's pay is sometimes sent with Nickel's 15-minute instant pay, which only Nickel's dashboard can do:
+// their runs are held from automatic sending unless someone unticks it. Everyone else's pays itself once approved.
+function ofHoldInstant(r){
+  if(r && typeof r.holdInstant === "boolean") return r.holdInstant;
+  return (r && r.lines || []).some(l => +l.netC > 0 && /\b(gabe|gabriel|russell|russ)\b/i.test(String(l.name || "") + " " + String(l.email || "")));
+}
+// runs the server sent in Nickel after approval: recorded as paid here (the console doing the office's jobs does it)
+function ofAutoPaidChore(){
+  try{
+    if(!cloudChores()) return;
+    const A = ofAll();
+    Object.entries(A).forEach(([id, d]) => {
+      if(!d || d.type !== "run" || d.deleted || d.status !== "approved" || !d.nickelSent || !d.autoPay || !d.autoPay.done) return;
+      const owed = (d.lines || []).filter(l => (+l.netC || 0) > 0);
+      if(!owed.length || !owed.every(l => l.nickel && l.nickel.sent)) return;
+      ofRunMarkPaid(Object.assign({}, d, {_id:id}), String(d.nickelSent.at || new Date().toISOString()).slice(0, 10), "Nickel", {quiet:true, by:"Auto-pay after approval"});
+    });
+  }catch(e){ console.warn("auto-paid runs", e); }
+}
+setTimeout(() => { ofAutoPaidChore(); setInterval(ofAutoPaidChore, 2 * 60e3); }, 60e3);
+function ofRunMarkPaid(r, on, method, opts){
+  opts = opts || {};
   snapshot();
-  const A = ofAll(), day = String(on).trim(), now = new Date().toISOString(), who = ofWho();
+  const A = ofAll(), day = String(on).trim(), now = new Date().toISOString(), who = opts.by || ofWho();
   r = Object.assign({}, r, A[r._id] || {}, {_id:r._id});
   r.lines.forEach(l => {
     (l.entries || []).forEach(k => { if(A[k]) A[k] = Object.assign({}, A[k], {status:"paid", paidOn:day, runId:r._id}); });
@@ -18373,6 +18422,7 @@ function ofRunMarkPaid(r, on, method){
   });
   const d = Object.assign({}, A[r._id], {status:"paid", paidOn:day, paidAt:now, paidBy:who, method, account:r.account});
   A[r._id] = d;
+  if(opts.quiet){ commit(); return; }
   commit(); closeSheet(); render(); toast("Recorded as paid");
 }
 
@@ -20931,6 +20981,32 @@ function poZeroData(m){
   const prepaidC = (S.md && S.md.leases || []).filter(l => !l.draft && (l.balance || 0) < 0).reduce((a, l) => a + Math.round(-(l.balance) * 100), 0);
   return {z, owed, held:heldLeft, heldAll:held, heldMovedC, owedC:sum(owed), heldC:sum(heldLeft), R, movedC, incomeC:incomeNetC, incomeAllC:incomeC, owesBack, owesBackC, incomeKeptC, payabliC, bills, billsC, transitC, depIn, depBack, offline, depInC, depBackC, offlineC, prepaidC, depsManualC};
 }
+/* ---------- the daily Rental Income check ----------
+   Once a day after 7 AM, the console doing the office's jobs works out the same "Rental income account → prepaid rent"
+   card and sends the result to the payments function, which posts it to the bills space in Chat. A gap shows up the
+   morning it appears, not at month end. Reads only. */
+const RI = {busy:false, day:""};
+async function riDaily(){
+  if(RI.busy || !(typeof Cloud !== "undefined" && Cloud.ready) || !cloudChores() || typeof nickelOn !== "function" || !nickelOn()) return;
+  if(new Date().getHours() < 7) return;
+  const day = todayISO();
+  if(RI.day === day || (S.health && S.health.ri && S.health.ri.day === day)) return;
+  RI.busy = true;
+  try{
+    await poBalLoad(true);
+    if(NKBAL.c == null) return;
+    const m = pmCurrentMonth(), d = poZeroData(m);
+    const outC = d.owedC + d.heldC + d.incomeC + d.payabliC + d.billsC + d.depInC;
+    const leftC = NKBAL.c + d.transitC + d.depBackC + d.offlineC - outC - d.prepaidC;
+    await payCall("ri.save", {day, month:m, balC:NKBAL.c, leftC, account:NKBAL.name || "",
+      parts:{transitC:d.transitC, transitAt:d.z && d.z.transitAt || "", depBackC:d.depBackC, offlineC:d.offlineC, owedC:d.owedC, heldC:d.heldC, incomeC:d.incomeC, payabliC:d.payabliC, billsC:d.billsC, depInC:d.depInC, prepaidC:d.prepaidC},
+      // security deposits paid into the rent account and not moved to ··8191 yet: each is flagged in Chat once
+      deposits:(d.depIn || []).filter(x => !x.moved && !x.unknown && x.c >= 100).map(x => ({key:`${x.where}|${x.day}|${x.c}`, where:x.where, day:x.day, c:x.c}))}, {noSave:true});
+    RI.day = day;
+  }catch(e){ console.warn("riDaily", e); }
+  finally{ RI.busy = false; }
+}
+setTimeout(() => { riDaily(); setInterval(riDaily, 10 * 60e3); }, 90e3);
 function poZeroCard(v, m){
   poBalLoad(false);
   const d = poZeroData(m), balC = NKBAL.c;

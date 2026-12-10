@@ -441,7 +441,7 @@ async function projCustomer(p: Obj, number: string, map: Obj): Promise<Obj> {
    ==================================================================== */
 // AUTOMATIC: the console may create project invoices and vendor bills without the confirm click, when the office
 // turned that on (Payments setup → Automatic). Only these creates qualify — never paying, sending, deleting or changing.
-const AUTO_OPS: Record<string, string> = { "project.invoice": "invoices", "owner.create": "invoices", "bill.create": "bills", "txn.bill": "bills", "payout.billUpdate": "payouts" };
+const AUTO_OPS: Record<string, string> = { "project.invoice": "invoices", "owner.create": "invoices", "bill.create": "bills", "txn.bill": "bills", "payout.billUpdate": "payouts", "payrun.send": "payruns" };
 // automatic without a setting: keeping an UNPAID owner payout bill's amount in step with the month's payout (no money moves)
 const AUTO_ALWAYS = new Set(["payout.billUpdate"]);
 const autoYes: Ask = async (params: Obj) => {
@@ -1832,7 +1832,55 @@ async function ledgerSync() {
       owner: S(r.source) === "PAYABLE" && /^OWN-/i.test(ref), link: S(r.dashboardUrl) };
   }).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 3000);
   await updateDoc("shared", "ledger", (d) => { d.at = new Date().toISOString(); d.from = from; d.balances = balances; d.items = list; }, true);
+  try { await returnsWatch(list); } catch (e) { console.error("returnsWatch", e); }
   return list.length;
+}
+
+/* ====================================================================
+   RETURNED PAYMENTS: a payment Nickel sent that the vendor's bank sent back (Matt Russo, Dec 9: "account number structure
+   is not valid"). Each RETURN in the ledger is matched to the payment it reverses — same amount, sent in the 30 days
+   before, and Nickel's own bill-payment record says FAILED — and written to shared/returns for the console (which puts
+   the bill, expense or payout back to unpaid when a person says so), with one Chat message to the bills space.
+   Read-only toward Nickel: nothing is cancelled, resent or changed there.
+   ==================================================================== */
+async function returnsWatch(list: Obj[]) {
+  const cut = Date.now() - 45 * 864e5;
+  const rets = list.filter((r) => r.source === "RETURN" && Date.parse(S(r.at)) > cut);
+  if (!rets.length) return 0;
+  const cur = (await getDoc("shared", "returns"))?.data || {};
+  const known = new Set(((cur.items || []) as Obj[]).map((x) => S(x.returnId)));
+  const found: Obj[] = [];
+  for (const r of rets) {
+    if (known.has(S(r.id))) continue;
+    const t = Date.parse(S(r.at));
+    const cands = list.filter((p) => p.source === "PAYABLE" && Number(p.amountC) === Number(r.amountC) && Date.parse(S(p.at)) < t && Date.parse(S(p.at)) > t - 30 * 864e5).slice(0, 6);
+    let hit: Obj | null = null, reason = "", how = "";
+    for (const c of cands) {
+      try {
+        const bp = await read("get_bill_payment", { billPaymentId: S(c.entityId) }) as Obj;
+        const del = (bp.delivery || {}) as Obj, st = S(del.status || bp.status).toUpperCase();
+        if (st === "FAILED") { hit = c; reason = S(del.failureReason || bp.failureReason).slice(0, 200); how = "nickel"; break; }
+      } catch { /* try the next one */ }
+    }
+    if (!hit && cands.length === 1) { hit = cands[0]; how = "amount"; }
+    found.push({ returnId: S(r.id), returnEntity: S(r.entityId), at: S(r.at), amountC: Number(r.amountC), status: S(r.status), link: S(r.link),
+      payableId: hit ? S(hit.entityId) : "", who: hit ? S(hit.who) : "", ref: hit ? S(hit.ref) : "", desc: hit ? S(hit.desc) : "", sentAt: hit ? S(hit.at) : "",
+      account: hit ? S(hit.account) : "", owner: hit ? !!hit.owner : false, reason, matched: how, seenAt: new Date().toISOString(), handled: null });
+  }
+  if (!found.length) return 0;
+  await updateDoc("shared", "returns", (d) => { d.items = [...found, ...((d.items || []) as Obj[])].slice(0, 200); d.at = new Date().toISOString(); }, true);
+  // one message per return in the bills space
+  try {
+    const sp = await groupSpace();
+    if (sp) for (const f of found) {
+      const amt = "$" + (Number(f.amountC) / 100).toLocaleString("en-US", { minimumFractionDigits: 2 });
+      const text = f.payableId
+        ? `↩️ *Payment returned:* ${amt} to *${f.who}*${f.desc ? ` (${f.desc})` : ""}, sent ${S(f.sentAt).slice(0, 10)}${f.reason ? `\nBank says: ${f.reason}` : ""}\nThe money is coming back to ${f.account || "the account it was paid from"}. They haven't been paid — fix their bank details in Nickel, then pay again. The console shows it as returned.`
+        : `↩️ *A ${amt} payment came back* from a vendor's bank (Nickel return ${f.returnId}). The console couldn't tell which payment it was — open it in Nickel: ${f.link}`;
+      try { await chatSend(sp, { text }); } catch (e) { console.error("returns chat", e); }
+    }
+  } catch { /* the console still shows it */ }
+  return found.length;
 }
 
 /* ====================================================================
@@ -2857,7 +2905,14 @@ function prCard(key: string, run: Obj, bal: { accounts: Obj[]; at: string } = { 
     if (a && a.balC != null && st !== "paid") { const after = a.balC - c;
       w.push(row("savings", `Available${bal.at ? " · as of " + nyTime(bal.at) : ""}`, `<b>${money(a.balC)}</b>`, after < 0 ? `<font color="${RED}">Not enough — ${money(-after)} short</font>` : `${money(after)} left after this`)); }
   }
-  if (st === "approved") w.push({ textParagraph: { text: `<font color="${GREY}">Next: send it from Office → Pay runs — approving doesn't move any money.</font>` } });
+  if (st === "approved") {
+    const ap = (run.autoPay || {}) as Obj;
+    const t = run.holdInstant ? "Held for instant pay — send it from Nickel (15-minute), then record it in Office → Pay runs."
+      : run.nickelSent ? `Sent in Nickel ${nyTime(S(run.nickelSent.at))} — standard ACH.`
+      : ap.error ? `<font color="${RED}">Couldn't pay it automatically: ${S(ap.error)}</font> Send it from Office → Pay runs.`
+      : ap.started ? "Sending in Nickel now (standard ACH)…" : "Approving sends it in Nickel right away by standard ACH.";
+    w.push({ textParagraph: { text: `<font color="${GREY}">${t}</font>` } });
+  } else if (st === "submitted") w.push({ textParagraph: { text: `<font color="${GREY}">${run.holdInstant ? "Approving doesn't send money: this run is held for instant pay in Nickel." : "Approving sends it in Nickel right away by standard ACH."}</font>` } });
   if (w.length) sections.push({ widgets: w });
   // the main action, then the quiet ones and the footer
   const link = `https://phdbilling.vercel.app/?view=ofRuns&r=${encodeURIComponent(key)}`;
@@ -2885,6 +2940,7 @@ async function prEvent(ev: Obj, P: Obj, fn: string, email: string): Promise<Obj>
   if (fn === "pr_ok") {
     const d = await updateDoc("hr", key, (x) => { if (S(x.status) !== "submitted") return false; x.status = "approved"; x.approvedBy = email; x.approvedAt = now; x.approvedIn = "Google Chat"; x.chat = { ...(x.chat || {}), shown: "approved" }; });
     await prSync(key, d, email);
+    later(prAutoPay(key));
     const sub = S(run.submittedBy); later(Promise.resolve().then(async () => { for (const e of await payers()) if (e !== email) await chatDM(e, `${who} approved the pay run (${money(prNet(run))}, pay date ${fd(S(run.payDate))}). It's ready to send in Office → Pay runs.${sub ? "" : ""}`); }));
     return upd(d);
   }
@@ -2898,6 +2954,42 @@ async function prEvent(ev: Obj, P: Obj, fn: string, email: string): Promise<Obj>
   }
   return upd(run);
 }
+/* ---------- pay runs pay themselves once approved ----------
+   An approved run (in Chat or in the console) is sent in Nickel straight away by standard ACH — the same steps as
+   "Send in Nickel" in Office → Pay runs, one bill per person, from each line's own account. Not sent automatically:
+   a run marked "hold for instant pay" (Gabe's and Russell's, when they want Nickel's 15-minute payment, which only the
+   Nickel dashboard can do), a run with anyone the console has no Nickel payee for, or a run already sent. Claimed once
+   (private_settings "prpay:<run>") so it can never be sent twice; who approved it is the one recorded as sending it. */
+async function prAutoPay(key: string) {
+  const run = await docData("hr", key); if (!run || S(run.status) !== "approved" || run.holdInstant || run.nickelSent) return;
+  if (((run.autoPay || {}) as Obj).started) return;
+  const cfg = await apAutoCfg(); if (cfg.payruns === false) return;   // switched off in Settings → Approvals
+  const fail = async (why: string) => { await updateDoc("hr", key, (x) => { x.autoPay = { ...(x.autoPay || {}), error: why, at: new Date().toISOString() }; }); const d = await docData("hr", key); if (d) await prSync(key, d); };
+  const approver = S(run.approvedBy).toLowerCase(), pays = await payers();
+  const by = pays.includes(approver) ? approver : "";
+  if (!by) return fail(`${approver || "the approver"} isn't on the payments list`);
+  const lines: Obj[] = [];
+  for (const l of ((run.lines || []) as Obj[])) {
+    if (!(Math.round(Number(l.netC) || 0) > 0) || (l.nickel && l.nickel.sent)) continue;
+    const person = await docData("hr", "person:" + S(l.person));
+    const vid = S(person && person.nickelVendorId);
+    if (!vid) return fail(`no Nickel payee saved for ${S(l.name)} — send it once from Office → Pay runs and it's remembered`);
+    lines.push({ person: S(l.person), vendorId: vid, payoutMethodId: "", payFrom: S(l.payFromId || run.payFromId) });
+  }
+  if (!lines.length) return;
+  // claim it: a second sweep or a second click can never send it again
+  try { await rest("private_settings", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ key: "prpay:" + key, value: new Date().toISOString() }) }); }
+  catch { return; }   // already claimed (the key exists): never sent twice
+  await updateDoc("hr", key, (x) => { x.autoPay = { started: new Date().toISOString(), by }; });
+  try {
+    const res = await act("payrun.send", { runKey: key, payFrom: lines[0].payFrom, arrivalDate: "", lines }, by, "", true) as Obj;
+    const bad = ((res.results || []) as Obj[]).filter((x) => !x.ok);
+    await updateDoc("hr", key, (x) => { x.autoPay = { ...(x.autoPay || {}), done: new Date().toISOString(), sent: Number(res.sent) || 0, failed: bad.length, error: bad.length ? S(bad[0].why || "a payment didn't start").slice(0, 200) : "" }; });
+    const d = await docData("hr", key); if (d) await prSync(key, d);
+    const amt = "$" + (prNet(run) / 100).toLocaleString("en-US", { minimumFractionDigits: 2 });
+    for (const e of pays) await chatDM(e, bad.length ? `The pay run (${amt}) was approved, but ${bad.length} payment${bad.length === 1 ? "" : "s"} didn't start: ${S(bad[0].why)}. Finish it from Office → Pay runs.` : `The pay run (${amt}) was approved and sent in Nickel by standard ACH.`);
+  } catch (e) { await fail(S((e as Error).message).slice(0, 200)); }
+}
 // every approver's copy of the card shows the same state once one of them answers
 async function prSync(key: string, run: Obj, _except = "") {
   const bal = await prAccts();
@@ -2909,7 +3001,9 @@ async function prSync(key: string, run: Obj, _except = "") {
 async function prSweep() {
   const j = await (await rest(`docs?select=id,data&kind=eq.hr&id=like.run:*&deleted=is.false&data->chat=not.is.null`)).json().catch(() => []);
   for (const d of (Array.isArray(j) ? j : []) as Obj[]) {
-    const run = d.data || {}, st = S(run.status); if (!(run.chat || {}).cards || S(run.chat.shown || "submitted") === st) continue;
+    const run = d.data || {}, st = S(run.status);
+    if (st === "approved" && !run.holdInstant && !run.nickelSent && !(run.autoPay || {}).started) await prAutoPay(S(d.id)).catch((e) => console.error("pay run auto-pay:", e));
+    if (!(run.chat || {}).cards || S(run.chat.shown || "submitted") === st) continue;
     await prSync(S(d.id), run);
     await updateDoc("hr", S(d.id), (x) => { x.chat = { ...(x.chat || {}), shown: st }; }).catch((e) => console.error("pay run sweep:", e));
   }
@@ -2961,6 +3055,42 @@ async function handle(req: Request): Promise<Response> {
     switch (mode) {
       case "status": later(prSweep()); return json(await status(who.email));
   /* ---- a pay run sent for approval: a Chat card to each approver, privately (pay is never posted in the group space) ---- */
+  // the daily Rental Income check, worked out by the console doing the office's jobs: kept in shared/health, posted once a day
+  case "ri.save": {
+    const day = S(body.day); if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("No day");
+    const n = (v: unknown) => Math.round(Number(v) || 0), P = (body.parts || {}) as Obj;
+    const ri = { day, month: S(body.month).slice(0, 7), balC: n(body.balC), leftC: n(body.leftC), account: S(body.account).slice(0, 80), by: who.email, at: new Date().toISOString(),
+      parts: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, k === "transitAt" ? S(v).slice(0, 30) : n(v)])) };
+    let post = false;
+    await updateDoc("shared", "health", (d) => { const was = (d.ri || {}) as Obj; post = S(was.posted) !== day; d.ri = { ...ri, posted: post ? day : S(was.posted) }; d.riHistory = [{ day, leftC: ri.leftC, balC: ri.balC }, ...((d.riHistory || []) as Obj[]).filter((x) => S(x.day) !== day)].slice(0, 60); }, true);
+    if (post) {
+      const $ = (c: number) => (c < 0 ? "−" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const p = ri.parts as Record<string, number>, gap = ri.leftC;
+      const head = Math.abs(gap) <= 100 ? `✅ *Rental Income check, ${day}:* balanced — every dollar in ${ri.account || "the account"} is accounted for.`
+        : gap < 0 ? `⚠️ *Rental Income check, ${day}:* short ${$(-gap)} after every transfer.` : `⚠️ *Rental Income check, ${day}:* ${$(gap)} more in ${ri.account || "the account"} than everything accounts for.`;
+      const lines = [`In Nickel now ${$(ri.balC)}`, p.transitC ? `rent on its way from MagicDoor +${$(p.transitC)}${p.transitAt ? ` (entered ${S(p.transitAt).slice(0, 10)})` : ""}` : "",
+        p.owedC ? `owner payouts to send ${$(p.owedC)}` : "", p.heldC ? `owner money held ${$(p.heldC)}` : "", p.incomeC ? `to move to operating ${$(p.incomeC)}` : "",
+        p.depInC ? `deposits to move to ··8191 ${$(p.depInC)}` : "", p.depBackC ? `deposit used for rent to bring in +${$(p.depBackC)}` : "", p.offlineC ? `check rent to bring in +${$(p.offlineC)}` : "",
+        p.billsC ? `bills ${$(p.billsC)}` : "", p.payabliC ? `owed to Payabli ${$(p.payabliC)}` : "", `prepaid rent that stays ${$(p.prepaidC || 0)}`].filter(Boolean).join(" · ");
+      try { const sp = await groupSpace(); if (sp) await chatSend(sp, { text: `${head}\n${lines}${Math.abs(gap) > 100 ? "\nOpen Owner payouts → \"Rental income account → prepaid rent\" for the detail." : ""}` }); } catch (e) { console.error("ri chat", e); }
+    }
+    // deposits that landed in the rent account: one Chat flag each, the first morning they're seen (nothing is moved here)
+    try {
+      const deps = (Array.isArray(body.deposits) ? body.deposits as Obj[] : []).slice(0, 30).map((x) => ({ key: S(x.key).slice(0, 160), where: S(x.where).slice(0, 80), day: S(x.day).slice(0, 10), c: Math.round(Number(x.c) || 0) })).filter((x) => x.key && x.c >= 10000);
+      let fresh: Obj[] = [];
+      if (deps.length) await updateDoc("shared", "health", (d) => { const seen = new Set(((d.depSeen || []) as string[])); fresh = deps.filter((x) => !seen.has(x.key)); d.depSeen = [...fresh.map((x) => x.key), ...seen].slice(0, 300); }, true);
+      if (fresh.length) { const sp = await groupSpace(); if (sp) await chatSend(sp, { text: `🔐 *Security deposit${fresh.length > 1 ? "s" : ""} in the Rental Income account:* ${fresh.map((x) => `${x.where} $${(Number(x.c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} (${x.day})`).join(" · ")}\nDeposits belong in Escrow ··8191 — move ${fresh.length > 1 ? "them" : "it"} there so it isn't counted as rent.` }); }
+    } catch (e) { console.error("deposit flags", e); }
+    return json({ ok: true, posted: post });
+  }
+  // a returned payment someone dealt with (fixed the bank details and paid again): it stops showing at the top of every page
+  case "returns.handle": {
+    const id = S(body.returnId); if (!id) throw new Error("Which returned payment?");
+    let hit = false;
+    await updateDoc("shared", "returns", (d) => { ((d.items || []) as Obj[]).forEach((x) => { if (S(x.returnId) === id) { x.handled = { by: who.email, at: new Date().toISOString(), note: S(body.note).slice(0, 300) }; hit = true; } }); });
+    if (!hit) throw new Error("That returned payment isn't on the list");
+    return json({ ok: true });
+  }
   case "payrun.card": {
     if (!(await isOfficeAdmin(who.email))) return json({ error: "Only an office admin can send a pay run" }, 403);
     const key = S(body.runKey); if (!/^run:/.test(key)) throw new Error("No pay run");
