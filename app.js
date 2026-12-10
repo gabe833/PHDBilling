@@ -19517,6 +19517,40 @@ function unpaidAll(side){
   }));
   return out.sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || a.vendor.localeCompare(b.vendor));
 }
+/* Has the owner already paid us for this bill? So nobody fronts PHD's money for a bill the owner hasn't covered.
+   Rental bill: taken out of the owner's rent on a month's payout — collected once that month's rent covered it (a
+   month that ran short and carried the rest to next month hasn't); or invoiced and the invoice paid. Project expense:
+   on an owner invoice that's paid (the project's own invoice packing). PHD's own costs and tenant charges say so. */
+function unpaidCollected(x){
+  try{
+    if(x.kind === "txn"){
+      const p = S.properties.find(y => y.id === x.pid), C = p && ((typeof ALL !== "undefined" && ALL[p.id]) || compute(p)), i = C && C.txn[x.id];
+      const pay = (i && i.pay) || "";
+      if(x.t && x.t.direct) return {k:"yes", label:"Owner paid it directly"};
+      if(pay === "Paid") return {k:"yes", label:"Owner paid the invoice", tip:(i.parts || []).map(z => "Invoice " + z.no).join(", ")};
+      if(pay === "Part paid") return {k:"part", label:"Part paid by owner", tip:(i.parts || []).map(z => `Invoice ${z.no}: ${z.status}`).join(", ")};
+      if(pay === "Invoiced" || pay === "Part invoiced") return {k:"no", label:"Invoiced, not paid yet", tip:(i.parts || []).map(z => `Invoice ${z.no}: ${z.status}`).join(", ")};
+      if(/excluded|back-charge/i.test(pay)) return {k:"na", label:pay};
+      if(pay === "On hold") return {k:"no", label:"On hold — not billed"};
+      return {k:"no", label:"Not invoiced yet"};
+    }
+    const b = x.b; if(!b) return {k:"na", label:"—"};
+    if(b.recover === "phd") return {k:"na", label:"PHD's cost"};
+    if(b.recover === "tenant"){ const it = billTenantItem(b); return it && it.tenantCharge ? {k:"part", label:"Charged to tenant", tip:"On the tenant's MagicDoor ledger — collected when they pay"} : {k:"no", label:"Tenant not charged yet"}; }
+    if(b.recover === "invoice" || (!b.recover && b.invoiceId)){ const v = b.invoiceId && invById(b.invoiceId);
+      return !v ? {k:"no", label:"Not invoiced yet"} : v.status === "paid" ? {k:"yes", label:`Owner paid ${v.no}`} : {k:"no", label:`On ${v.no}, not paid yet`}; }
+    const m = (b.charged && b.charged.month) || (b.deduct && b.deduct.month);
+    if(!m) return {k:"no", label:"Not on an owner payout yet"};
+    const pid = (b.deduct && b.deduct.pid) || b.propertyId, P = pmProp(pid), r = pmRow(m, pid);
+    if(!r || !P) return {k:"no", label:`Set for ${monthShort(m)} — that month isn't started`};
+    const c = pmCalc(r, P), carriedC = (r.adjustments || []).filter(a => a.carryOut).reduce((n, a) => n + cents(a.amount), 0), amtC = cents(b.amount) + billFeeC(b);
+    if(!c.recv) return {k:"no", label:`${monthShort(m)} rent not in yet`};
+    if(carriedC > 0) return carriedC >= amtC ? {k:"no", label:`${monthShort(m)} rent didn't cover it`, tip:`${usd(carriedC)} carried to ${monthShort(monthAdd(m, 1))} — the owner still owes it`}
+      : {k:"part", label:`Mostly covered by ${monthShort(m)} rent`, tip:`${usd(carriedC)} of that month's charges carried to the next month`};
+    if(c.payoutC < 0) return {k:"no", label:`${monthShort(m)} rent didn't cover it`, tip:`The owner owes ${usd(-c.payoutC)} for ${monthLabel(m)}`};
+    return {k:"yes", label:`Taken from ${monthShort(m)} rent`, tip:r.paidOut ? `${monthLabel(m)} payout sent ${fdateS(r.paidOut.date || "")} with this deducted` : `In Rental Income — ${monthLabel(m)}'s payout, with this deducted, isn't sent yet`};
+  }catch(e){ return {k:"na", label:"—"}; }
+}
 function unpaidMarkPaid(x){
   snapshot();
   if(x.kind === "bill"){ const b = billById(x.id); if(b){ b.status = "paid"; b.pay = {method:"Marked paid", date:todayISO(), ref:"", by:billWho(), at:new Date().toISOString()}; billSave(b, false); } }
@@ -19633,9 +19667,11 @@ function pgUnpaid(){
   const sc = ["rent", "proj", "both"].includes(S.ui.upScope) ? S.ui.upScope : (S.ui.mode === "pm" ? "rent" : "proj");
   if(!APV.list && !APV.busy) apvRefresh();
   const all = unpaidAll(sc === "rent" ? "pm" : sc === "proj" ? "projects" : "both").map(x => Object.assign(x, {key:x.kind === "bill" ? x.id : "pj:" + x.pid + ":" + x.id}));
+  all.forEach(x => { x.coll = unpaidCollected(x); });
   all.forEach(x => { x.card = apvFor(x.key); x.waiting = !!x.card || (x.kind === "bill" ? !!(x.b.approval && ["open", "approving"].includes(x.b.approval.status)) && !APV.list : !!(x.t && pjApWaiting(x.t)) && !APV.list); });
-  const G = S.ui.upG || "due", F = ["all", "late", "nickel", "waiting", "ready"].includes(S.ui.upF) ? S.ui.upF : "all";
-  const list = all.filter(x => F === "all" || (F === "late" && x.late) || (F === "nickel" && !x.nickel) || (F === "waiting" && x.waiting) || (F === "ready" && !x.waiting && !x.paying));
+  const G = S.ui.upG || "due", F = ["all", "late", "nickel", "waiting", "ready", "collected", "notcoll"].includes(S.ui.upF) ? S.ui.upF : "all";
+  const list = all.filter(x => F === "all" || (F === "late" && x.late) || (F === "nickel" && !x.nickel) || (F === "waiting" && x.waiting) || (F === "ready" && !x.waiting && !x.paying)
+    || (F === "collected" && x.coll.k === "yes") || (F === "notcoll" && (x.coll.k === "no" || x.coll.k === "part")));
   const late = all.filter(x => x.late), soon = all.filter(x => x.soon), wait = all.filter(x => x.waiting);
   const sel = S.ui.upSel = S.ui.upSel || {}, picked = list.filter(x => sel[x.key] && !x.waiting && !x.paying);
   const nkOn = typeof nickelOn === "function" && nickelOn(), scName = {rent:"rentals", proj:"projects", both:"rentals and projects"}[sc];
@@ -19647,13 +19683,14 @@ function pgUnpaid(){
   hero.innerHTML = [["all", "Still to pay", usd(all.reduce((n, x) => n + x.amountC, 0)), `${all.length} bill${all.length === 1 ? "" : "s"}`, ""],
     ["late", "Past due", usd(late.reduce((n, x) => n + x.amountC, 0)), late.length ? `${late.length} bill${late.length === 1 ? "" : "s"} — pay these first` : "Nothing late", late.length ? "color:var(--red)" : ""],
     ["all", "Due in 7 days", usd(soon.reduce((n, x) => n + x.amountC, 0)), `${soon.length} bill${soon.length === 1 ? "" : "s"}`, soon.length ? "color:var(--gold)" : ""],
-    ["waiting", "Waiting for approval", usd(wait.reduce((n, x) => n + x.amountC, 0)), wait.length ? `${wait.length} bill${wait.length === 1 ? "" : "s"} on cards in Google Chat` : "No cards waiting", ""]]
+    ["waiting", "Waiting for approval", usd(wait.reduce((n, x) => n + x.amountC, 0)), wait.length ? `${wait.length} bill${wait.length === 1 ? "" : "s"} on cards in Google Chat` : "No cards waiting", ""],
+    ["collected", "Owner already paid us", usd(all.filter(x => x.coll.k === "yes").reduce((n, x) => n + x.amountC, 0)), (k => `${k} bill${k === 1 ? "" : "s"} · ${usd(all.filter(x => x.coll.k === "no" || x.coll.k === "part").reduce((n, x) => n + x.amountC, 0))} not collected yet`)(all.filter(x => x.coll.k === "yes").length), "color:var(--green, #2f855a)"]]
     .map(([f, l, n, s2, st]) => `<div class="pf-cell" data-uf2="${f}" style="cursor:pointer"><div class="label">${l}</div><div class="pf-v"${st ? ` style="${st}"` : ""}>${n}</div><div class="pf-note">${s2}</div></div>`).join("");
   v.appendChild(hero);
   hero.querySelectorAll("[data-uf2]").forEach(c => c.onclick = () => { S.ui.upF = c.dataset.uf2; persistUi(); render(); });
   const bar = elm("div", "act-bar");
   bar.innerHTML = `<div class="sc-seg">${[["rent", "Rentals"], ["proj", "Projects"], ["both", "Both"]].map(([k, l]) => `<button data-usc="${k}" class="${sc === k ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="sc-seg">${[["all", "All"], ["ready", "Not sent yet"], ["waiting", "Waiting for approval"], ["late", "Past due"], ["nickel", "Not in Nickel"]].map(([k, l]) => `<button data-uf="${k}" class="${F === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="sc-seg">${[["all", "All"], ["ready", "Not sent yet"], ["waiting", "Waiting for approval"], ["late", "Past due"], ["nickel", "Not in Nickel"], ["collected", "Owner paid us"], ["notcoll", "Owner hasn't paid"]].map(([k, l]) => `<button data-uf="${k}" class="${F === k ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="sc-seg">${[["due", "By due date"], ["vendor", "By vendor"]].map(([k, l]) => `<button data-ug="${k}" class="${G === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
   v.appendChild(bar);
   bar.querySelectorAll("[data-usc]").forEach(b => b.onclick = () => { S.ui.upScope = b.dataset.usc; S.ui.upSel = {}; persistUi(); render(); });
@@ -19682,13 +19719,14 @@ function pgUnpaid(){
       return `<span class="muted" style="font-size:12px">Not sent</span>`;
     };
     card.innerHTML = groups.map(([g, xs]) => `${g ? `<div class="up-g"><b>${esc(g)}</b><span>${xs.length} · ${usd(xs.reduce((n, x) => n + x.amountC, 0))}</span></div>` : ""}
-      <div class="tbl-wrap"><table class="tbl up-tbl"><thead><tr><th>Vendor</th><th>For</th><th>Property</th><th>Due</th><th class="r">Amount</th><th>Approval</th><th></th></tr></thead><tbody>
+      <div class="tbl-wrap"><table class="tbl up-tbl"><thead><tr><th>Vendor</th><th>For</th><th>Property</th><th>Due</th><th class="r">Amount</th><th>Owner paid us?</th><th>Approval</th><th></th></tr></thead><tbody>
       ${xs.map(x => `<tr data-ui="${esc(x.key)}" class="${sel[x.key] && !x.waiting ? "picked" : ""}">
         <td><div class="item-t"><input type="checkbox" class="up-cb" data-usel ${sel[x.key] && !x.waiting && !x.paying ? "checked" : ""} ${x.waiting || x.paying ? "disabled" : ""} aria-label="Pick">${esc(x.vendor)}${x.kind === "bill" && billDupOf(x.b) ? ` <span class="tag gold" title="Same vendor, rental, amount and date as another bill">possible duplicate</span>` : ""}${x.file ? ` <a class="att" href="${esc(x.file)}" target="_blank" rel="noopener" title="Invoice">${icon("clip")}</a>` : ""}</div>${x.note ? `<div class="up-note">${icon("card")} ${esc(x.note)}</div>` : ""}</td>
         <td><div class="item-s" style="margin:0">${esc(x.what || "—")}</div><div class="item-s">${x.date ? "Billed " + esc(fdateS(x.date)) : ""}</div></td>
         <td><span class="item-s" style="display:inline">${esc(x.where)}</span>${sc === "both" ? `<div class="item-s">${x.kind === "bill" ? "Rental" : "Project"}</div>` : ""}</td>
         <td>${x.due ? `<span class="${x.late ? "up-late" : x.soon ? "up-soon" : ""}">${esc(fdateS(x.due))}${x.late ? " · late" : ""}</span>` : `<span class="muted">—</span>`}${x.nickel ? `<div class="item-s">${esc(x.nickel)}</div>` : ""}</td>
         <td class="r num"><b>${usd(x.amountC)}</b></td>
+        <td>${(o => `<span class="tag ${o.k === "yes" ? "green" : o.k === "part" ? "gold" : o.k === "no" ? "red" : "grey"}"${o.tip ? ` title="${esc(o.tip)}"` : ""}>${o.k === "yes" ? "✓ " : ""}${esc(o.label)}</span>${o.tip ? `<div class="item-s">${esc(o.tip)}</div>` : ""}`)(x.coll)}</td>
         <td>${apCell(x)}</td>
         <td class="act up-act">${!x.nickel && !x.paying && nkOn ? `<button class="btn sm" data-unk>Add to Nickel</button>` : ""}<button class="btn sm" data-uo>Open</button>${x.paying ? "" : `<button class="btn sm ghost" data-up>Mark paid</button>`}</td></tr>`).join("")}
       </tbody></table></div>`).join("");
