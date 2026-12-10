@@ -5990,6 +5990,7 @@ function pgPmDeposits(){
     <div class="pf-cell"><div class="label">Collected from future tenants</div><div class="pf-v">${usd(futureC)}</div></div>
     <div class="pf-cell"><div class="label">Former tenants to settle</div><div class="pf-v"${unreturned ? ' style="color:var(--gold)"' : ""}>${unreturned}</div><div class="pf-note">No record of the deposit being returned</div></div>`;
   v.appendChild(tiles);
+  try{ pmDepOpenCard(v); }catch(e){ console.warn("deposit screener", e); }
   const card = elm("div","card"); card.style.marginTop = "16px";
   const t = elm("table","tbl");
   const cellP = (x, withRet) => x && (x.names || x.amount || x.amountText) ? `<div class="item-t" style="font-weight:500">${esc(x.names || "—")}</div><div class="item-s">${x.amount ? usd(cents(x.amount)) : esc(x.amountText || "")}${withRet && x.returned ? " · " + esc(x.returned) : ""}</div>` : `<span class="muted">—</span>`;
@@ -6000,6 +6001,49 @@ function pgPmDeposits(){
     tr.innerHTML = `<td><div class="item-t">${esc(p.name)}</div></td><td>${cellP(d.current)}</td><td>${cellP(d.future)}</td><td>${cellP(d.former, true)}</td><td class="act"><span class="sc-go">›</span></td>`;
     tr.onclick = () => pmDepositSheet(p.id); tb.appendChild(tr); });
   t.appendChild(tb); const w = elm("div","tbl-wrap"); w.appendChild(t); card.appendChild(w); v.appendChild(card);
+}
+/* ---------- deposit screener: security deposits MagicDoor says aren't fully paid ----------
+   Every active lease where MagicDoor's requested deposit is more than what's been paid, from the hourly sync.
+   "Not chasing" hides one (a test lease, a deposit topped up by agreement) with who and why; it comes back if the
+   amount still due changes. Reads MagicDoor only — nothing is charged or changed there. */
+function pmDepOpen(){
+  if(!mdReady()) return {list:[], hidden:[]};
+  const x = mdx(), L = mdLinks(), ign = L.depIgnore || {}, props = {};
+  (S.md.properties || []).forEach(p => props[p.id] = p);
+  const byMd = Object.entries((x && x.byProp) || {});
+  const rows = (S.md.leases || []).filter(l => !l.ended && !l.draft && (Number(l.depositDue) || 0) >= 0.01).map(l => {
+    const hits = byMd.filter(([, mm]) => mm && mm.property && mm.property.id === l.propertyId);
+    const hit = hits.find(([, mm]) => [mm.lease].concat(mm.leases || []).some(z => z && z.id === l.id)) || (hits.length === 1 ? hits[0] : null);
+    const dueC = cents(l.depositDue), ig = ign[l.id];
+    return {l, prop:props[l.propertyId], pid:hit ? hit[0] : "", dueC, reqC:cents(l.depositRequested), paidC:cents(l.depositPaid),
+      tenants:(l.tenants || []).filter(t => !t.movedOut).map(t => String(t.name || "").replace(/\s*-\s*(Unit|Suite)\b.*$/i, "")).join(", "),
+      hidden:!!(ig && cents(ig.dueC) === dueC), ig};
+  }).sort((a, b) => b.dueC - a.dueC);
+  return {list:rows.filter(r => !r.hidden), hidden:rows.filter(r => r.hidden)};
+}
+function pmDepOpenCard(v){
+  if(!mdReady()) return;
+  const {list, hidden} = pmDepOpen(), totC = list.reduce((a, r) => a + r.dueC, 0);
+  const days = iso => iso ? Math.floor((Date.now() - Date.parse(iso)) / 864e5) : null;
+  const c = elm("div", "card"); c.style.marginTop = "16px";
+  c.innerHTML = `<div class="card-h"><h3>Security deposits not fully paid</h3><span class="muted" style="font-size:12.5px">MagicDoor · synced ${esc(mdAgo(S.md.syncedAt))}</span>
+      <span style="margin-left:auto" class="num"><b>${usd(totC)}</b> due on ${list.length} lease${list.length === 1 ? "" : "s"}</span></div>
+    ${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Property</th><th>Tenants</th><th class="r">Requested</th><th class="r">Paid</th><th class="r">Still due</th><th>Lease started</th><th></th></tr></thead><tbody>
+      ${list.map(r => { const d = days(r.l.start), small = r.paidC > 0 && r.dueC <= Math.round(r.paidC * 0.05) + 1;
+        return `<tr><td><div class="item-t">${esc(r.pid ? pmProp(r.pid).name : (r.prop ? r.prop.name : "Not in the console"))}</div><div class="item-s">${esc(r.l.unitName || "")}${r.pid ? "" : " · not linked to a property here"}</div></td>
+        <td>${esc(r.tenants || "—")}</td><td class="r num">${usd(r.reqC)}</td><td class="r num">${usd(r.paidC)}</td>
+        <td class="r num"><b${!r.paidC ? ' style="color:var(--red)"' : ""}>${usd(r.dueC)}</b>${small ? `<div class="item-s">likely the rent increase raising the deposit</div>` : !r.paidC ? `<div class="item-s">nothing paid</div>` : ""}</td>
+        <td class="nw">${r.l.start ? esc(fdateS(r.l.start)) : "—"}${d != null && d > 30 && !r.paidC ? `<div class="item-s" style="color:var(--red)">${d} days ago</div>` : ""}</td>
+        <td class="act nw">${r.pid ? `<button class="btn sm ghost" data-dpo="${esc(r.pid)}">Open</button>` : ""}<button class="btn sm ghost" data-dpi="${esc(r.l.id)}" title="Hide it until the amount due changes">Not chasing</button></td></tr>`; }).join("")}
+      </tbody></table></div>` : `<p style="padding:0 16px 12px">Every active lease's deposit is paid in full in MagicDoor. ✓</p>`}
+    ${hidden.length ? `<p class="muted" style="font-size:12.5px;padding:0 16px 12px">${hidden.length} hidden as not chasing: ${hidden.map(r => `${esc(r.prop ? r.prop.name : "")} ${esc(r.l.unitName || "")} ${usd(r.dueC)}${r.ig && r.ig.why ? ` (${esc(r.ig.why)})` : ""} <a href="#" data-dpu="${esc(r.l.id)}">show again</a>`).join(" · ")}</p>` : ""}`;
+  v.appendChild(c);
+  c.querySelectorAll("[data-dpo]").forEach(b => b.onclick = () => { S.ui.pmPropId = b.dataset.dpo; go("pmProperty"); });
+  c.querySelectorAll("[data-dpi]").forEach(b => b.onclick = () => {
+    const r = list.find(x => x.l.id === b.dataset.dpi); if(!r) return;
+    const why = prompt(`Stop listing ${r.prop ? r.prop.name : ""} ${r.l.unitName || ""} (${usd(r.dueC)} due)? Say why — e.g. "test lease" or "owner agreed no top-up":`, ""); if(why === null) return;
+    snapshot(); const L = mdLinks(); L.depIgnore = Object.assign({}, L.depIgnore || {}, {[r.l.id]:{dueC:r.dueC / 100, why:why.trim().slice(0, 120), by:(typeof Cloud !== "undefined" && Cloud.email) || "", at:new Date().toISOString()}}); commit(); render(); });
+  c.querySelectorAll("[data-dpu]").forEach(a => a.onclick = e => { e.preventDefault(); snapshot(); const L = mdLinks(); const n = Object.assign({}, L.depIgnore || {}); delete n[a.dataset.dpu]; L.depIgnore = n; commit(); render(); });
 }
 function pmDepositSheet(pid){
   const p = pmProp(pid); const d = JSON.parse(JSON.stringify(pmState().deposits[pid] || {propertyId:pid}));
