@@ -8568,7 +8568,8 @@ function pmStatementMailSheet(m){
             <button class="btn primary sm" id="smConn" type="button">Connect</button> <span id="smMsg" class="muted" style="font-size:12.5px;margin-left:8px"></span></div>`
           : `<div class="sm-box">Drafts go to <b>${esc(stmtConn().mailbox || "the statements mailbox")}</b> → Drafts · <a href="#" id="smChange">change</a></div>`}
         ${note ? `<div class="pm-banner">${note}</div>` : ""}
-        ${nSent ? `<div class="muted" style="font-size:12.5px;margin:0 0 8px">${nSent} already sent ${S.ui.smShowSent ? "are shown" : "are hidden"} · <a href="#" id="smSentT">${S.ui.smShowSent ? "hide them" : "show them"}</a>${(k => k ? ` · <a href="#" id="smPortal">put ${k} sent statement${k === 1 ? "" : "s"} in the owners' MagicDoor portal</a>` : "")(cands.filter(x => !x.why && isSent(x) && !(x.done && x.done.portal) && mdx().byProp[x.p.id]).length)}</div>` : ""}
+        ${nSent ? `<div class="muted" style="font-size:12.5px;margin:0 0 8px">${nSent} already sent ${S.ui.smShowSent ? "are shown" : "are hidden"} · <a href="#" id="smSentT">${S.ui.smShowSent ? "hide them" : "show them"}</a></div>` : ""}
+        ${(k => k ? `<div class="sm-box" style="display:flex;align-items:center;gap:10px"><span><b>MagicDoor owner portal:</b> ${k} sent ${monthLabel(m)} statement${k === 1 ? " isn't" : "s aren't"} there yet.</span><button class="btn sm primary" id="smPortal" type="button" style="margin-left:auto">Upload ${k} to MagicDoor</button></div>` : "")(cands.filter(x => !x.why && x.done && x.done.state === "sent" && !x.done.portal && mdx().byProp[x.p.id]).length)}
         <div class="sm-list">${stmtGroups(ready).map(g => {
             // one row per email: statements that go to the same people are one row, with every property listed
             const x = g[0], many = g.length > 1, ids = g.map(y => y.p.id).join(","), can = stmtSameTo(m, x, cands).length > 1, d = g.find(y => y.done) && g.find(y => y.done).done;
