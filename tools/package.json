@@ -1,0 +1,11 @@
+{
+  "name": "phdbilling-tools",
+  "private": true,
+  "type": "module",
+  "description": "Build and check scripts for the console (not deployed). npm --prefix tools install, then npm --prefix tools run check",
+  "scripts": {
+    "engine": "node build-engine.mjs",
+    "check": "node build-engine.mjs --check"
+  },
+  "devDependencies": { "acorn": "^8.12.0", "acorn-walk": "^8.3.0" }
+}

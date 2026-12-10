@@ -970,7 +970,9 @@ async function applyToConsole(snap: Obj) {
   }
   if (!state.pm.properties.length) return { changes: 0, note: "no properties yet" };
   const changes = runApply(state, todayNY());
-  if (!changes && (state.mdLinks as Obj).appliedAt === (links?.data as Obj | undefined)?.appliedAt) return { changes: 0 };
+  // the sync checks its own work (written to shared/health for the console's Sync health page)
+  const health = await selfCheck(before, state);
+  if (!changes && (state.mdLinks as Obj).appliedAt === (links?.data as Obj | undefined)?.appliedAt) { await saveHealth(health, { changes: 0 }); return { changes: 0, health: health.ok }; }
   // what the records look like now
   const after = new Map<string, Obj>();
   state.pm.properties.filter((p) => !p.deleted).forEach((p) => after.set("pm_property/" + p.id, p));
@@ -999,7 +1001,63 @@ async function applyToConsole(snap: Obj) {
   const queue = [...ops];
   const worker = async () => { while (queue.length) { const op = queue.shift()!; const k = await op(); tally[k] = (tally[k] || 0) + 1; } };
   await Promise.all([worker(), worker(), worker(), worker()]);
-  return { changes, ...tally };
+  await saveHealth(health, { changes, ...tally });
+  return { changes, ...tally, health: health.ok };
+}
+
+/* ---------- the sync checks its own work ----------
+   1. A locked row or a closed month keeps its figures: only MagicDoor's own statement total (mdNet) may move. Anything
+      else the update code wants to change there is put back before saving, and listed.
+   2. Run the update code a second time on its own result: a correct sync has nothing left to change. A row that changes
+      again would flip back and forth every sync (1 Carriage Ln E, Dec 2026).
+   3. Known answers someone confirmed (private_settings "selftests": {rows:[{key, field, eq, note}]}) must still hold. */
+const LOCK_FREE = new Set(["mdNet", "md", "updatedAt", "updatedBy", "mdStmtAt"]);
+async function selfCheck(before: Map<string, Doc>, state: Obj & { pm: { rows: Record<string, Obj>; meta: Record<string, Obj> } }) {
+  const out: Obj = { at: new Date().toISOString(), ok: true, locked: [] as Obj[], unstable: [] as Obj[], golden: [] as Obj[], goldenOk: 0 };
+  const label = (k: string) => { const pid = k.split("|")[1], p = ((state.pm as Obj).properties as Obj[]).find((x) => x.id === pid); return `${p ? S(p.name) : pid} · ${k.split("|")[0]}`; };
+  // 1) locked rows: put back anything but mdNet
+  for (const [k, r] of Object.entries(state.pm.rows)) {
+    const old = before.get("pm_row/" + k)?.data as Obj | undefined;
+    if (!old) continue;
+    const closed = !!(before.get("pm_meta/" + S(old.month))?.data as Obj | undefined)?.closed;
+    if (!old.locked && !closed) continue;
+    const moved = [...new Set([...Object.keys(old), ...Object.keys(r)])].filter((f) => !LOCK_FREE.has(f) && JSON.stringify(old[f]) !== JSON.stringify(r[f]));
+    if (!moved.length) continue;
+    (out.locked as Obj[]).push({ key: k, what: label(k), fields: moved.slice(0, 8) });
+    for (const f of moved) { if (f in old) r[f] = structuredClone(old[f]); else delete r[f]; }
+  }
+  // 2) a second run on the result changes nothing
+  try {
+    const again = structuredClone(state) as Obj & { pm: { rows: Record<string, Obj> } };
+    const n2 = runApply(again, todayNY());
+    if (n2) for (const [k, r] of Object.entries(again.pm.rows)) {
+      const a = state.pm.rows[k]; if (!a) continue;
+      const moved = [...new Set([...Object.keys(a), ...Object.keys(r)])].filter((f) => !["updatedAt", "updatedBy", "md"].includes(f) && JSON.stringify(a[f]) !== JSON.stringify(r[f]));
+      if (moved.length) (out.unstable as Obj[]).push({ key: k, what: label(k), fields: moved.slice(0, 6).map((f) => ({ f, first: a[f] ?? null, second: r[f] ?? null })) });
+    }
+  } catch (e) { (out.unstable as Obj[]).push({ key: "", what: "second run failed", error: S((e as Error).message).slice(0, 200) }); }
+  // 3) known answers
+  try {
+    const r = await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/private_settings?select=value&key=eq.selftests", { headers: srvHeaders() });
+    const v = ((await r.json()) as Obj[])[0]?.value; const cfg = (typeof v === "string" ? JSON.parse(v) : v) as Obj | undefined;
+    for (const t of ((cfg?.rows || []) as Obj[])) {
+      const row = state.pm.rows[S(t.key)], got = row ? row[S(t.field)] : undefined;
+      const pass = row != null && Math.round(Number(got) * 100) === Math.round(Number(t.eq) * 100);
+      if (pass) out.goldenOk = (out.goldenOk as number) + 1; else (out.golden as Obj[]).push({ key: t.key, what: label(S(t.key)), field: t.field, want: t.eq, got: got ?? null, note: t.note || "" });
+    }
+  } catch { /* no known answers set */ }
+  out.ok = !(out.locked as Obj[]).length && !(out.unstable as Obj[]).length && !(out.golden as Obj[]).length;
+  return out;
+}
+async function saveHealth(health: Obj, result: Obj) {
+  try {
+    const cur = await rest("docs?select=data,version&kind=eq.shared&id=eq.health", { headers: srvHeaders() }).then((r) => r.json()) as { data: Obj; version: number }[];
+    const prev = (cur[0]?.data || {}) as Obj, md = { ...health, result, engine: "app.js" } as Obj;
+    const hist = ([] as Obj[]).concat((prev.mdHistory || []) as never).slice(0, 47);
+    const data = { ...prev, md, mdHistory: [{ at: health.at, ok: health.ok, changes: result.changes, locked: (health.locked as Obj[]).length, unstable: (health.unstable as Obj[]).length, golden: (health.golden as Obj[]).length }, ...hist] };
+    if (cur.length) await rest(`docs?kind=eq.shared&id=eq.health&version=eq.${cur[0].version}`, { method: "PATCH", headers: srvHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ data }) });
+    else await rest("docs", { method: "POST", headers: srvHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ kind: "shared", id: "health", data }) });
+  } catch { /* the sync's own result stands */ }
 }
 
 // ---------- field-name reports (types only, never values) ----------

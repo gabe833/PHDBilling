@@ -5278,6 +5278,7 @@ function pmStartMonth(m, quiet){
 }
 /* the first person to open the console in a new month starts it, so nobody has to remember */
 function pmAutoStart(){
+  if(buildStale()) return false;                  // an outdated console saves nothing on its own; it reloads when idle
   const m = thisMonth(), P2 = pmState();
   try{ if(S.ui.mode === "pm" && (!NKBAL.at || Date.now() - NKBAL.at > 600000) && !NKBAL.busy && typeof payCall === "function"){ NKBAL.at = Date.now(); setTimeout(() => poBalLoad(true), 4000); } }catch(e){}
   if(typeof mdReady === "function" && mdReady() && S.ui._mdLinked !== S.md.syncedAt){ S.ui._mdLinked = S.md.syncedAt; try{ mdLinkBills(); }catch(e){ console.warn("mdLinkBills", e); } }
@@ -14538,6 +14539,11 @@ Cloud.writeOne = async function(op, prev){
   }
   const patch = op.del ? {deleted:true} : {data:op.data, deleted:false};
   const {data, error} = await Cloud.sb.from("docs").update(patch).eq("kind", kind).eq("id", id).eq("version", prev.version).select("version");
+  // the database refuses changes to a locked row or a closed month: put the saved copy back and carry on with the rest
+  if(error && /LOCKED:/.test(String(error.message || ""))){
+    toast(String(error.message).replace(/^.*?LOCKED:\s*/, "") + " — your change was put back. Unlock it first if it really needs to change.");
+    return Cloud.conflict(kind, id);
+  }
   if(error) throw error;
   if(!data.length) return Cloud.conflict(kind, id, op, prev);
   Cloud.synced.set(op.key, {json:op.del ? prev.json : op.json, version:data[0].version, deleted:!!op.del});
@@ -14699,17 +14705,19 @@ let CLOUD_WHERE = "";
 async function cloudTrack(){
   if(!Cloud.pres) return;
   const w = cloudWhere(); CLOUD_WHERE = w.key;
-  try{ await Cloud.pres.track({email:Cloud.email, name:Cloud.name, at:Date.now(), tab:CLOUD_TAB, since:CLOUD_SINCE, where:w.key, label:w.label, moved:Date.now()}); }catch(e){}
+  try{ await Cloud.pres.track({email:Cloud.email, name:Cloud.name, at:Date.now(), tab:CLOUD_TAB, since:CLOUD_SINCE, where:w.key, label:w.label, moved:Date.now(), stale:buildStale()}); }catch(e){}
 }
 // one browser does the office's automatic jobs: the tab open longest (only tabs running this version take part)
 function cloudLeader(){
   if(typeof Cloud === "undefined" || !Cloud.ready || !Cloud.pres) return true;
-  const c = Cloud.tabs.filter(x => x.tab && x.since);
+  // a tab running an older console than the one published never does the office's jobs (it would save old answers)
+  const c = Cloud.tabs.filter(x => x.tab && x.since && !x.stale);
   if(!c.length) return true;
   c.sort((a, b) => a.since - b.since || String(a.tab).localeCompare(String(b.tab)));
   return c[0].tab === CLOUD_TAB;
 }
-const cloudChores = () => typeof Cloud === "undefined" || !Cloud.sb || (!!Cloud.email && (!Cloud.ready || cloudLeader()));
+function buildStale(){ try{ return !!BUILD.stale; }catch(e){ return false; } }
+const cloudChores = () => !buildStale() && (typeof Cloud === "undefined" || !Cloud.sb || (!!Cloud.email && (!Cloud.ready || cloudLeader())));
 // "Peter is on this too"
 function cloudHere(){
   document.querySelectorAll(".co-here").forEach(x => x.remove());
@@ -14732,7 +14740,7 @@ async function buildCheck(){
   BUILD.last = Date.now();
   const t = await buildTag(); if(!t) return;
   if(!BUILD.tag){ BUILD.tag = t; return; }
-  if(t !== BUILD.tag) BUILD.stale = true;
+  if(t !== BUILD.tag && !BUILD.stale){ BUILD.stale = true; try{ cloudTrack(); }catch(e){} }   // tell the other tabs: this one stops doing the office's jobs
   if(BUILD.stale) buildReload();
 }
 function buildSafe(){
