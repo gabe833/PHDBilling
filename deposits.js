@@ -205,6 +205,7 @@ function pgDeposits(){
   if(tab === "transfers") return dTransfers(v, all);
   if(tab === "escrow") return dEscrow(v, all, T, rc, bb);
 
+  try{ if(typeof pmDepOpenCard === "function") pmDepOpenCard(v); }catch(e){ console.error("deposits not fully paid:", e); }   // app.js: what MagicDoor says is still owed
   try{ dMdCard(v); }catch(e){ console.error("deposits MagicDoor check:", e); }
   const F = ui.dpF || "held", q = String(ui.dpQ || "").toLowerCase();
   const filt = {held:["Held now", x => x.held > 0], attn:["Needs a look", x => x.issues.length], move:["Move-outs", x => x.r.stage === "moveout"], fut:["Future tenants", x => x.r.stage === "future"], settled:["Settled", x => x.r.stage === "settled"], all:["All", () => true]};
