@@ -8722,6 +8722,9 @@ function stmtEmailSheet(m, pid){
   sh.innerHTML = `<div class="sheet-h"><div><h3>${grp ? `Owner statements · ${xs.length} properties, one email` : `Owner statement · ${esc(x.p.name)}`}</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${grp ? esc(stmtJoin(xs.map(y => y.p.name))) + " · " : ""}${monthLabel(m)} · from ${esc(conn.mailbox || "pm@phdproperties.realestate")}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
     <div class="sheet-b">
       ${rec ? `<div class="pm-banner" style="background:var(--panel-2)">${rec.state === "sent" ? `Sent ${esc(fdateS(String(rec.sentAt || rec.at).slice(0, 10)))} to ${esc(rec.to)}${rec.fromConsole ? " from here, with the PDFs below." : ` from pm@'s Gmail, not from here — so the console can't tell whether the statement PDF${xs.length > 1 ? "s were" : " was"} attached. To be sure the owner has ${xs.length > 1 ? "them" : "it"}, send from here.`}` : `A draft is waiting in Gmail (made ${esc(fdateS(String(rec.at).slice(0, 10)))}). Sending from here makes a fresh email with what's below.`}</div>` : ""}
+      ${(() => { const sent = xs.filter(y => y.done && y.done.state === "sent"), linked = sent.filter(y => mdx().byProp[y.p.id]); if(!linked.length) return "";
+        const inP = linked.filter(y => y.done.portal), outP = linked.filter(y => !y.done.portal);
+        return `<div class="sm-box" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span><b>MagicDoor owner portal:</b> ${outP.length ? `${inP.length ? `${inP.length} of ${linked.length} there · ` : ""}${outP.length === 1 && linked.length === 1 ? "not there yet" : `${outP.length} not there yet`}` : `there since ${esc(fdateS(String(linked[0].done.portal.at).slice(0, 10)))}`}. Sending from here puts ${xs.length > 1 ? "them" : "it"} there too.</span>${outP.length ? `<button class="btn sm" id="sePortal" type="button" style="margin-left:auto">Upload ${outP.length > 1 ? outP.length + " " : ""}to MagicDoor</button>` : ""}</div>`; })()}
       ${x.why ? `<div class="pm-banner">${esc(x.why)}</div>` : ""}
       <div class="f2"><div class="fld"><span>To</span><div class="se-addrs" id="seToBox"></div><input type="hidden" id="seTo" value="${esc(c.to)}"></div><div class="fld"><span>Cc</span><div class="se-addrs" id="seCcBox"></div><input type="hidden" id="seCc" value="${esc(c.cc)}"></div></div>
       <label class="ps-chk" style="margin:0 0 10px"><input type="checkbox" id="seUpd" ${/^Updated/i.test(c.subject) ? "checked" : ""}> This replaces a statement already sent — mark it as an update</label>
@@ -8801,6 +8804,11 @@ function stmtEmailSheet(m, pid){
     }catch(e){ toast(e.message); b.disabled = false; b.textContent = send ? "Send from pm@" : "Save draft"; }
   };
   $("#seSend").onclick = () => go(true); $("#seDraft").onclick = () => go(false);
+  { const pb = $("#sePortal"); if(pb) pb.onclick = async () => {
+      const ids = xs.filter(y => y.done && y.done.state === "sent" && !y.done.portal && mdx().byProp[y.p.id]).map(y => y.p.id);
+      if(!ids.length || !confirm(`Upload the ${monthLabel(m)} statement${ids.length === 1 ? "" : "s"} as sent to MagicDoor, shared with the owner so ${ids.length === 1 ? "it shows" : "they show"} in the owner portal?\n\nThe PDF is made from the numbers as they are now. A file already there with the same name is skipped.`)) return;
+      pb.disabled = true; pb.textContent = "Uploading…";
+      const o = await stmtToPortal(m, ids); toast(stmtPortalMsg(o) || "Nothing to upload", true); stmtEmailSheet(m, pid); }; }
 }
 
 /* ---------- statement lines: say what the money was for ----------
