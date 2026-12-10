@@ -8422,6 +8422,34 @@ function pmStatementPdfHTML(m, pid, opts){
 </body></html>`;
 }
 
+/* Sent statements into each owner's MagicDoor portal: the same PDF goes on the MagicDoor property, shared with the owner.
+   MagicDoor skips a name it already has, so nothing is uploaded twice; a statement sent again after an update goes up
+   as "(Updated <date>)". Only statements that were actually sent. */
+async function stmtToPortal(m, pids, opts){
+  opts = opts || {};
+  const x = mdx(), D = stmtDrafted(m), out = {done:[], skipped:[], failed:[]};
+  if(!(typeof Cloud !== "undefined" && Cloud.ready)) return out;
+  for(const pid of pids){
+    const p = pmProp(pid), d = D[pid], md = x.byProp[pid];
+    if(!p || !d || d.state !== "sent"){ out.skipped.push({pid, why:"not sent"}); continue; }
+    if(!md || !md.property || !md.property.id){ out.skipped.push({pid, why:"not linked to MagicDoor"}); continue; }
+    const again = opts.updated && opts.updated[pid];
+    if(d.portal && !again){ out.skipped.push({pid, why:"already in the portal"}); continue; }
+    const base = stmtFileName(p, m), name = again ? base.replace(/\.pdf$/i, ` (Updated ${fdateS(todayISO())}).pdf`) : base;
+    try{
+      const b64 = await pdfRender(pmStatementPdfHTML(m, pid, {}), name, "base64");
+      if(!b64) throw new Error("couldn't make the PDF");
+      const r = await mdFn({mode:"stmtUpload", confirm:true, propertyId:md.property.id, fileName:name, pdf:b64, description:`Owner statement · ${p.name} · ${monthLabel(m)}`, consoleRef:{pid, month:m}});
+      out.done.push({pid, r});
+      snapshot(); const D2 = stmtDrafted(m); if(D2[pid]) D2[pid].portal = {id:r.id || "", name:r.fileName || name, at:new Date().toISOString(), already:!!r.already, owner:r.ownerCanSee !== false}; commit();
+    }catch(e){ out.failed.push({pid, error:e.message}); }
+  }
+  return out;
+}
+function stmtPortalMsg(o){
+  const n = o.done.length, f = o.failed.length;
+  return (n ? `${n} statement${n === 1 ? "" : "s"} in the owners' MagicDoor portal.` : "") + (f ? ` ${f} couldn't go to MagicDoor: ${o.failed[0].error}` : "");
+}
 /* Make the drafts, ten at a time (Apps Script has a 6-minute limit per call). */
 async function stmtMakeDrafts(m, list, opts){
   opts = opts || {};
@@ -8466,6 +8494,8 @@ async function stmtMakeDrafts(m, list, opts){
       else if(r.ok && need > 1 && r.pdfs == null) r.check = `open the draft and check all ${need} statement PDFs are attached`;
       groups[i + gi].forEach(x => r.ok ? done.push({x, r, with:groups[i + gi].length}) : failed.push({x, error:r.error || "failed"})); });
   }
+  const before = stmtDrafted(m), updated = {};
+  done.forEach(({x, r}) => { if(r.sent && before[x.p.id] && before[x.p.id].state === "sent" && before[x.p.id].portal) updated[x.p.id] = true; });
   if(done.length){
     snapshot();
     const D = stmtDrafted(m), by = (typeof Cloud !== "undefined" && Cloud.email) || "";
@@ -8473,7 +8503,13 @@ async function stmtMakeDrafts(m, list, opts){
       : {at:new Date().toISOString(), to:stmtCompose(m, x).to, by, from:r.from || "", draftId:r.draftId || "", threadId:r.threadId || "", state:"draft"});
     commit();
   }
-  return {done, failed};
+  // sent ones go into the owner's MagicDoor portal too (kept from before: what's already there)
+  let portal = null;
+  if(opts.send && done.some(d => d.r.sent)){
+    const keep = stmtDrafted(m); done.forEach(({x}) => { const was = before[x.p.id]; if(was && was.portal && keep[x.p.id] && !keep[x.p.id].portal) keep[x.p.id].portal = was.portal; });
+    try{ portal = await stmtToPortal(m, done.filter(d => d.r.sent).map(d => d.x.p.id), {updated}); }catch(e){ portal = {done:[], skipped:[], failed:[{error:e.message}]}; }
+  }
+  return {done, failed, portal};
 }
 
 // ask pm@'s Gmail where each statement email stands; deleted drafts are forgotten so they can be made again
@@ -8532,7 +8568,7 @@ function pmStatementMailSheet(m){
             <button class="btn primary sm" id="smConn" type="button">Connect</button> <span id="smMsg" class="muted" style="font-size:12.5px;margin-left:8px"></span></div>`
           : `<div class="sm-box">Drafts go to <b>${esc(stmtConn().mailbox || "the statements mailbox")}</b> → Drafts · <a href="#" id="smChange">change</a></div>`}
         ${note ? `<div class="pm-banner">${note}</div>` : ""}
-        ${nSent ? `<div class="muted" style="font-size:12.5px;margin:0 0 8px">${nSent} already sent ${S.ui.smShowSent ? "are shown" : "are hidden"} · <a href="#" id="smSentT">${S.ui.smShowSent ? "hide them" : "show them"}</a></div>` : ""}
+        ${nSent ? `<div class="muted" style="font-size:12.5px;margin:0 0 8px">${nSent} already sent ${S.ui.smShowSent ? "are shown" : "are hidden"} · <a href="#" id="smSentT">${S.ui.smShowSent ? "hide them" : "show them"}</a>${(k => k ? ` · <a href="#" id="smPortal">put ${k} sent statement${k === 1 ? "" : "s"} in the owners' MagicDoor portal</a>` : "")(cands.filter(x => !x.why && isSent(x) && !(x.done && x.done.portal) && mdx().byProp[x.p.id]).length)}</div>` : ""}
         <div class="sm-list">${stmtGroups(ready).map(g => {
             // one row per email: statements that go to the same people are one row, with every property listed
             const x = g[0], many = g.length > 1, ids = g.map(y => y.p.id).join(","), can = stmtSameTo(m, x, cands).length > 1, d = g.find(y => y.done) && g.find(y => y.done).done;
@@ -8554,6 +8590,12 @@ function pmStatementMailSheet(m){
     $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
     $("#smMonth").onchange = e => pmStatementMailSheet(e.target.value);
     { const t = $("#smSentT"); if(t) t.onclick = e => { e.preventDefault(); S.ui.smShowSent = !S.ui.smShowSent; persistUi(); draw(); }; }
+    { const t = $("#smPortal"); if(t) t.onclick = async e => { e.preventDefault();
+        const ids = cands.filter(x => !x.why && x.done && x.done.state === "sent" && !x.done.portal && mdx().byProp[x.p.id]).map(x => x.p.id);
+        if(!ids.length || !confirm(`Upload ${ids.length} sent ${monthLabel(m)} statement${ids.length === 1 ? "" : "s"} to MagicDoor, shared with each owner so they show in the owner portal?\n\nOne PDF per property, the same statement that was emailed. A file already there with the same name is skipped.`)) return;
+        draw("Uploading to MagicDoor…");
+        const o = await stmtToPortal(m, ids); cands = stmtCandidates(m).map(x => Object.assign(x, {first:x.first}));
+        draw(null, esc(stmtPortalMsg(o) || "Nothing to upload")); }; }
     sh.querySelectorAll("[data-rev]").forEach(b => b.onclick = () => { const xs = b.dataset.rev.split(",").map(id => cands.find(c => c.p.id === id)).filter(Boolean); const rv = stmtReview(m, xs); stmtSetReview(m, xs, !(rv && !rv.stale)); draw(); });
     sh.querySelectorAll("[data-sg]").forEach(i => i.onchange = () => { i.dataset.sg.split(",").forEach(id => sel[id] = i.checked); draw(); });
     sh.querySelectorAll("[data-fn]").forEach(i => {
@@ -8605,13 +8647,13 @@ function pmStatementMailSheet(m){
       } else if(send && !confirm(`Send ${list.length} owner statement${list.length === 1 ? "" : "s"} in ${gs.length} email${gs.length === 1 ? "" : "s"} now from ${(stmtConn() || {}).mailbox || "pm@"}?\n\nAll of them are marked reviewed. Each goes to its owner with the statement PDF attached.`)) return;
       draw(send ? "Sending…" : "Creating drafts…");
       try{
-        const {done, failed} = await stmtMakeDrafts(m, list, {send, progress:(i, t) => { const b = $(send ? "#smSend" : "#smGo"); if(b) b.textContent = `${send ? "Sending" : "Creating"} ${i + 1}–${Math.min(i + 10, t)} of ${t}…`; }});
+        const {done, failed, portal} = await stmtMakeDrafts(m, list, {send, progress:(i, t) => { const b = $(send ? "#smSend" : "#smGo"); if(b) b.textContent = `${send ? "Sending" : "Creating"} ${i + 1}–${Math.min(i + 10, t)} of ${t}…`; }});
         cands = stmtCandidates(m).map(x => Object.assign(x, {first:(list.find(l => l.p.id === x.p.id) || x).first})); sel = {};
         failed.forEach(f => sel[f.x.p.id] = true);
         const fe = failed.length && /unknown action/i.test(failed[0].error) ? "Update the pm@ script to the new version (apps-script/Statements.gs) to send from the console." : failed.length ? failed[0].error : "";
         const upd = (done.some(d => d.r.note) ? " Invoices weren't attached — update the pm@ script (apps-script/Statements.gs) and deploy a new version." : "")
           + (done.some(d => d.r.check) ? ` Owners with several properties: ${[...new Set(done.filter(d => d.r.check).map(d => d.r.check))].join("; ")} (update the pm@ script to v5 and it checks this itself).` : "");
-        draw(null, `${done.length ? (send ? `${done.length} sent from ${esc((done[0].r.from) || "pm@")}.` : `${done.length} draft${done.length === 1 ? "" : "s"} waiting in Gmail${done[0] && done[0].r.from ? " — " + esc(done[0].r.from) + " → Drafts" : ""}.`) : ""}${failed.length ? ` ${failed.length} didn't go: ${esc(fe)}` : ""}${upd}`);
+        draw(null, `${done.length ? (send ? `${done.length} sent from ${esc((done[0].r.from) || "pm@")}.` : `${done.length} draft${done.length === 1 ? "" : "s"} waiting in Gmail${done[0] && done[0].r.from ? " — " + esc(done[0].r.from) + " → Drafts" : ""}.`) : ""}${failed.length ? ` ${failed.length} didn't go: ${esc(fe)}` : ""}${upd}${portal ? " " + esc(stmtPortalMsg(portal)) : ""}`);
         toast(done.length ? (send ? `${done.length} statement${done.length === 1 ? "" : "s"} sent` : `${done.length} Gmail draft${done.length === 1 ? "" : "s"} created`) : "Nothing was sent", true);
       }catch(e){ draw(null, esc(e.message)); }
     };
@@ -8751,10 +8793,10 @@ function stmtEmailSheet(m, pid){
     const b = $(send ? "#seSend" : "#seDraft"); b.disabled = true; b.textContent = send ? "Sending…" : "Saving…";
     try{
       const items = grp ? xs : [Object.assign({}, x, {to:to.join(",")})];
-      const {done, failed} = await stmtMakeDrafts(m, items, {send, attach:!!($("#seAttach") && $("#seAttach").checked)});
+      const {done, failed, portal} = await stmtMakeDrafts(m, items, {send, attach:!!($("#seAttach") && $("#seAttach").checked)});
       if(done.length && done[0].r.note) toast("Sent without the invoices — update the pm@ script to attach them");
       if(failed.length) throw new Error(/unknown action/i.test(failed[0].error) ? "Update the pm@ script to the new version (apps-script/Statements.gs) to send from the console." : failed[0].error);
-      toast(send ? `Sent to ${to.join(", ")}` : "Draft saved in pm@'s Gmail"); pmStatementMailSheet(m);
+      toast(send ? `Sent to ${to.join(", ")}${portal && (portal.done.length || portal.failed.length) ? " · " + stmtPortalMsg(portal) : ""}` : "Draft saved in pm@'s Gmail"); pmStatementMailSheet(m);
     }catch(e){ toast(e.message); b.disabled = false; b.textContent = send ? "Send from pm@" : "Save draft"; }
   };
   $("#seSend").onclick = () => go(true); $("#seDraft").onclick = () => go(false);

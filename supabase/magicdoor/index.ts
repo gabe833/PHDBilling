@@ -289,6 +289,44 @@ async function chargeAdd(body: Obj, who: string) {
   } catch { /* the charge is made either way */ }
   return { ok: true, id, leaseId, amount, date, account: S(acct.name) };
 }
+// ---------- owner statements into the owner portal (api-docs.magicdoor.com → File attachments → Upload an attachment directly) ----------
+// The console's statement PDF goes on the MagicDoor property, shared with the owner, so it shows in the owner portal.
+// Only a person on the team list, confirmed; a file with the same name already on the property is never uploaded twice.
+// Internal files are untouched: this only adds. Written to the activity log.
+async function stmtUpload(body: Obj, who: string) {
+  if (body.confirm !== true) throw new Error("Confirm the upload first");
+  const propertyId = S(body.propertyId);
+  if (!/^\d+$/.test(propertyId)) throw new Error("No MagicDoor property for this rental");
+  const fileName = S(body.fileName).replace(/[\\/:*?"<>|%]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 150);
+  if (!/^Owner Statements? - .+\.pdf$/i.test(fileName)) throw new Error("Only owner statement PDFs can be uploaded here");
+  let bytes: Uint8Array;
+  try { bytes = Uint8Array.from(atob(S(body.pdf)), (c) => c.charCodeAt(0)); } catch { throw new Error("The statement PDF didn't come through"); }
+  if (bytes.length < 500 || bytes.length > 5 * 1024 * 1024) throw new Error("The statement PDF is empty or over 5 MB");
+  if (String.fromCharCode(...bytes.slice(0, 4)) !== "%PDF") throw new Error("That isn't a PDF");
+  const t = await mdWriteToken();
+  const path = `${API}/company-app/file-attachments/property/${propertyId}`;   // documented: GET and POST …/company-app/file-attachments/{entityType}/{entityId}
+  // already on the property under this name: don't add it again
+  const lr = await fetch(path, { headers: { Authorization: "Bearer " + t, Accept: "application/json" }, signal: AbortSignal.timeout(30000) });
+  if (lr.ok) {
+    const list = await lr.json().catch(() => []);
+    const hit = Array.isArray(list) ? (list as Obj[]).find((a) => S(a.fileName || (a.file as Obj)?.name).toLowerCase() === fileName.toLowerCase()) : null;
+    if (hit) return { ok: true, already: true, id: S(hit.id), fileName, shared: [].concat((hit.shareTypes || []) as never) };
+  } else if (lr.status === 401 || lr.status === 403) throw new Error("MagicDoor's key isn't allowed to read or add property files");
+  const fd = new FormData();
+  fd.append("file", new Blob([bytes], { type: "application/pdf" }), fileName);
+  fd.append("description", S(body.description).replace(/\s+/g, " ").trim().slice(0, 300) || "Owner statement from PHD Property Management");
+  fd.append("shareTypes", "owner");
+  const r = await fetch(path, { method: "POST", headers: { Authorization: "Bearer " + t, Accept: "application/json" }, body: fd, signal: AbortSignal.timeout(60000) });
+  const txt = await r.text(); let j: Obj = {}; try { j = JSON.parse(txt); } catch { /* not JSON */ }
+  if (!r.ok) throw new Error(`MagicDoor didn't take the statement (${r.status}): ${S(j.title || j.message || txt).slice(0, 300)}`);
+  const id = S(j.id), shared = [].concat((j.shareTypes || []) as never) as string[];
+  try {
+    const srv = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+    await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/audit_log", { method: "POST", headers: { apikey: srv, Authorization: "Bearer " + srv, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ actor: who || "console", kind: "md_stmt_file", doc_id: id || propertyId, action: "create", data: { propertyId, fileName, size: bytes.length, shared, console: body.consoleRef || null } }) });
+  } catch { /* uploaded either way */ }
+  return { ok: true, id, fileName, shared, ownerCanSee: shared.some((x) => S(x).toLowerCase() === "owner") };
+}
 const ACCOUNTING = "https://accounting.magicdoor.com/company-portal";   // owner statements and other reports live here
 
 /* ---------- write-back: keep MagicDoor's books in step with what the console paid (api-docs.magicdoor.com) ----------
@@ -1140,6 +1178,7 @@ Deno.serve(async (req) => {
     if (mode === "billPreview") return json(await billPreview(body));
     if (mode === "billAdd") return json(await billAdd(body, await whoAmI(req)));
     if (mode === "chargeAdd") return json(await chargeAdd(body, await whoAmI(req)));
+    if (mode === "stmtUpload") return json(await stmtUpload(body, await whoAmI(req)));
     if (mode === "distRecord") return json(await distRecord(body, await whoAmI(req)));
     if (mode === "billSettle") return json(await billSettle(body, await whoAmI(req)));
     if (mode === "billDelete") return json(await billDelete(body, await whoAmI(req)));
