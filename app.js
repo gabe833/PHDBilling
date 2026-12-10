@@ -8432,7 +8432,7 @@ async function stmtMakeDrafts(m, list, opts){
   // connected) — only v5 counts the statements before making the email and refuses an incomplete one
   let ver = Number((stmtConn() || {}).version) || 0;
   if(groups.some(g => g.length > 1)){
-    try{ const j = await stmtCall({action:"ping"}); ver = Number(j.version) || 0; const c0 = stmtConn(); if(c0 && Number(c0.version || 0) !== ver) setStmtConn(Object.assign({}, c0, {version:ver})); }catch(e){}
+    try{ const j = await stmtCall({action:"ping"}, true); ver = Number(j.version) || 0; const c0 = stmtConn(); if(c0 && Number(c0.version || 0) !== ver) setStmtConn(Object.assign({}, c0, {version:ver})); }catch(e){}
     if(opts.send && ver < 5) throw new Error("Before sending an owner several statements in one email, update the pm@ script: paste apps-script/Statements.gs into pm@'s Apps Script, then Deploy → Manage deployments → edit → New version. It checks every statement is attached before anything goes out. (November: one PDF went out where six belonged.)");
   }
   const v2 = ver >= 2;
