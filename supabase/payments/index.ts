@@ -3193,6 +3193,9 @@ async function handle(req: Request): Promise<Response> {
       default: return json({ error: "Unknown mode" }, 400);
     }
   } catch (e) {
-    return json({ error: String((e as Error).message || e), docs: [...C().touched] }, 200);
+    const msg = String((e as Error).message || e);
+    // a person's own mistake ("Pick the account…") isn't an error to chase; anything else is kept for Sync health
+    if (!/^(Pick|Missing|Only|You're not|Which|No |That |Confirm|Say )/.test(msg)) later(rest("app_errors", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ source: "payments", message: msg.slice(0, 400), detail: S(((e as Error).stack || "").split("\n").slice(0, 3).join(" | ")).slice(0, 600) }) }).catch(() => {}));
+    return json({ error: msg, docs: [...C().touched] }, 200);
   }
 }

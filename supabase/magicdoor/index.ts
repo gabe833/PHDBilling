@@ -1263,6 +1263,8 @@ Deno.serve(async (req) => {
     if (mode === "companyBillAdd") return json(await companyBillAdd(body, await whoAmI(req)));
     return json({ error: "Unknown mode" }, 400);
   } catch (e) {
-    return json({ error: String((e as Error).message || e) }, 502);
+    const msg = String((e as Error).message || e);
+    try { await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/app_errors", { method: "POST", headers: srvHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ source: "magicdoor", message: scrub(msg).slice(0, 400), detail: S(((e as Error).stack || "").split("\n").slice(0, 3).join(" | ")).slice(0, 600) }) }); } catch { /* the answer still goes back */ }
+    return json({ error: msg }, 502);
   }
 });

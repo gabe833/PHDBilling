@@ -6323,7 +6323,7 @@ function pmStatementHTML(m, ids, groupsList){
           ${items.map(it => { const L = stmtLine(it); return `<tr><td class="dt">${it.date ? docShort(it.date) : ""}</td><td>${esc(L.title)}${L.detail ? `<br><span class="sub">${esc(L.detail)}</span>` : ""}</td><td class="vn">${esc(it.vendor || "")}</td><td class="r">−${usd(cents(it.amount))}</td></tr>`; }).join("")}
           ${!items.length && c.repairsC ? `<tr><td class="dt">${dd(D.admin)}</td><td>Repairs</td><td class="vn"></td><td class="r">−${usd(c.repairsC)}</td></tr>` : ""}
           ${c.otherC ? `<tr><td class="dt">${dd(D.other)}</td><td>Other income</td><td class="vn"></td><td class="r">${usd(c.otherC)}</td></tr>` : ""}
-          ${(row.adjustments || []).filter(a => !a.recov).map(a => `<tr><td class="dt">${dd(D.adj(a))}</td><td>${esc(stmtCarryTitle(m, a))}${stmtCarryDetail(m, p, row, a)}</td><td class="vn"></td><td class="r">${cents(a.amount) < 0 ? "−" : ""}${usd(Math.abs(cents(a.amount)))}</td></tr>`).join("")}
+          ${(row.adjustments || []).filter(a => !a.recov).map(a => `<tr><td class="dt">${dd(D.adj(a))}</td><td>${esc(stmtCarryTitle(m, a))}</td><td class="vn"></td><td class="r">${cents(a.amount) < 0 ? "−" : ""}${usd(Math.abs(cents(a.amount)))}</td></tr>`).join("")}
         </tbody>
         <tbody class="totals">
           ${c.adminC ? `<tr><td class="dt">${dd(D.admin)}</td><td colspan="2">Admin fee on repairs <span class="sub">· ${esc(stmtAdminText(p, row, c))}</span></td><td class="r">−${usd(c.adminC)}</td></tr>` : ""}
@@ -6341,7 +6341,7 @@ function pmStatementHTML(m, ids, groupsList){
                 <tr><td style="padding:3px 0;border:0;border-top:1px solid #dfe3e2;color:#1a2322"><b>${x.leftC ? `Still to recover — from ${esc(monthLabel(PMCore.monthAdd(m, 1)))}'s proceeds` : "Fully recovered"}</b></td><td style="padding:3px 0;border:0;border-top:1px solid #dfe3e2;text-align:right;color:#1a2322"><b>${usd(x.leftC)}</b></td></tr>
               </table></td><td class="r">−${usd(x.nowC)}</td></tr>`).join("") : "")(pmStmtRecoveries(m, p.id, row))}
           <tr class="tot"><td></td><td colspan="2">Owner payout · ${esc(p.name)}</td><td class="r">${usd(c.payoutC)}</td></tr>
-        </tbody></table>`;
+        </tbody></table>${stmtCarrySectionHTML(m, p, row, "print")}`;
     }).join("");
     return `<section class="${first ? "" : "pgb"}">
       <div class="head"><div>${docMark(from)}<h1>Owner Statement</h1><div class="prop">${monthLabel(m)}</div></div>
@@ -8361,45 +8361,50 @@ function stmtAdminText(p, row, c){
   const base = items.reduce((a, it) => a + cents(it.amount), 0);
   return base ? `${rate}% of ${usd(base)} in repairs${base < c.repairsC ? ` (no fee on ${usd(c.repairsC - base)} — credits and items PHD paid)` : ""}` : `${rate}%`;
 }
-function stmtCarryDetail(m, p, row, a){
-  const st = "padding:2px 0;border:0", rt = st + ";text-align:right", tot = "padding:3px 0;border:0;border-top:1px solid #dfe3e2;color:#1a2322";
-  const sg = c => (c < 0 ? "−" : "") + usd(Math.abs(c)), tr = (l, c, b) => `<tr><td style="${b ? tot : st}">${b ? `<b>${l}</b>` : l}</td><td style="${b ? tot + ";text-align:right" : rt}">${b ? `<b>${sg(c)}</b>` : sg(c)}</td></tr>`;
-  const monthLines = (mm, r, skip) => {
-    const cp = pmCalc(r, p), out = [], its = (r.repairItems || []).filter(it => it.payer !== "tenant");
-    out.push([`${esc(monthLabel(mm))} rent received`, cp.recv]);
-    its.forEach(it => { const L = stmtLine(it); out.push([`${it.date ? esc(docShort(it.date)) + " · " : ""}${esc(L.title)}${it.vendor ? " · " + esc(it.vendor) : ""}`, -cents(it.amount)]); });
-    if(!its.length && cp.repairsC) out.push(["Repairs", -cp.repairsC]);
-    if(cp.adminC) out.push([`Admin fee on repairs (${esc(stmtAdminText(p, r, cp))})`, -cp.adminC]);
-    if(cp.pmFeeC) out.push(["Property management fee", -cp.pmFeeC]);
-    if(cp.leasingC) out.push(["Leasing fee", -cp.leasingC]);
-    if(cp.otherC) out.push(["Other income", cp.otherC]);
-    (r.adjustments || []).filter(x => x !== skip && !x.carryOut && !x.recov && cents(x.amount)).forEach(x => out.push([esc(x.note || "Adjustment"), cents(x.amount)]));
-    return {cp, out};
+// the working behind a carried balance, as rows the statement draws in its own table under the activity
+// ({title, note, rows:[{date, desc, vendor, c, total}]}); [] when the month carried nothing
+function stmtCarryData(m, p, row){
+  const out = [], adjs = (row.adjustments || []).filter(a => !a.recov && cents(a.amount));
+  const monthRows = (mm, r) => {
+    const cp = pmCalc(r, p), rs = [], its = (r.repairItems || []).filter(it => it.payer !== "tenant");
+    rs.push({date:"", desc:`${monthLabel(mm)} rent received`, vendor:"", c:cp.recv});
+    its.forEach(it => { const L = stmtLine(it); rs.push({date:it.date || "", desc:L.title, vendor:it.vendor || "", c:-cents(it.amount)}); });
+    if(!its.length && cp.repairsC) rs.push({date:"", desc:"Repairs", vendor:"", c:-cp.repairsC});
+    if(cp.adminC) rs.push({date:"", desc:`Admin fee on repairs · ${stmtAdminText(p, r, cp)}`, vendor:"", c:-cp.adminC});
+    if(cp.pmFeeC) rs.push({date:"", desc:"Property management fee", vendor:"", c:-cp.pmFeeC});
+    if(cp.leasingC) rs.push({date:"", desc:"Leasing fee", vendor:"", c:-cp.leasingC});
+    if(cp.otherC) rs.push({date:"", desc:"Other income", vendor:"", c:cp.otherC});
+    (r.adjustments || []).filter(x => !x.carryOut && !x.recov && cents(x.amount)).forEach(x => rs.push({date:"", desc:x.carryIn ? stmtCarryTitle(mm, x) : (x.note || "Adjustment"), vendor:"", c:cents(x.amount)}));
+    return {cp, rs};
   };
-  const close = (lines, wantC) => { const sum = lines.reduce((x, l) => x + l[1], 0); if(Math.abs(sum - wantC) > 1) lines.push(["Late fees, filters and other charges or credits", wantC - sum]); return lines; };
-  if(a.carryIn && a.from){
-    const r0 = pmRow(a.from, p.id); if(!r0) return "";
-    const {cp, out} = monthLines(a.from, r0, null);
-    const outC = (r0.adjustments || []).filter(x => x.carryOut).reduce((x, y) => x + cents(y.amount), 0);
-    const cameC = cp.payoutC - outC;
-    return `<table style="width:100%;border-collapse:collapse;margin:6px 0 2px;font-size:12px;color:#55605e">
-      ${close(out, cameC).map(l => tr(l[0], l[1])).join("")}
-      ${tr(`${esc(monthLabel(a.from))} came to`, cameC, true)}
-      ${tr(`Paid to you for ${esc(monthLabel(a.from))}`, 0)}
-      ${tr(`Carried into ${esc(monthLabel(m))}`, cents(a.amount), true)}</table>`;
-  }
-  if(a.carryOut && a.to){
-    const owedC = -cents(a.amount);
-    return `<table style="width:100%;border-collapse:collapse;margin:6px 0 2px;font-size:12px;color:#55605e">
-      ${tr(`Every line above for ${esc(monthLabel(m))} comes to`, owedC, true)}
-      ${tr(`Paid to you for ${esc(monthLabel(m))}`, 0)}
-      ${tr(`Balance still owed — comes off ${esc(monthLabel(a.to))}'s rent before anything is paid`, owedC, true)}</table>`;
-  }
-  return "";
+  adjs.filter(a => a.carryIn && a.from).forEach(a => {
+    const r0 = pmRow(a.from, p.id); if(!r0) return;
+    const {cp, rs} = monthRows(a.from, r0);
+    const cameC = cp.payoutC - (r0.adjustments || []).filter(x => x.carryOut).reduce((x, y) => x + cents(y.amount), 0);
+    const sum = rs.reduce((x, y) => x + y.c, 0); if(Math.abs(sum - cameC) > 1) rs.push({date:"", desc:"Late fees, filters and other charges or credits", vendor:"", c:cameC - sum});
+    rs.push({desc:`${monthLabel(a.from)} came to`, c:cameC, total:true}, {desc:`Paid to you for ${monthLabel(a.from)}`, c:0}, {desc:`Carried into ${monthLabel(m)}`, c:cents(a.amount), total:true});
+    out.push({title:`Where the ${monthLabel(a.from)} balance came from`, note:`${monthLabel(a.from)}'s repairs and fees were more than its rent, so nothing was paid out and the difference came forward to ${monthLabel(m)}.`, rows:rs});
+  });
+  return out;
+}
+// the carried-balance breakdown as its own full-width table under the activity ("pdf" = emailed, "print" = printed)
+function stmtCarrySectionHTML(m, p, row, kind){
+  const secs = stmtCarryData(m, p, row); if(!secs.length) return "";
+  const money = c => (c < 0 ? "−" : "") + usd(Math.abs(c)), dd = iso => iso ? docShort(String(iso).slice(0, 10)) : "";
+  return secs.map(x => {
+    const rows = x.rows.map(r => r.total
+      ? `<tr class="${kind === "pdf" ? "sub" : "tot"}"><td></td><td colspan="2">${esc(r.desc)}</td><td class="r">${money(r.c)}</td></tr>`
+      : `<tr${kind === "pdf" ? ' class="fee"' : ""}><td class="dt">${dd(r.date)}</td><td>${esc(r.desc)}</td><td class="vn">${esc(r.vendor || "")}</td><td class="r">${money(r.c)}</td></tr>`).join("");
+    return kind === "pdf"
+      ? `<h2>${esc(x.title)}</h2><p class="m" style="margin:0 0 6px;font-size:9.5pt">${esc(x.note)}</p>
+         <table class="ac"><thead><tr><th>Date</th><th>Description</th><th>Vendor</th><th class="r">Amount</th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<h3 class="unit" style="margin-top:22px">${esc(x.title)}</h3><p class="sub" style="margin:-4px 0 8px">${esc(x.note)}</p>
+         <table class="zebra"><thead><tr><th style="width:92px">Date</th><th>Description</th><th style="width:150px">Vendor</th><th class="r" style="width:110px">Amount</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }).join("");
 }
 function stmtCarryTitle(m, a){
-  if(a.carryIn && a.from) return `Balance carried from ${monthLabel(a.from)} — ${monthLabel(a.from)}'s repairs and fees were more than its rent`;
-  if(a.carryOut && a.to) return `Balance still owed, carried to ${monthLabel(a.to)} — this month's charges were more than the rent, so nothing is paid out now`;
+  if(a.carryIn && a.from) return `Balance carried from ${monthLabel(a.from)} (breakdown below)`;
+  if(a.carryOut && a.to) return `Balance still owed — taken from ${monthLabel(a.to)}'s rent before anything is paid`;
   return a.note || "Adjustment";
 }
 function pmStatementPdfHTML(m, pid, opts){
@@ -8415,7 +8420,7 @@ function pmStatementPdfHTML(m, pid, opts){
     .concat(items.map(it => { const L = stmtLine(it); return line(d(it.date), `${esc(L.title)}${L.detail ? `<br><span class="m">${esc(L.detail)}</span>` : ""}${(L.link || L.mdFile) && opts.attach ? ` <span class="m">· invoice attached</span>` : ""}`, esc(it.vendor || ""), neg(cents(it.amount))); }))
     .concat(!items.length && c.repairsC ? [line(d(D.admin), "Repairs", "", neg(c.repairsC))] : [])
     .concat(c.otherC ? [line(d(D.other), "Other income", "", usd(c.otherC))] : [])
-    .concat((row.adjustments || []).filter(a => !a.recov).map(a => line(d(D.adj(a)), esc(stmtCarryTitle(m, a)) + stmtCarryDetail(m, p, row, a), "", (cents(a.amount) < 0 ? "−" : "") + usd(Math.abs(cents(a.amount))))));
+    .concat((row.adjustments || []).filter(a => !a.recov).map(a => line(d(D.adj(a)), esc(stmtCarryTitle(m, a)), "", (cents(a.amount) < 0 ? "−" : "") + usd(Math.abs(cents(a.amount))))));
   const fees = [c.adminC ? line(d(D.admin), `Admin fee on repairs <span class="m">· ${esc(stmtAdminText(p, row, c))}</span>`, "", neg(c.adminC), "fee") : "",
     UN && UN.fee.length ? UN.fee.map(u => line(d(u.date || D.fee), `Property management fee · ${esc(u.label)}${u.rate ? ` (${u.rate}%)` : ""}`, "", neg(u.c), "fee")).join("") : line(d(D.fee), `Property management fee (${esc(feeRuleText(p.feeRule))})${c.recv && (!p.feeRule || p.feeRule.type !== "flat") ? ` <span class="m">of ${usd(c.recv)} rent received</span>` : ""}`, "", c.pmFeeC ? neg(c.pmFeeC) : usd(0), "fee"),
     UN && UN.credit && UN.credit.length ? UN.credit.map(x => line(d(D.fee), `${esc(x.label)}<br><span class="m">${esc(x.why)}</span>`, "", usd(x.c), "fee")).join("") : "",
@@ -8470,6 +8475,7 @@ function pmStatementPdfHTML(m, pid, opts){
   <table class="ac"><thead><tr><th>Date</th><th>Description</th><th>Vendor</th><th class="r">Amount</th></tr></thead>
     <tbody>${lines.join("")}${fees}
     <tr class="tot"><td></td><td colspan="2">${owe ? "Balance due from owner" : "Owner payout"}</td><td class="r">${owe ? usd(-c.payoutC) : usd(c.payoutC)}</td></tr></tbody></table>
+  ${stmtCarrySectionHTML(m, p, row, "pdf")}
   <div class="ft">Questions about any line are welcome — receipts are on file for every repair.<br>PHD Property Management</div>
 </body></html>`;
 }
@@ -14803,6 +14809,19 @@ function cloudHere(){
   host.insertBefore(el, host.firstChild);
 }
 
+/* errors this browser hits go to app_errors (Sync health shows them) — at most 20 a session, each message once */
+const ERRS = {seen:new Set(), n:0};
+function errReport(message, detail){
+  try{
+    const msg = String(message || "").slice(0, 400); if(!msg || ERRS.n >= 20 || ERRS.seen.has(msg)) return;
+    if(/ResizeObserver loop|Script error\.?$|AbortError|Load failed|Failed to fetch|NetworkError/i.test(msg)) return;   // browser noise and dropped connections
+    ERRS.seen.add(msg); ERRS.n++;
+    if(typeof Cloud === "undefined" || !Cloud.sb || !Cloud.email) return;
+    Cloud.sb.from("app_errors").insert({source:"browser", who:Cloud.email, message:msg, detail:String(detail || "").slice(0, 800) + ` · page ${S && S.ui ? S.ui.view : ""}`, build:(typeof BUILD !== "undefined" && BUILD.tag ? BUILD.tag : "").slice(0, 80)}).then(() => {}, () => {});
+  }catch(e){}
+}
+window.addEventListener("error", e => errReport(e.message, (e.error && e.error.stack ? String(e.error.stack).split("\n").slice(0, 3).join(" | ") : `${e.filename || ""}:${e.lineno || ""}`)));
+window.addEventListener("unhandledrejection", e => { const r = e.reason || {}; errReport(r.message || String(r), r.stack ? String(r.stack).split("\n").slice(0, 3).join(" | ") : "promise"); });
 /* a newer console was published: reload when it won't interrupt anything */
 const BUILD = {tag:"", stale:false, last:0, input:Date.now()};
 ["keydown", "pointerdown", "wheel"].forEach(ev => window.addEventListener(ev, () => { BUILD.input = Date.now(); }, {passive:true, capture:true}));
@@ -17674,6 +17693,29 @@ function rcCardHTML(r, k){
 }
 
 /* ---------- one property's month, in full ---------- */
+/* ---------- one rental-month's change history: every save, field by field (pm_history over the audit log) ---------- */
+const HIST_LABEL = {rentDue:"Rent due", rentReceived:"Rent received", otherIncome:"Other owner income", pmFee:"PM fee", adminFee:"Admin fee", leasingFee:"Leasing fee",
+  lateFee:"Late fee", filters:"Filters", repairs:"Repairs", repairItems:"Repairs", adjustments:"Adjustments", reimbursement:"Reimbursement", applications:"Applications",
+  ownerPayout:"Owner payout", paidOut:"Paid out", locked:"Locked", mdNet:"MagicDoor's owner statement", status:"Status", notes:"Notes"};
+async function pmHistorySheet(m, pid){
+  const p = pmProp(pid), sh = $("#sheet");
+  sh.innerHTML = `<div class="sheet-h"><div><h3>History · ${esc(p ? p.name : pid)} · ${esc(monthLabel(m))}</h3><div class="muted" style="font-size:12.5px;margin-top:3px">Every change to this month's numbers — people's edits and the automatic ones (MagicDoor sync, Nickel) — newest first.</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+    <div class="sheet-b" id="hsB"><p class="muted">Loading…</p></div><div class="sheet-f"><span style="flex:1"></span><button class="btn" id="hsBack">Back</button></div>`;
+  $("#shClose").onclick = closeSheet; $("#hsBack").onclick = () => rcSheet(m, pid);
+  openPanel();
+  let rows = [];
+  try{ const {data, error} = await Cloud.sb.rpc("pm_history", {p_doc:m + "|" + pid, lim:200}); if(error) throw error; rows = data || []; }
+  catch(e){ $("#hsB").innerHTML = `<p class="pm-banner late">Couldn't load the history: ${esc(e.message || e)}</p>`; return; }
+  const skip = /^(updatedAt|updatedBy|md|_lateAfter|mdFilled|nkOpen|wbAt|wbRaw|lockedAt|lockedBy|auto)(\.|$)/;
+  const val = v => v == null || v === "" ? "—" : typeof v === "number" ? usd(cents(v)) : typeof v === "boolean" ? (v ? "yes" : "no") : typeof v === "object" ? esc(JSON.stringify(v).slice(0, 80)) : /^-?\d+(\.\d+)?$/.test(String(v)) ? usd(cents(v)) : esc(String(v).slice(0, 80));
+  const word = path => { const top = String(path || "").split(".")[0]; return esc(HIST_LABEL[top] || top.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase())) + (path && path.includes(".") && !/^(repairItems|adjustments)/.test(path) ? ` <span class="muted">(${esc(path.split(".").slice(1).join("."))})</span>` : ""); };
+  const fmt = d => (d || []).filter(x => !skip.test(String(x.p || ""))).map(x => x.op ? `${word(x.p)}: ${x.op === "add" ? "added" : x.op === "del" ? "removed" : "changed"} <span class="muted">${esc(typeof x.v === "string" ? x.v : JSON.stringify(x.v || "")).slice(0, 120)}</span>`
+    : `${word(x.p)}: ${val(x.o)} → <b>${val(x.n)}</b>`);
+  const out = rows.map(r => ({r, lines:r.diff == null ? ["Created"] : fmt(r.diff)})).filter(x => x.lines.length);
+  $("#hsB").innerHTML = out.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:150px">When</th><th style="width:170px">Who</th><th>What changed</th></tr></thead><tbody>${out.map(({r, lines}) =>
+    `<tr><td class="nw">${esc(new Date(r.at).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}))}</td><td>${esc(r.actor)}</td><td>${lines.join("<br>")}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="muted">No changes recorded for this month yet.</p>`;
+}
 function rcSheet(m, pid, dir){
   const list = rcVisible(m), all = rcData(m);
   const r = all.find(x => x.prop.id === pid); if(!r) return;
@@ -17716,8 +17758,9 @@ function rcSheet(m, pid, dir){
     <div class="sheet-f">
       <button class="btn sm ghost" id="rcPrevP" ${prev ? "" : "disabled"} aria-label="Previous property">‹</button><button class="btn sm ghost" id="rcNextP" ${next ? "" : "disabled"} aria-label="Next property">›</button>
       <span style="flex:1"></span>
-      <button class="btn sm" id="rcPay">Payout details</button><button class="btn sm primary" id="rcRow">Open in Month close</button></div>`;
+      <button class="btn sm ghost" id="rcHist" title="Every change to this month's numbers: who, when, from what to what">History</button><button class="btn sm" id="rcPay">Payout details</button><button class="btn sm primary" id="rcRow">Open in Month close</button></div>`;
   $("#shClose").onclick = closeSheet;
+  { const h = $("#rcHist"); if(h) h.onclick = () => pmHistorySheet(m, pid); }
   const nav = (x, d) => { if(x) rcSheet(m, x.prop.id, d); };
   $("#rcPrevP").onclick = () => nav(prev, "back"); $("#rcNextP").onclick = () => nav(next, "fwd");
   $("#rcPay").onclick = () => finPayoutSheet(m, pid);
@@ -19660,6 +19703,73 @@ function pgApprovals(){
     el.querySelectorAll("[data-aopen]").forEach(l => l.onclick = e => { e.preventDefault(); const k = l.dataset.aopen; if(k.startsWith("pj:")){ const [, pid, tid] = k.split(":"); go("txns", pid); setTimeout(() => openSheet(tid), 40); } else if(billById(k)) billSheet(k); else toast("That bill isn't in the console any more"); }); });
 }
 window.PAGE_EXT = Object.assign(window.PAGE_EXT || {}, {approvals:pgApprovals});
+/* =====================================================================
+   SYNC HEALTH — is every automatic job running, and is it giving the same answers twice?
+   MagicDoor (hourly, with its own self-checks), Nickel (ledger, returned payments, the daily Rental Income check),
+   QuickBooks, back-and-forth changes from the sync's own log, and errors the console or the server functions hit.
+   ===================================================================== */
+const HL = {errs:null, at:0, busy:false};
+async function hlErrLoad(force){
+  if(HL.busy || (!force && HL.errs && Date.now() - HL.at < 60000) || !(typeof Cloud !== "undefined" && Cloud.sb)) return;
+  HL.busy = true;
+  try{ const {data, error} = await Cloud.sb.from("app_errors").select("at,source,who,message,detail").order("at", {ascending:false}).limit(60); HL.errs = error ? {error:error.message} : (data || []); }
+  catch(e){ HL.errs = {error:String(e.message || e)}; }
+  HL.at = Date.now(); HL.busy = false; if(S.ui.view === "health") render();
+}
+// a value the sync changed and then changed back within a week (the 1 Carriage pattern) — from the sync's own log lines
+function hlFlips(){
+  const log = ((S.mdLinks && S.mdLinks.log) || []).slice().reverse(), seen = {}, out = [], wk = Date.now() - 7 * 864e5;
+  log.forEach(e => { if(Date.parse(e.at) < wk) return; (e.lines || []).forEach(l => {
+    const mt = String(l.what || "").match(/^(.*?) \$([\d,]+\.\d\d) → \$([\d,]+\.\d\d)/); if(!mt) return;
+    const k = (l.pid || l.prop) + "|" + mt[1], prev = seen[k];
+    if(prev && prev.to === mt[2] && prev.from === mt[3]) out.push({prop:l.prop, what:mt[1], a:mt[2], b:mt[3], first:prev.by + " " + prev.at, then:e.by + " " + e.at});
+    seen[k] = {from:mt[2], to:mt[3], by:e.by, at:e.at};
+  }); });
+  return out;
+}
+function pgHealth(){
+  $("#pgCrumb").textContent = "Settings"; $("#pgTitle").textContent = "Sync health"; $("#pgSub").textContent = "Every automatic job: when it last ran, whether it checked out, and anything that went wrong";
+  actions([["Refresh", () => { hlErrLoad(true); }, ""]]);
+  hlErrLoad(false);
+  const v = $("#view"), H = S.health || {}, md = H.md || null, ago = iso => iso ? (typeof mdAgo === "function" ? mdAgo(iso) : new Date(iso).toLocaleString()) : "never";
+  const dot = ok => `<span class="st ${ok === true ? "st-green" : ok === false ? "st-red" : "st-amber"}"><i></i>${ok === true ? "OK" : ok === false ? "Needs a look" : "Not run yet"}</span>`;
+  const stale = (iso, mins) => !iso || Date.now() - Date.parse(iso) > mins * 60e3;
+  const card = (title, ok, body) => { const c = elm("div", "card"); c.innerHTML = `<div class="card-h"><h3>${title}</h3><span style="margin-left:auto">${dot(ok)}</span></div><div style="padding:0 16px 14px">${body}</div>`; v.appendChild(c); };
+  // MagicDoor
+  { const hist = (H.mdHistory || []).slice(0, 48).reverse();
+    const late = stale(S.md && S.md.syncedAt, 130);
+    const body = `<p>Last sync ${esc(ago(S.md && S.md.syncedAt))}${late ? ` — <b style="color:var(--red)">it should run every hour</b>` : ""}. Last self-check ${esc(ago(md && md.at))}${md && md.result ? ` · ${md.result.changes || 0} change${md.result.changes === 1 ? "" : "s"}` : ""}.</p>
+      ${md ? `<ul style="margin:6px 0 8px 18px">
+        <li>Locked rows and closed months: ${md.locked.length ? `<b style="color:var(--red)">${md.locked.length} change${md.locked.length === 1 ? " was" : "s were"} put back</b> — ${md.locked.slice(0, 5).map(x => esc(x.what) + " (" + esc(x.fields.join(", ")) + ")").join("; ")}` : "untouched ✓"}</li>
+        <li>Second run on its own result: ${md.unstable.length ? `<b style="color:var(--red)">${md.unstable.length} row${md.unstable.length === 1 ? " changes" : "s change"} again</b> — ${md.unstable.slice(0, 5).map(x => esc(x.what) + (x.error ? ": " + esc(x.error) : " (" + (x.fields || []).map(f => `${esc(f.f)} ${esc(JSON.stringify(f.first))} → ${esc(JSON.stringify(f.second))}`).join(", ") + ")")).join("; ")}` : "nothing changes ✓"}</li>
+        <li>Known answers: ${md.golden.length ? `<b style="color:var(--red)">${md.golden.length} wrong</b> — ${md.golden.map(x => `${esc(x.what)} ${esc(x.field)} is ${esc(String(x.got))}, should be ${esc(String(x.want))}${x.note ? " (" + esc(x.note) + ")" : ""}`).join("; ")}` : `${md.goldenOk || 0} checked ✓`}</li></ul>` : ""}
+      ${hist.length ? `<div style="display:flex;gap:2px;align-items:flex-end" title="The last ${hist.length} syncs, oldest on the left">${hist.map(x => `<span title="${esc(new Date(x.at).toLocaleString())} · ${x.ok ? "OK" : "needs a look"} · ${x.changes || 0} changes" style="width:7px;height:${8 + Math.min(14, (x.changes || 0) * 2)}px;border-radius:2px;background:${x.ok ? "var(--green, #2f855a)" : "var(--red, #c0392b)"}"></span>`).join("")}</div>` : ""}`;
+    card("MagicDoor sync", md ? (md.ok && !late) : (late ? false : null), body); }
+  // back-and-forth
+  { const f = hlFlips();
+    card("Back-and-forth changes (last 7 days)", !f.length, f.length ? `<ul style="margin:4px 0 0 18px">${f.slice(0, 12).map(x => `<li><b>${esc(x.prop)}</b> ${esc(x.what)}: $${esc(x.a)} → $${esc(x.b)} and back · ${esc(x.first)} / ${esc(x.then)}</li>`).join("")}</ul><p class="help">A number the sync keeps changing and changing back is a bug — tell Claude which one.</p>` : `<p>None — no number was changed and then changed back. ✓</p>`); }
+  // Nickel
+  { const led = S.ledger || {}, late = stale(led.at, 150), rets = typeof retOpen === "function" ? retOpen() : [];
+    card("Nickel", !late && !rets.length, `<p>Ledger refreshed ${esc(ago(led.at))}${late ? ` — <b style="color:var(--red)">it should refresh every hour</b>` : ""}.</p>
+      <p>Returned payments not yet handled: ${rets.length ? `<b style="color:var(--red)">${rets.length}</b> (shown at the top of every page)` : "none ✓"}.</p>`); }
+  // daily Rental Income check
+  { const ri = H.ri, hist = (H.riHistory || []).slice(0, 14);
+    const ok = ri ? (ri.day === todayISO() || new Date().getHours() < 9) && Math.abs(ri.leftC) <= 100 : null;
+    card("Daily Rental Income check", ok, ri ? `<p>${esc(fdateS(ri.day))}: ${Math.abs(ri.leftC) <= 100 ? "balanced ✓" : ri.leftC < 0 ? `<b style="color:var(--red)">short ${usd(-ri.leftC)}</b>` : `<b style="color:var(--red)">${usd(ri.leftC)} unaccounted for</b>`} · in Nickel ${usd(ri.balC)} · worked out by ${esc(ri.by || "")}${ri.day !== todayISO() ? ` · <b>not run today yet</b> (it runs after 7 AM in the console doing the office's jobs)` : ""}</p>
+      ${hist.length > 1 ? `<p class="muted" style="font-size:12.5px">Last ${hist.length} days: ${hist.map(x => `${esc(fdateS(x.day))} ${Math.abs(x.leftC) <= 100 ? "✓" : (x.leftC < 0 ? "−" : "+") + usd(Math.abs(x.leftC))}`).join(" · ")}</p>` : ""}` : `<p>Not run yet — it runs once a day after 7 AM, in the console that does the office's automatic jobs.</p>`); }
+  // QuickBooks
+  { const q = S.qbo || {}, late = stale(q.syncedAt, 150);
+    card("QuickBooks", q.syncedAt ? !late : null, `<p>Last sync ${esc(ago(q.syncedAt))}${late && q.syncedAt ? ` — <b style="color:var(--red)">it should run every hour</b>` : ""}.</p>`); }
+  // this browser
+  card("This console", !buildStale(), `<p>${buildStale() ? "<b>A newer version is published</b> — this tab has stopped doing the office's automatic jobs and reloads when idle." : "Running the latest version ✓"}${cloudChores() ? " · this tab is the one doing the office's automatic jobs" : ""}</p>`);
+  // errors
+  { const E = HL.errs;
+    const body = !E ? `<p class="muted">Loading…</p>` : E.error ? `<p class="muted">Couldn't read the error log: ${esc(E.error)}</p>`
+      : !E.length ? `<p>No errors recorded. ✓</p>` : `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:140px">When</th><th style="width:110px">Where</th><th>What</th></tr></thead><tbody>${E.slice(0, 40).map(x => `<tr><td class="nw">${esc(new Date(x.at).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}))}</td><td>${esc(x.source)}${x.who ? `<div class="sub">${esc(String(x.who).split("@")[0])}</div>` : ""}</td><td>${esc(x.message)}${x.detail ? `<div class="sub">${esc(String(x.detail).slice(0, 200))}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+    const recent = Array.isArray(E) ? E.filter(x => Date.now() - Date.parse(x.at) < 864e5).length : 0;
+    card("Errors (console and server)", Array.isArray(E) ? !recent : null, (recent ? `<p><b>${recent} in the last 24 hours.</b></p>` : "") + body); }
+}
+window.PAGE_EXT.health = pgHealth;
 
 /* =====================================================================
    QUICKBOOKS → PAID — when QuickBooks shows a vendor invoice paid, the
