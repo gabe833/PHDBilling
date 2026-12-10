@@ -289,43 +289,63 @@ async function chargeAdd(body: Obj, who: string) {
   } catch { /* the charge is made either way */ }
   return { ok: true, id, leaseId, amount, date, account: S(acct.name) };
 }
-// ---------- owner statements into the owner portal (api-docs.magicdoor.com → File attachments → Upload an attachment directly) ----------
-// The console's statement PDF goes on the MagicDoor property, shared with the owner, so it shows in the owner portal.
-// Only a person on the team list, confirmed; a file with the same name already on the property is never uploaded twice.
-// Internal files are untouched: this only adds. Written to the activity log.
+// ---------- owner statements into the owner portal (api-docs.magicdoor.com → File attachments) ----------
+// The console's statement PDF goes on each owner of the MagicDoor property (the owner's Files tab), shared with the owner,
+// so it shows in their portal. MagicDoor takes the bytes in three calls: ask for an upload session, send the bytes where it
+// says, then attach the session to the owner. (Its one-call multipart upload answers 415.) Only a person on the team
+// list, confirmed; a file with the same name already on that owner is never uploaded twice. Only adds. Activity log.
 async function stmtUpload(body: Obj, who: string) {
   if (body.confirm !== true) throw new Error("Confirm the upload first");
-  const propertyId = S(body.propertyId);
-  if (!/^\d+$/.test(propertyId)) throw new Error("No MagicDoor property for this rental");
+  const owners = (Array.isArray(body.ownerIds) ? body.ownerIds as unknown[] : []).map(S).filter((x) => /^\d+$/.test(x)).slice(0, 6);
+  if (!owners.length) throw new Error("No MagicDoor owner on this property");
   const fileName = S(body.fileName).replace(/[\\/:*?"<>|%]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 150);
   if (!/^Owner Statements? - .+\.pdf$/i.test(fileName)) throw new Error("Only owner statement PDFs can be uploaded here");
   let bytes: Uint8Array;
   try { bytes = Uint8Array.from(atob(S(body.pdf)), (c) => c.charCodeAt(0)); } catch { throw new Error("The statement PDF didn't come through"); }
   if (bytes.length < 500 || bytes.length > 5 * 1024 * 1024) throw new Error("The statement PDF is empty or over 5 MB");
   if (String.fromCharCode(...bytes.slice(0, 4)) !== "%PDF") throw new Error("That isn't a PDF");
+  const description = S(body.description).replace(/\s+/g, " ").trim().slice(0, 300) || "Owner statement from PHD Property Management";
   const t = await mdWriteToken();
-  const path = `${API}/company-app/file-attachments/property/${propertyId}`;   // documented: GET and POST …/company-app/file-attachments/{entityType}/{entityId}
-  // already on the property under this name: don't add it again
-  const lr = await fetch(path, { headers: { Authorization: "Bearer " + t, Accept: "application/json" }, signal: AbortSignal.timeout(30000) });
-  if (lr.ok) {
-    const list = await lr.json().catch(() => []);
-    const hit = Array.isArray(list) ? (list as Obj[]).find((a) => S(a.fileName || (a.file as Obj)?.name).toLowerCase() === fileName.toLowerCase()) : null;
-    if (hit) return { ok: true, already: true, id: S(hit.id), fileName, shared: [].concat((hit.shareTypes || []) as never) };
-  } else if (lr.status === 401 || lr.status === 403) throw new Error("MagicDoor's key isn't allowed to read or add property files");
-  const fd = new FormData();
-  fd.append("file", new Blob([bytes], { type: "application/pdf" }), fileName);
-  fd.append("description", S(body.description).replace(/\s+/g, " ").trim().slice(0, 300) || "Owner statement from PHD Property Management");
-  fd.append("shareTypes", "owner");
-  const r = await fetch(path, { method: "POST", headers: { Authorization: "Bearer " + t, Accept: "application/json" }, body: fd, signal: AbortSignal.timeout(60000) });
-  const txt = await r.text(); let j: Obj = {}; try { j = JSON.parse(txt); } catch { /* not JSON */ }
-  if (!r.ok) throw new Error(`MagicDoor didn't take the statement (${r.status}): ${S(j.title || j.message || txt).slice(0, 300)}`);
-  const id = S(j.id), shared = [].concat((j.shareTypes || []) as never) as string[];
+  const H = { Authorization: "Bearer " + t, Accept: "application/json" };
+  const err = async (r: Response, what: string) => { const txt = await r.text(); let j: Obj = {}; try { j = JSON.parse(txt); } catch { /* text */ }
+    const errs = j.errors ? Object.entries(j.errors as Obj).map(([k, v]) => `${k}: ${[].concat(v as never).join(" ")}`).join("; ") : "";
+    return new Error(`MagicDoor didn't take the statement at ${what} (${r.status}): ${S(errs || j.title || j.message || txt).slice(0, 300)}`); };
+  const out: Obj[] = [];
+  for (const ownerId of owners) {
+    const base = `${API}/company-app/file-attachments/owner/${ownerId}`;   // documented: …/company-app/file-attachments/{entityType}/{entityId}
+    // already on this owner under this name: don't add it again
+    const lr = await fetch(base, { headers: H, signal: AbortSignal.timeout(30000) });
+    if (lr.status === 401 || lr.status === 403) throw new Error("MagicDoor's key isn't allowed to read or add owner files");
+    if (lr.ok) {
+      const list = await lr.json().catch(() => []);
+      const hit = Array.isArray(list) ? (list as Obj[]).find((a) => S(a.fileName || (a.file as Obj)?.name).toLowerCase() === fileName.toLowerCase()) : null;
+      if (hit) { out.push({ ownerId, already: true, id: S(hit.id), shared: [].concat((hit.shareTypes || []) as never) }); continue; }
+    }
+    // 1) upload session
+    const sr = await fetch(base + "/upload-sessions", { method: "POST", headers: { ...H, "Content-Type": "application/json" }, body: JSON.stringify({ fileName, fileSize: bytes.length, contentType: "application/pdf" }), signal: AbortSignal.timeout(30000) });
+    if (!sr.ok) throw await err(sr, "the upload session");
+    const ses = await sr.json() as Obj;
+    const sessionId = S(ses.sessionId), endpoint = S(ses.endpoint), method = S(ses.method || "POST").toUpperCase();
+    if (!sessionId || !/^https:\/\//.test(endpoint)) throw new Error("MagicDoor's upload session came back without an address");
+    // 2) the bytes: every field it gave, then the file (storage services want the file last)
+    const fd = new FormData();
+    Object.entries((ses.fields || {}) as Obj).forEach(([k, v]) => fd.append(k, S(v)));
+    fd.append("file", new Blob([bytes], { type: "application/pdf" }), fileName);
+    const ur = await fetch(endpoint, { method: method === "PUT" ? "PUT" : "POST", body: fd, signal: AbortSignal.timeout(60000) });
+    if (!ur.ok) throw await err(ur, "the file upload");
+    // 3) attach it to the owner, shared with the owner
+    const ar = await fetch(base, { method: "POST", headers: { ...H, "Content-Type": "application/json" }, body: JSON.stringify({ uploadSessionId: sessionId, description, shareTypes: ["owner"] }), signal: AbortSignal.timeout(30000) });
+    if (!ar.ok) throw await err(ar, "attaching the file");
+    const j = await ar.json().catch(() => ({})) as Obj;
+    out.push({ ownerId, id: S(j.id), shared: [].concat((j.shareTypes || []) as never) });
+  }
   try {
     const srv = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
     await fetch(Deno.env.get("SUPABASE_URL")! + "/rest/v1/audit_log", { method: "POST", headers: { apikey: srv, Authorization: "Bearer " + srv, "Content-Type": "application/json", Prefer: "return=minimal" },
-      body: JSON.stringify({ actor: who || "console", kind: "md_stmt_file", doc_id: id || propertyId, action: "create", data: { propertyId, fileName, size: bytes.length, shared, console: body.consoleRef || null } }) });
+      body: JSON.stringify({ actor: who || "console", kind: "md_stmt_file", doc_id: S(out[0]?.id) || owners[0], action: "create", data: { owners: out, fileName, size: bytes.length, console: body.consoleRef || null } }) });
   } catch { /* uploaded either way */ }
-  return { ok: true, id, fileName, shared, ownerCanSee: shared.some((x) => S(x).toLowerCase() === "owner") };
+  const shared = out.every((o) => ([] as unknown[]).concat(o.shared as never).some((x) => S(x).toLowerCase() === "owner"));
+  return { ok: true, id: S(out[0]?.id), fileName, owners: out, already: out.every((o) => o.already), ownerCanSee: shared };
 }
 const ACCOUNTING = "https://accounting.magicdoor.com/company-portal";   // owner statements and other reports live here
 

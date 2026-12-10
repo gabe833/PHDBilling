@@ -8439,7 +8439,9 @@ async function stmtToPortal(m, pids, opts){
     try{
       const b64 = await pdfRender(pmStatementPdfHTML(m, pid, {}), name, "base64");
       if(!b64) throw new Error("couldn't make the PDF");
-      const r = await mdFn({mode:"stmtUpload", confirm:true, propertyId:md.property.id, fileName:name, pdf:b64, description:`Owner statement · ${p.name} · ${monthLabel(m)}`, consoleRef:{pid, month:m}});
+      const ownerIds = ((((S.md && S.md.properties) || []).find(z => z.id === md.property.id) || md.property).owners || []).map(o => String(o.id || (o.owner && o.owner.id) || "")).filter(Boolean);
+      if(!ownerIds.length) throw new Error("no owner on the MagicDoor property");
+      const r = await mdFn({mode:"stmtUpload", confirm:true, ownerIds, propertyId:md.property.id, fileName:name, pdf:b64, description:`Owner statement · ${p.name} · ${monthLabel(m)}`, consoleRef:{pid, month:m}});
       out.done.push({pid, r});
       snapshot(); const D2 = stmtDrafted(m); if(D2[pid]) D2[pid].portal = {id:r.id || "", name:r.fileName || name, at:new Date().toISOString(), already:!!r.already, owner:r.ownerCanSee !== false}; commit();
     }catch(e){ out.failed.push({pid, error:e.message}); }
