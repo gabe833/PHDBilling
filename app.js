@@ -21394,11 +21394,15 @@ function poZeroCard(v, m){
    and whether its amount still matches the console. Unpaid ones can be deleted together (one confirmation) and sent again. */
 const NKOB = {at:0, busy:false, data:null, err:""};
 async function poNickelLoad(force){
-  if(NKOB.busy || (!force && NKOB.data && Date.now() - NKOB.at < 120000)) return;
+  // once per two minutes, success or not — a failed read (Nickel's rate limit) used to retry on every redraw, and each
+  // answer redrew the page: Owner payouts flickered and called Nickel hundreds of times a minute (Dec 11)
+  if(NKOB.busy || (!force && NKOB.at && Date.now() - NKOB.at < (NKOB.err ? 60000 : 120000))) return;
   NKOB.busy = true;
   try{ NKOB.data = await payCall("nk.ownerBills", {}, {noSave:true}); NKOB.err = ""; }catch(e){ NKOB.err = e.message; }
+  const changed = JSON.stringify(NKOB.data || null) !== NKOB.last || NKOB.err !== NKOB.lastErr;
+  NKOB.last = JSON.stringify(NKOB.data || null); NKOB.lastErr = NKOB.err;
   NKOB.busy = false; NKOB.at = Date.now();
-  if(S.ui.view === "payouts") render();
+  if(changed && S.ui.view === "payouts") render();
 }
 function poNickelCard(v, m, rows){
   poNickelLoad(false);
