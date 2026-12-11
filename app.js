@@ -23279,7 +23279,10 @@ function rcMdWhy(m, row, prop){
   const sumA = L => (L || []).reduce((a, b) => a + cents(b.a != null ? b.a : b), 0);
   const fd = d => fdateS(String(d).slice(0, 10)), lines = [];
   const add = (o) => { if(Math.abs(o.diffC || 0) > 1 || o.always) lines.push(o); };
-  const carry = rcCarried(prop, m), rawC = c.calcC - cents(row.mdNet) - carry.c;
+  // the saved figure from the payout-window statement (Nov 16 – Dec 15) is cash in less cash out: bills MagicDoor carries
+  // unpaid were never taken off it, so they aren't taken off again here (1811 Meadowlawn: $1,606 of October bills)
+  const stp = PMCore.mdStmtPay(S.md, mp, m), winNet = !!stp && Math.abs(cents(row.mdNet) - cents((stp.cashIn || 0) - (stp.cashOut || 0))) <= 1;
+  const carry = rcCarried(prop, m), carryOff = winNet ? 0 : carry.c, rawC = c.calcC - cents(row.mdNet) - carryOff;
 
   // 1 · rent: MagicDoor's statement counts payments by the day they arrived; its tenant ledger says which month they paid
   const leases = (S.md.leases || []).filter(l => l.propertyId === mp && (!x.unit || !l.unitId || l.unitId === x.unit.id || !shared));
@@ -23290,7 +23293,7 @@ function rcMdWhy(m, row, prop){
     else { const o = (l.months || {})[mm]; if(o){ a.paid += cents(o.paid); a.pays.push(...(o.pays || [])); } }
     return a; }, {paid:0, pays:[], other:0});
   const merge = P => { const g = {}; P.forEach(([d, a]) => { g[d] = (g[d] || 0) + cents(a); }); return Object.entries(g).sort().map(([d, aC]) => [d, aC / 100]); };
-  const L0 = lm(m); L0.pays = merge(L0.pays); const stRent = cents(st.rentIn), rentD = c.recv - stRent;
+  const L0 = lm(m); L0.pays = merge(L0.pays); const stRent = cents((winNet ? stp : st).rentIn), rentD = c.recv - stRent;
   if(Math.abs(rentD) > 1){
     const m0 = m + "-01", early = L0.pays.filter(([d]) => d < m0), early$ = early.reduce((a, p) => a + cents(p[1]), 0);
     const nextPays = merge(lm(PMCore.monthAdd(m, 1)).pays.filter(([d]) => d.slice(0, 7) === m)), prevPays = merge(lm(PMCore.monthAdd(m, -1)).pays.filter(([d]) => d.slice(0, 7) === m));
@@ -23306,10 +23309,10 @@ function rcMdWhy(m, row, prop){
     }
   }
   // 2 · other owner income (an owner contribution, a refund) — MagicDoor's cash in beyond rent
-  const stOther = Math.max(0, cents(st.cashIn) - stRent) - cents(st.deposits || 0), otherD = c.otherC - stOther;
+  const stOther = Math.max(0, cents((winNet ? stp : st).cashIn) - stRent) - cents(winNet ? 0 : st.deposits || 0), otherD = c.otherC - stOther;
   if(Math.abs(otherD) > 1) add({k:"other", label:"Other income", conC:c.otherC, mdC:stOther, diffC:otherD, kind:"fix", why:"Owner income that isn't rent (a contribution, a refund) is on one side only — check it belongs to this month."});
   // 3 · management and leasing fees
-  const conFee = c.pmFeeC + c.leasingC, mdFee = sumA(st.fees), feeD = -(conFee - mdFee);
+  const conFee = c.pmFeeC + c.leasingC, mdFee = sumA((winNet ? stp : st).fees), feeD = -(conFee - mdFee);
   if(Math.abs(feeD) > 1){
     if(!mdFee && open) add({k:"fee", label:"PM fee", conC:conFee, mdC:0, diffC:feeD, kind:"timing", why:`MagicDoor charges ${monthLabel(m)}'s management fee later in the month, around the payout — the console takes it off now.`});
     else add({k:"fee", label:"PM and leasing fees", conC:conFee, mdC:mdFee, diffC:feeD, kind:"fix",
@@ -23328,6 +23331,9 @@ function rcMdWhy(m, row, prop){
   (row.repairItems || []).forEach(it => {
     const aC = cents(it.amount); if(!aC || it.payer === "tenant") return;
     const feeC = itemFeeC(it, prop), got = take(mdB, aC), gotF = feeC ? take(mdA, feeC) : true;
+    // on MagicDoor's statement but not paid yet: its payout-window figure (cash in less cash out) hasn't taken it off
+    if(got && gotF && winNet && got.unpaid) return add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}`, conC:aC + feeC, mdC:0, diffC:-(aC + feeC), kind:"timing",
+      why:`In MagicDoor${feeC ? " with its admin fee" : ""}, not paid yet — MagicDoor takes it off when it pays the bill, around the payout; the console takes it off now.`});
     if(got && gotF) return;
     const missC = (got ? 0 : aC) + (gotF ? 0 : feeC), b = it.billId ? billList().find(z => z.id === it.billId) : null;
     // already in MagicDoor: either waiting for the next sync to show on the statement, or on another month's statement
@@ -23381,7 +23387,7 @@ function rcMdWhy(m, row, prop){
   let residualC = rawC - explained, mdC = cents(row.mdNet), raw2 = rawC;
   // the saved figure is out of date (payments or bills MagicDoor posted after it was saved): when today's statement
   // explains the difference better, compare against that and say so
-  const liveRaw = c.calcC - mdLiveC - carry.c, liveRes = liveRaw - explained;
+  const liveRaw = c.calcC - mdLiveC - carryOff, liveRes = liveRaw - explained;
   if(Math.abs(mdC - mdLiveC) > 1 && Math.abs(liveRes) + 1 < Math.abs(residualC)){
     lines.push({k:"mdnow", label:"MagicDoor's figure", conC:0, mdC:mdLiveC, diffC:0, always:true, kind:"timing",
       why:`The console saved MagicDoor's ${monthLabel(m)} figure as ${usd(mdC)}${row.md && row.md.at ? ` on ${fdateS(String(row.md.at).slice(0, 10))}` : ""}; MagicDoor's statement now works out to ${usd(mdLiveC)} — it changed after that. The lines here use today's statement.`});
