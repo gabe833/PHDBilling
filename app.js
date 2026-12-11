@@ -9242,6 +9242,11 @@ function billStatus(b){
   if(d != null && d <= 7) return {k:"due", label:d === 0 ? "Due today" : `Due in ${d}d`, cls:"gold"};
   return {k:"open", label:"To pay", cls:"grey"};
 }
+// "has the owner paid us for this?" — the same answer as the Unpaid bills page, as a small tag under the Owner column
+function billCollTag(b){
+  const o = typeof unpaidCollected === "function" ? unpaidCollected({kind:"bill", b}) : null; if(!o || o.k === "na") return "";
+  return `<div style="margin-top:3px"><span class="tag ${o.k === "yes" ? "green" : o.k === "part" ? "gold" : "red"}" title="${esc(o.tip || o.label)}">${o.k === "yes" ? "✓ Owner paid" : o.k === "part" ? "Partly" : "Owner hasn't paid"}</span></div>`;
+}
 function billOwnerTag(b){
   if(b.status === "void") return "";
   if(b.recover === "phd") return `<span class="muted">PHD expense</span>`;
@@ -9663,7 +9668,7 @@ function pgPmBills(){
   if(!list.length){ card.innerHTML = `<div class="empty"><b>${f === "open" ? "No bills waiting" : "Nothing here"}</b><p>${f === "open" ? "Add one above, or drop the vendor's invoice anywhere on this page." : "Try another filter."}</p></div>`; v.appendChild(card); return; }
   const t = elm("table","tbl bl-tbl");
   const canSel = f === "open" || f === "due" || f === "nonk";
-  t.innerHTML = `<thead><tr>${canSel ? `<th style="width:28px"><input type="checkbox" id="blAll"></th>` : ""}<th>Bill</th><th>Property</th><th class="r">Amount</th><th>${f === "paid" ? "Paid" : "Due"}</th><th>Status</th><th class="bl-c">Nickel</th><th class="bl-c">MagicDoor</th><th>Owner</th><th class="bl-go"></th></tr></thead>
+  t.innerHTML = `<thead><tr>${canSel ? `<th style="width:28px"><input type="checkbox" id="blAll"></th>` : ""}<th>Bill</th><th>Property</th><th class="r">Amount</th><th>${f === "paid" ? "Paid" : "Due"}</th><th>Status</th><th class="bl-c">Nickel</th><th class="bl-c">MagicDoor</th><th>Owner · paid us?</th><th class="bl-go"></th></tr></thead>
     <tbody>${list.map(b => { const p = pmProp(b.propertyId), st = billStatus(b);
       return `<tr data-b="${b.id}">${canSel ? `<td class="nw" data-nos><input type="checkbox" data-sel="${b.id}" ${sel[b.id] ? "checked" : ""}></td>` : ""}
         <td><div class="item-t">${esc(b.vendor || "—")}${b.receipt && b.receipt.url ? ` <a class="att" data-nos data-br="1" href="${esc(b.receipt.url)}" target="_blank" rel="noopener" title="Open the vendor's invoice">${typeof brandIc === "function" && /google\.com/.test(b.receipt.url) ? brandIc("drive") : icon("clip")}</a>` : ""}</div><div class="item-s">${esc(b.memo || b.category || "")}${b.split ? billSplitTag(b) : b.billNo ? ` · #${esc(b.billNo)}` : ""}${b.payNote && b.status !== "paid" ? ` · <i>${esc(b.payNote)}</i>` : ""}</div></td>
@@ -9672,7 +9677,7 @@ function pgPmBills(){
         <td><span class="tag ${st.cls}">${esc(st.label)}</span>${billDupOf(b) ? ` <span class="tag gold" title="Same vendor, rental, amount and date as another bill — check it wasn't entered twice">possible duplicate</span>` : ""}${b.movedTo ? ` <span class="mark grey" title="Billed on a project invoice instead of rent">moved to project</span>` : typeof billTooBig === "function" && billTooBig(b) ? ` <span class="tag gold" title="More than a month's rent — move it to a project and bill the owner">over a month's rent</span>` : ""}${b.pay && b.pay.receipt && b.pay.receipt.url ? ` <a class="mark grey" data-nos href="${esc(b.pay.receipt.url)}" target="_blank" rel="noopener" title="Nickel's payment receipt${b.pay.receipt.delivery === "DEPOSITED" ? " · deposited" : ""}">receipt</a>` : ""}</td>
         <td class="bl-c" data-nos>${billNkCell(b)}</td>
         <td class="bl-c bl-md">${mdBillCell(b)}</td>
-        <td class="bl-o"><div class="bl-ell">${billOwnerTag(b)}</div></td><td class="bl-go"><span class="sc-go">›</span></td></tr>`; }).join("")}</tbody>`;
+        <td class="bl-o"><div class="bl-ell">${billOwnerTag(b)}</div>${b.status === "void" ? "" : billCollTag(b)}</td><td class="bl-go"><span class="sc-go">›</span></td></tr>`; }).join("")}</tbody>`;
   t.querySelectorAll("[data-b]").forEach(tr => tr.onclick = e => { if(e.target.closest("[data-nos]")) return; billSheet(tr.dataset.b); });
   t.querySelectorAll("[data-mdaddb]").forEach(bt => bt.onclick = e => { e.stopPropagation(); const f = mdFindBillItem(bt.dataset.mdaddb); if(f) mdAddOrCharge(f.row, f.it); });
   t.querySelectorAll("[data-sel]").forEach(c => c.onchange = () => { sel[c.dataset.sel] = c.checked; render(); });
