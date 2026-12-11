@@ -8159,6 +8159,14 @@ const STMT_BODY = (first, addr, m) => stmtFill(stmtTpl().body, first, addr, m);
 function stmtEdits(m){ const mm = pmState().meta[m] = pmState().meta[m] || {month:m, deductions:[], withdrawals:[]}; mm.emailEdits = mm.emailEdits || {}; return mm.emailEdits; }
 /* The simple statement breakdown that goes in the email where {breakdown} is: rent, what came out, what the owner gets.
    text for the plain-text copy of the email, html (inline styles, for Gmail) for the one owners see. */
+// an adjustment on the owner's statement: a short line, with the rest of the note in full underneath (nothing cut off)
+function stmtAdjLabel(a){
+  const t = String(a.note || "Adjustment").replace(/\s+/g, " ").trim();
+  let i = t.search(/ — | – |: | \(/), label = i > 0 ? t.slice(0, i) : t, detail = i > 0 ? t.slice(i).replace(/^( — | – |: | \()/, "").replace(/\)$/, "") : "";
+  if(label.length > 80){ const cut = label.slice(0, 78).replace(/\s+\S*$/, ""); detail = (label.slice(cut.length).trim() + (detail ? " — " + detail : "")).trim(); label = cut + "…"; }
+  detail = detail.replace(/MagicDoor\/Payabli payout/gi, "payout").replace(/^\s*[—–-]\s*/, "");
+  return {label, detail};
+}
 function stmtBreakdown(m, pid, inGroup){
   const p = pmProp(pid), row = p && pmRow(m, pid); if(!row) return {text:"", html:""};
   const c = pmCalc(row, p), R = [];
@@ -8171,7 +8179,7 @@ function stmtBreakdown(m, pid, inGroup){
   if(c.adminC) R.push(["Admin fee on repairs", -c.adminC, ""]);
   if(c.pmFeeC) R.push(["Management fee", -c.pmFeeC, ""]);
   if(c.leasingC) R.push(["Leasing fee", -c.leasingC, ""]);
-  (row.adjustments || []).filter(a => cents(a.amount)).forEach(a => R.push([String(a.note || "Adjustment").replace(/\s+/g, " ").slice(0, 90), cents(a.amount), ""]));
+  (row.adjustments || []).filter(a => cents(a.amount)).forEach(a => { const L = stmtAdjLabel(a); R.push([L.label, cents(a.amount), L.detail]); });
   const owe = c.payoutC < 0, totL = owe ? "Balance due from you" : "Paid to you", totC = Math.abs(c.payoutC);
   const sg = v => v < 0 ? "−" + usd(-v) : usd(v);
   const text = R.map(([l, v, n, k]) => `${k === "unit" ? "  " : ""}${l}: ${sg(v)}${n ? " (" + n + ")" : ""}`).concat([`${totL}: ${usd(totC)}`]).join("\n");
@@ -8223,7 +8231,8 @@ function stmtBreakdownMany(m, pids){
   if(tot.admin) R.push(["Admin fees on repairs", -tot.admin, ""]);
   if(tot.pm) R.push(["Management fees", -tot.pm, ""]);
   if(tot.lease) R.push(["Leasing fees", -tot.lease, ""]);
-  if(tot.adj) R.push(["Adjustments", tot.adj, ""]);
+  // say what the adjustments are, rental by rental (the email showed "Adjustments −$41.80" with nothing behind it)
+  if(tot.adj) R.push(["Adjustments", tot.adj, parts.filter(x => x.c.adjC).map(x => `${x.p.name} ${x.c.adjC < 0 ? "−" + usd(-x.c.adjC) : "+" + usd(x.c.adjC)}: ${((pmRow(m, x.p.id) || {}).adjustments || []).filter(a => cents(a.amount)).map(a => (l => l.charAt(0).toLowerCase() + l.slice(1))(stmtAdjLabel(a).label.replace(/…$/, ""))).join("; ")}`).join(" · ")]);
   if(tot.cred) R.push(["Tenant credits", 0, `${usd(tot.cred)} given to tenants, already left out of rental income`]);
   const owe = tot.pay < 0, totL = owe ? "Balance due from you" : "Total paid to you";
   const sg = v => v < 0 ? "−" + usd(-v) : usd(v);
