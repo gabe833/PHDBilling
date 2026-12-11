@@ -9419,12 +9419,14 @@ async function payCall(mode, body, opts){
   if(error){
     if(error.name === "FunctionsFetchError" || /Failed to send a request/i.test(error.message || "")) throw new Error("Couldn't reach the payments function. Check your connection and try again.");
     let msg = error.message; try{ const b = await error.context.json(); if(b && b.error) msg = b.error; }catch(e){}
-    throw new Error(msg);
+    throw new Error(payBusyMsg(msg));
   }
   if(data && Array.isArray(data.docs) && data.docs.length) await payPull(data.docs);   // even when it failed: the record shows why
-  if(data && data.error && !opts.raw) throw new Error(data.error);
+  if(data && data.error && !opts.raw) throw new Error(payBusyMsg(data.error));
   return data || {};
 }
+// Nickel's limit (20 calls a minute) isn't a lost connection: say so
+const payBusyMsg = m => /\b429\b|rate limit|too many requests/i.test(String(m || "")) ? "Nickel is busy (too many requests this minute) — it catches up on its own in a minute" : m;
 // re-read the records the server changed, so the screen shows them right away
 async function payPull(keys){
   for(const key of keys){
