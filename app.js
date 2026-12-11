@@ -8978,6 +8978,7 @@ function stmtEmailSheet(m, pid){
       ${stmtFeeBox(m, xs)}
       <div class="bm-prev-h"><b>Preview</b><span class="muted">what the owner will see</span></div>
       <div class="bm-prev" id="sePrev"></div>
+      <div class="se-lines">${stmtLinesBlock(m, xs)}</div>
       <div class="bm-prev-h" style="margin-top:18px"><b>Email</b><span class="muted">who it goes to and what it says</span></div>
       <div class="f2"><div class="fld"><span>To</span><div class="se-addrs" id="seToBox"></div><input type="hidden" id="seTo" value="${esc(c.to)}"></div><div class="fld"><span>Cc</span><div class="se-addrs" id="seCcBox"></div><input type="hidden" id="seCc" value="${esc(c.cc)}"></div></div>
       <label class="ps-chk" style="margin:0 0 10px"><input type="checkbox" id="seUpd" ${/^Updated/i.test(c.subject) ? "checked" : ""}> This replaces a statement already sent — mark it as an update</label>
@@ -8985,7 +8986,6 @@ function stmtEmailSheet(m, pid){
       <label class="fld"><span>Message</span><textarea id="seBody" rows="13">${esc(c.body)}</textarea><span class="help">{breakdown} becomes the month's summary table: rent, what came out, and what's paid to the owner.</span></label>
       ${xs.map(y => `<div class="se-att">${icon("file")} <a href="#" data-sepdf="${y.p.id}">${esc(stmtFileName(y.p, m))}</a><span class="muted">attached when you send or save from here</span></div>`).join("")}
       ${stmtMdFiles(x.row).length ? `<label class="se-att"><input type="checkbox" id="seAttach" ${stmtAttachOn() ? "checked" : ""}> Also attach ${stmtMdFiles(x.row).length} vendor invoice${stmtMdFiles(x.row).length === 1 ? "" : "s"} from MagicDoor</label>` : ""}
-      ${stmtLinesBlock(x.row)}
       ${grp ? "" : `<label class="ps-chk"><input type="checkbox" id="seTpl"> Use this subject and message for every owner statement from now on</label>`}
       ${!stmtConn() ? `<div class="pm-banner">Connect pm@ first (back on the list).</div>` : !(Number(conn.version) >= 2) ? `<div class="pm-banner">Update the pm@ script (apps-script/Statements.gs) so the summary table shows as a table — until then owners get it as plain lines.</div>` : ""}
       ${stmtConn() && !sig ? `<p class="help" id="seSigNote">${esc(conn.sigNote || "No Gmail signature found for pm@ yet.")}</p>` : ""}
@@ -9015,7 +9015,7 @@ function stmtEmailSheet(m, pid){
     bx.querySelector("button").onclick = () => { stmtSetReview(m, xs, !(rv && !rv.stale)); revDraw(); }; };
   revDraw();
   sh.querySelectorAll("[data-sepdf]").forEach(a => a.onclick = e => { e.preventDefault(); const id = a.dataset.sepdf; downloadPdf(pmStatementPdfHTML(m, id, {attach:!!($("#seAttach") && $("#seAttach").checked)}), stmtFileName(pmProp(id), m)); });
-  stmtWireLines(sh, x.row);
+  stmtWireLines(sh, m);
   // what's typed here is kept as you go (and when the window closes), not only when it's sent
   const keep = final => {
     const E = stmtEdits(m), addr = stmtAddr(x.p), std = grp ? c.std : {subject:STMT_SUBJECT(addr, m), body:STMT_BODY(x.first, addr, m)};
@@ -9121,26 +9121,34 @@ function stmtLine0(it){
   const vague = (!text || STMT_VAGUE.test(text) || STMT_VAGUE.test(core)) && !memo;
   return {title, detail:memo, link, mdFile, vague, auto:true};
 }
-function stmtLinesBlock(row){
+function stmtLinesItems(row, pid){
   const items = (row && row.repairItems) || [];
-  if(!items.length) return "";
+  if(!items.length) return `<div class="sl-list"><div class="sl-r"><span class="muted">No repairs or bills on this statement</span></div></div>`;
   const need = items.filter(it => stmtLine(it).vague).length;
-  return `<div class="sl-h"><b>Lines on the statement</b><span class="muted">${need ? `${need} could say more — add what was done` : "how each charge reads to the owner"}</span></div>
-    <div class="sl-list">${items.map((it, i) => { const L = stmtLine(it), auto = it.stmtDesc ? stmtLine(Object.assign({}, it, {stmtDesc:""})).title : L.title;
-      return `<div class="sl-r${L.vague ? " vague" : ""}"><div class="sl-m"><span class="num">${usd(cents(it.amount))}</span><span class="muted">${esc(it.vendor || "")}${it.date ? " · " + esc(fdateS(it.date)) : ""}</span>${stmtInvLink(L, "sl-inv")}${L.mdFile && (L.vague || !it.stmtDesc) ? `<button type="button" class="btn sm ghost sl-read" data-rd="${i}">Describe from invoice</button>` : ""}</div>
-        <input type="text" data-sl="${i}" data-auto="${esc(auto)}" value="${esc(it.stmtDesc || auto)}" aria-label="Description on the statement">
+  return `<div class="sl-list">${items.map((it, i) => { const L = stmtLine(it), auto = it.stmtDesc ? stmtLine(Object.assign({}, it, {stmtDesc:""})).title : L.title;
+      return `<div class="sl-r${L.vague ? " vague" : ""}"><div class="sl-m"><span class="num">${usd(cents(it.amount))}</span><span class="muted">${esc(it.vendor || "")}${it.date ? " · " + esc(fdateS(it.date)) : ""}</span>${stmtInvLink(L, "sl-inv")}${L.mdFile && (L.vague || !it.stmtDesc) ? `<button type="button" class="btn sm ghost sl-read" data-rd="${pid}|${i}">Describe from invoice</button>` : ""}</div>
+        <input type="text" data-sl="${pid}|${i}" data-auto="${esc(auto)}" value="${esc(it.stmtDesc || auto)}" aria-label="Description on the statement">
         ${L.detail ? `<div class="help">${esc(L.detail)}</div>` : ""}${L.vague ? `<div class="help" style="color:var(--gold)">MagicDoor only says “${esc(it.memo || "Repairs")}”. Say what was repaired, e.g. “Turnover — replaced kitchen faucet, patched and painted bedroom walls”.</div>` : ""}</div>`; }).join("")}</div>`;
 }
-function stmtWireLines(sh, row){
+// every rental in the email: its lines, grouped under its address when there are several
+function stmtLinesBlock(m, xs){
+  const R = xs.map(y => ({p:y.p, row:pmRow(m, y.p.id) || y.row})).filter(r => r.row);
+  if(!R.length) return "";
+  const need = R.reduce((a, r) => a + ((r.row.repairItems || []).filter(it => stmtLine(it).vague).length), 0);
+  return `<div class="sl-h"><b>Lines on the statement</b><span class="muted">${need ? `${need} could say more — add what was done` : "how each charge reads to the owner"}</span></div>`
+    + R.map(r => (R.length > 1 ? `<div class="sl-prop">${esc(r.p.name)}</div>` : "") + stmtLinesItems(r.row, r.p.id)).join("");
+}
+function stmtWireLines(sh, m){
+  const at = key => { const [pid, i] = String(key).split("|"), row = pmRow(m, pid); return {row, it:row && (row.repairItems || [])[Number(i)]}; };
   sh.querySelectorAll("[data-sl]").forEach(inp => inp.onchange = () => {
-    const it = row.repairItems[Number(inp.dataset.sl)]; if(!it) return;
+    const {row, it} = at(inp.dataset.sl); if(!it) return;
     snapshot(); it.stmtDesc = inp.value.trim(); if(!it.stmtDesc || it.stmtDesc === inp.dataset.auto) delete it.stmtDesc;
     if(typeof pmTouch === "function") pmTouch(row);
     commit(); toast("Statement line updated");
     const r = inp.closest(".sl-r"); if(r) r.classList.toggle("vague", !it.stmtDesc && stmtLine(it).vague);
   });
   sh.querySelectorAll("[data-rd]").forEach(b => b.onclick = async () => {
-    const i = Number(b.dataset.rd), it = row.repairItems[i], inp = sh.querySelector(`[data-sl="${i}"]`); if(!it || !inp) return;
+    const {it} = at(b.dataset.rd), inp = sh.querySelector(`[data-sl="${b.dataset.rd}"]`); if(!it || !inp) return;
     b.disabled = true; b.textContent = "Reading the invoice…";
     try{ inp.value = await stmtDescribe(it); inp.dispatchEvent(new Event("change")); b.textContent = "Done"; }
     catch(e){ toast(e.message); b.disabled = false; b.textContent = "Describe from invoice"; }
