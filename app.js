@@ -23352,7 +23352,8 @@ function rcMdWhy(m, row, prop){
     const openC = winNet && got && gotF ? (got.unpaid ? aC : 0) + (feeC && gotF.unpaid ? feeC : 0) : 0;
     const pb = it.billId ? billList().find(z => z.id === it.billId) : null, paidHere = pb && pb.status === "paid";
     if(openC) return add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}${got.unpaid ? "" : " (admin fee)"}`, conC:openC, mdC:0, diffC:-openC, kind:"timing",
-      why:paidHere ? `Paid from here${pb.pay && pb.pay.date ? ` ${fdateS(String(pb.pay.date).slice(0, 10))}` : ""}, but MagicDoor still has it unpaid, so its figure hasn't taken it off. Mark it paid in MagicDoor (below) and the two agree.`
+      why:!got.unpaid ? `MagicDoor paid the bill but hasn't charged its ${usd(feeC)} admin fee yet — it does around the payout; the console takes it off now.`
+        : paidHere ? `Paid from here${pb.pay && pb.pay.date ? ` ${fdateS(String(pb.pay.date).slice(0, 10))}` : ""}, but MagicDoor still has it unpaid, so its figure hasn't taken it off. Mark it paid in MagicDoor (below) and the two agree.`
         : `In MagicDoor${feeC ? " with its admin fee" : ""}, not paid yet — MagicDoor takes it off when it pays the bill, around the payout; the console takes it off now.`});
     if(got && gotF) return;
     const missC = (got ? 0 : aC) + (gotF ? 0 : feeC), b = it.billId ? billList().find(z => z.id === it.billId) : null;
