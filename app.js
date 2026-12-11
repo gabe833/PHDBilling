@@ -8899,6 +8899,8 @@ function feeTierInfo(m, t){
 const feeRowOpen = (m, row) => !!row && !row.deleted && !row.locked && !row.paidOut && !((pmState().meta[m] || {}).closed);
 function feeTierApply(m){
   const changed = [];
+  // the current payout month on — never a month that's already gone out (it once re-rated November from a page left on it)
+  if(m < pmCurrentMonth()) return changed;
   feeTiers().forEach(t => { const inf = feeTierInfo(m, t);
     inf.props.forEach(p => { const row = pmRow(m, p.id); if(!feeRowOpen(m, row) || row.feeRateBy === "manual" || (p.feeRule || {}).type === "flat") return;
       if(has(row.feeRate) && Number(row.feeRate) === inf.rate) return;
@@ -19552,6 +19554,11 @@ function actLines(kind, diff, pre){
     // the ones worth their own wording
     if(kind === "pm_row" && path === "paidOut"){ out.push({k:path, o:c.o, n:c.n, t:has(c.n) ? `Marked the owner payout sent: ${c.n.amount != null ? usd(cents(c.n.amount)) : ""}${c.n.date ? " on " + fdateS(c.n.date) : ""}${c.n.method ? " · " + c.n.method : ""}${c.n.ref ? " · " + c.n.ref : ""}` : "Un-marked the owner payout (no longer shown as sent)"}); return; }
     if(kind === "pm_row" && path === "locked"){ out.push({k:path, o:c.o, n:c.n, t:c.n ? "Locked the month's figures" : "Unlocked the month's figures"}); return; }
+    // an owner statement marked reviewed (or taken back): the rentals' names, not the internal key and numbers
+    if(kind === "pm_meta" && /^reviewed\./.test(path)){ const names = (path.match(/pm_[a-z0-9]+/gi) || []).map(id => (pmProp(id) || {}).name || "a rental");
+      out.push({k:path, o:c.o, n:c.n, t:`${has(c.n) ? (has(c.o) ? "Reviewed again (numbers changed)" : "Statement marked reviewed") : "Statement review taken back"}: ${names.join(", ") || "a statement"}`}); return; }
+    if(kind === "pm_row" && path === "feeRate"){ out.push({k:path, o:c.o, n:c.n, t:has(c.n) ? `PM fee for the month ${has(c.o) ? c.o + "% → " : "set to "}${c.n}%` : `PM fee back to the rental's own rate (was ${c.o}%)`}); return; }
+    if(kind === "pm_row" && path === "feeRateBy"){ if(c.n === "manual") out.push({k:path, o:c.o, n:c.n, t:"PM fee picked by hand"}); return; }
     if(kind === "pm_meta" && last === "closed"){ out.push({k:path, o:c.o, n:c.n, t:c.n ? "Closed the month" : "Reopened the month"}); return; }
     if(kind === "pm_bill" && path === "status"){ out.push({k:path, o:c.o, n:c.n, t:`Bill status: ${actVal(c.o)} → ${actVal(c.n)}`}); return; }
     if(kind === "pm_bill" && path === "pay"){ out.push({k:path, o:c.o, n:c.n, t:has(c.n) ? `Recorded payment: ${[c.n.method, c.n.date && fdateS(c.n.date), c.n.ref].filter(Boolean).join(" · ")}` : "Removed the recorded payment"}); return; }
