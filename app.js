@@ -7029,10 +7029,12 @@ function pgPmProperty(){
       ${[...md.leases].sort((a, b) => String(unitName(a.unitId)).localeCompare(unitName(b.unitId), undefined, {numeric:true})).map(x => `<tr><td><b>${esc(unitName(x.unitId) || x.unitName || "")}</b></td><td>${esc(mdTenants(x)) || "—"}</td><td class="r num">${x.rent ? usd(cents(x.rent)) : "—"}</td>
         <td class="r num">${x.balance > 0 ? `<span style="color:var(--red)">${usd(cents(x.balance))}</span>` : `<span class="muted">paid</span>`}</td></tr>`).join("")}</tbody></table>`;
   } else if(tab === "repairs"){
-    const vend = {}; items.forEach(it => { const k = it.vendor || "Other"; vend[k] = (vend[k] || 0) + cents(it.amount); });
-    inner = `<div class="pp-vend">${Object.entries(vend).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, c]) => `<span>${esc(k)} <b class="num">${usd0(c)}</b></span>`).join("")}<span class="muted" style="margin-left:auto">Total <b class="num">${usd(items.reduce((a, it) => a + cents(it.amount), 0))}</b></span></div>
+    items.forEach(it => { it._copy = strayCopyOf(it, p.id); });
+    const real = items.filter(it => !it._copy);
+    const vend = {}; real.forEach(it => { const k = it.vendor || "Other"; vend[k] = (vend[k] || 0) + cents(it.amount); });
+    inner = `<div class="pp-vend">${Object.entries(vend).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, c]) => `<span>${esc(k)} <b class="num">${usd0(c)}</b></span>`).join("")}<span class="muted" style="margin-left:auto">Total <b class="num">${usd(real.reduce((a, it) => a + cents(it.amount), 0))}</b></span></div>
       <table class="tbl pp-tbl"><thead><tr><th>Date</th><th>Vendor</th><th>What</th><th class="r">Amount</th><th></th></tr></thead><tbody>
-      ${items.slice(0, 80).map(it => `<tr><td class="muted nw">${it.date ? esc(pmDY(it.date)) : esc(monthShort(it.month))}</td><td class="nw">${esc(it.vendor || "—")}</td><td class="pp-what">${esc(stmtLine(it).title)}${it.recurring ? ' <span class="mark grey">recurring</span>' : ""}</td><td class="r num">${usd(cents(it.amount))}</td>
+      ${items.slice(0, 80).map(it => `<tr><td class="muted nw">${it.date ? esc(pmDY(it.date)) : esc(monthShort(it.month))}</td><td class="nw">${esc(it.vendor || "—")}</td><td class="pp-what">${esc(stmtLine(it).title)}${it.recurring ? ' <span class="mark grey">recurring</span>' : ""}${it._copy ? ` <span class="tag gold" title="The same invoice file and amount are on ${esc(it._copy.name)} (${esc(monthShort(it._copy.month))}), where it's billed and in MagicDoor. This copy isn't counted here.">Copy — belongs to ${esc(it._copy.name)}</span>` : ""}</td><td class="r num"${it._copy ? ' style="text-decoration:line-through;color:var(--muted)"' : ""}>${usd(cents(it.amount))}</td>
         <td class="r">${stmtInvLink(stmtLine(it), "")}</td></tr>`).join("")}</tbody></table>`;
   } else {
     inner = `<div class="pp-two">
@@ -9539,6 +9541,23 @@ async function nkRun(op, args, label){
 /* Repairs not in MagicDoor: every repair on an owner statement (Sept 2026 on) for a rental linked to MagicDoor that
    MagicDoor doesn't have yet — so its owner statement would miss it. "Entered — waiting" ones are marked as entered and
    link on the next sync; anything still waiting a day after a sync was most likely entered differently (check it). */
+/* A repair copied onto the wrong rental: the same invoice file and amount sit on another rental's item that is the
+   real one (it has the bill, or is in MagicDoor), and this copy has neither. That month's payout may never have charged
+   the copy (31 Radcliffe St, Sep 2026: B&D #38901 for 3259 Heathland Way — the workbook's $1,231.83 left it out).
+   Such a copy is kept out of the MagicDoor list and marked on the rental's Repairs tab. */
+let _strayIdx = null;
+function strayCopyOf(it, pid){
+  if(!it || !it.link || it.billId || it.mdBill) return null;
+  const sig = Object.keys(pmState().rows).length + "|" + (S.md ? S.md.syncedAt : "");
+  if(!_strayIdx || _strayIdx.sig !== sig){
+    const by = new Map();
+    Object.values(pmState().rows).forEach(r => { if(!r || r.deleted) return; (r.repairItems || []).forEach(x => { if(!x.link) return;
+      const k = String(x.link).replace(/[?#].*$/, ""); if(!by.has(k)) by.set(k, []); by.get(k).push({pid:r.propertyId, month:r.month, x}); }); });
+    _strayIdx = {sig, by};
+  }
+  const k = String(it.link).replace(/[?#].*$/, ""), hit = (_strayIdx.by.get(k) || []).find(o => o.pid !== pid && cents(o.x.amount) === cents(it.amount) && (o.x.billId || o.x.mdBill));
+  return hit ? {pid:hit.pid, month:hit.month, name:(pmProp(hit.pid) || {}).name || "another rental"} : null;
+}
 function mdMissingList(){
   if(typeof mdReady !== "function" || !mdReady()) return [];
   const out = [], since = "2026-09", L = mdLinks().links || {};
@@ -9554,6 +9573,7 @@ function mdMissingList(){
     (row.repairItems || []).forEach(it => {
       if(it.payer === "tenant"){ if(cents(it.amount) > 0 && !it.tenantCharge) out.push({p, row, it, st:"missing", tenant:true, twin:null, feeC:0}); return; }
       let st = mdItemState(it); if(st !== "missing" && st !== "added") return;
+      if(st === "missing" && strayCopyOf(it, p.id)) return;          // a copy of another rental's repair: that one is in MagicDoor
       if(st === "missing" && inMd(p, row, it)) st = "unlinked";
       out.push({p, row, it, st, twin:st === "missing" ? mdItemTwin(it, p) : null, feeC:itemFeeC(it, p)}); });
   });
