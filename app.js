@@ -23279,7 +23279,10 @@ function rcMdWhy(m, row, prop){
   const sumA = L => (L || []).reduce((a, b) => a + cents(b.a != null ? b.a : b), 0);
   const fd = d => fdateS(String(d).slice(0, 10)), lines = [];
   const add = (o) => { if(Math.abs(o.diffC || 0) > 1 || o.always) lines.push(o); };
-  const carry = rcCarried(prop, m), rawC = c.calcC - cents(row.mdNet) - carry.c;
+  // the saved figure from the payout-window statement (Nov 16 – Dec 15) is cash in less cash out: bills MagicDoor carries
+  // unpaid were never taken off it, so they aren't taken off again here (1811 Meadowlawn: $1,606 of October bills)
+  const stp = PMCore.mdStmtPay(S.md, mp, m), winNet = !!stp && Math.abs(cents(row.mdNet) - cents((stp.cashIn || 0) - (stp.cashOut || 0))) <= 1;
+  const carry = rcCarried(prop, m), carryOff = winNet ? 0 : carry.c, rawC = c.calcC - cents(row.mdNet) - carryOff;
 
   // 1 · rent: MagicDoor's statement counts payments by the day they arrived; its tenant ledger says which month they paid
   const leases = (S.md.leases || []).filter(l => l.propertyId === mp && (!x.unit || !l.unitId || l.unitId === x.unit.id || !shared));
@@ -23381,7 +23384,7 @@ function rcMdWhy(m, row, prop){
   let residualC = rawC - explained, mdC = cents(row.mdNet), raw2 = rawC;
   // the saved figure is out of date (payments or bills MagicDoor posted after it was saved): when today's statement
   // explains the difference better, compare against that and say so
-  const liveRaw = c.calcC - mdLiveC - carry.c, liveRes = liveRaw - explained;
+  const liveRaw = c.calcC - mdLiveC - carryOff, liveRes = liveRaw - explained;
   if(Math.abs(mdC - mdLiveC) > 1 && Math.abs(liveRes) + 1 < Math.abs(residualC)){
     lines.push({k:"mdnow", label:"MagicDoor's figure", conC:0, mdC:mdLiveC, diffC:0, always:true, kind:"timing",
       why:`The console saved MagicDoor's ${monthLabel(m)} figure as ${usd(mdC)}${row.md && row.md.at ? ` on ${fdateS(String(row.md.at).slice(0, 10))}` : ""}; MagicDoor's statement now works out to ${usd(mdLiveC)} — it changed after that. The lines here use today's statement.`});
