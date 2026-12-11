@@ -4376,7 +4376,9 @@ const PMCore = (function(){
     const repairsC = has(row.repairs) ? cents(row.repairs) : itemsC;
     const adminC = has(row.adminFee) ? cents(row.adminFee) : itemsFeeC;
     const rule = (prop && prop.feeRule) || {type:"pct", rate:10};
-    const ruleFeeC = rule.type === "flat" ? (recv > 0 ? cents(rule.amount) : 0) : Math.round(recv * Number(rule.rate || 0) / 100);
+    // a month's own rate (volume pricing: Ford Smith's rentals pay 8% when together they're over $12,000 of rent, else 10%)
+    const ruleRate = has(row.feeRate) ? Number(row.feeRate) : Number(rule.rate || 0);
+    const ruleFeeC = rule.type === "flat" ? (recv > 0 ? cents(rule.amount) : 0) : Math.round(recv * ruleRate / 100);
     // a PHD fee credit (fee waived on a unit to make up for something) lowers the fee until MagicDoor charges its own
     const pmFeeC = has(row.pmFee) ? cents(row.pmFee) : Math.max(0, ruleFeeC - nz(row.feeCredit));
     const leasingC = nz(row.leasingFee), otherC = nz(row.otherIncome);
@@ -8858,6 +8860,61 @@ async function stmtAutoOnClose(m){
 }
 
 /* ---------- one statement email: see it, edit it, send it ---------- */
+/* volume pricing: an owner's rentals together over a rent amount pay a lower PM fee — Ford Smith (Brad Home Buyers and
+   Rising Tide): 8% when the month's rent across all of them is over $12,000, back to 10% when it isn't. Applied to open
+   months only (never a locked or paid one); a rate picked by hand on the statement stays until put back to automatic. */
+function feeTiers(){
+  const t = (S.pmSettings || {}).feeTiers; if(Array.isArray(t)) return t;
+  const ids = (S.owners || []).filter(o => /\bford smith\b/i.test(ownerLabel(o))).map(o => o.id);
+  return ids.length ? [{id:"ft_ford", name:"Ford Smith", ownerIds:ids, overC:1200000, high:8, low:10}] : [];
+}
+function feeTierSave(list){ snapshot(); S.pmSettings = Object.assign({}, S.pmSettings || {}, {feeTiers:list}); commit(); }
+const feeTierFor = p => p ? feeTiers().find(t => (t.ownerIds || []).includes(p.ownerId)) || null : null;
+function feeTierInfo(m, t){
+  const props = pmState().properties.filter(p => (t.ownerIds || []).includes(p.ownerId) && !p.archived);
+  let totC = 0; props.forEach(p => { const r = pmRow(m, p.id); if(!r || r.deleted) return; totC += has(r.rentDue) ? cents(r.rentDue) : nz(r.rentReceived); });
+  return {props, totC, rate:totC > t.overC ? t.high : t.low};
+}
+const feeRowOpen = (m, row) => !!row && !row.deleted && !row.locked && !row.paidOut && !((pmState().meta[m] || {}).closed);
+function feeTierApply(m){
+  const changed = [];
+  feeTiers().forEach(t => { const inf = feeTierInfo(m, t);
+    inf.props.forEach(p => { const row = pmRow(m, p.id); if(!feeRowOpen(m, row) || row.feeRateBy === "manual" || (p.feeRule || {}).type === "flat") return;
+      if(has(row.feeRate) && Number(row.feeRate) === inf.rate) return;
+      changed.push({p, row, from:has(row.feeRate) ? Number(row.feeRate) : Number((p.feeRule || {}).rate || 0), to:inf.rate, t, inf}); }); });
+  if(!changed.length) return changed;
+  snapshot(); changed.forEach(c => { c.row.feeRate = c.to; c.row.feeRateBy = "auto"; pmTouch(c.row); }); commit();
+  if(typeof actLog === "function") actLog("rentals", `${monthLabel(m)} PM fee, volume pricing: ${changed.map(c => `${c.p.name} ${c.from}% → ${c.to}%`).join(", ")} (${changed[0].t.name}'s rent ${usd(changed[0].inf.totC)} ${changed[0].inf.totC > changed[0].t.overC ? "is over" : "isn't over"} ${usd(changed[0].t.overC)})`, {side:"pm"});
+  return changed;
+}
+// the statement window's PM fee box: what rate, why, and buttons to change it before reviewing
+function stmtFeeBox(m, xs){
+  const R = xs.map(y => ({p:y.p, row:pmRow(m, y.p.id)})).filter(r => r.row && (r.p.feeRule || {}).type !== "flat");
+  if(!R.length) return "";
+  const t = feeTierFor(xs[0].p), inf = t && feeTierInfo(m, t), rateOf = r => has(r.row.feeRate) ? Number(r.row.feeRate) : Number((r.p.feeRule || {}).rate || 0);
+  const rates = [...new Set(R.map(rateOf))], manual = R.some(r => r.row.feeRateBy === "manual"), open = R.some(r => feeRowOpen(m, r.row)), one = rates.length === 1 ? rates[0] : null;
+  const why = t ? `${esc(t.name)}'s rentals: ${usd(inf.totC)} of rent this month — ${inf.totC > t.overC ? `over ${usd(t.overC)}, so ${t.high}%` : `not over ${usd(t.overC)}, so ${t.low}%`}${manual ? ". Set by hand here instead." : "."}` : "No volume pricing for this owner — each rental's own fee rule.";
+  return `<div class="se-fee"><div class="se-fee-t"><b>PM fee ${rates.map(r => r + "%").join(" / ")}</b>${manual ? ` <span class="tag gold">set by hand</span>` : t ? ` <span class="tag">automatic</span>` : ""}<div class="help" style="margin:2px 0 0">${why}</div></div>
+    ${open ? `<div class="se-fee-b">${[...new Set([8, 10].concat(t ? [t.high, t.low] : []))].sort((a, b) => a - b).map(r => `<button type="button" class="btn sm ${one === r ? "primary" : ""}" data-sefee="${r}">${r}%</button>`).join("")}<button type="button" class="btn sm ghost" data-sefee="custom">Other…</button>${manual && t ? `<button type="button" class="btn sm ghost" data-sefee="auto">Back to automatic</button>` : ""}${t ? "" : `<button type="button" class="btn sm ghost" data-sefee="tier">Volume pricing…</button>`}</div>` : `<div class="help">Locked or paid — the fee can't change now.</div>`}</div>`;
+}
+function stmtFeeWire(m, xs, reopen){
+  document.querySelectorAll(".sheet.on [data-sefee]").forEach(b => b.onclick = () => {
+    const v = b.dataset.sefee, R = xs.map(y => ({p:y.p, row:pmRow(m, y.p.id)})).filter(r => feeRowOpen(m, r.row) && (r.p.feeRule || {}).type !== "flat");
+    if(v === "tier"){
+      const over = prompt(`Volume pricing for ${ownerLabel(ownerById(xs[0].p.ownerId)) || "this owner"}: lower fee when the month's rent across all their rentals is over (dollars)`, "12000"); if(over == null) return;
+      const hi = prompt("PM fee when over (%)", "8"); if(hi == null) return; const lo = prompt("PM fee otherwise (%)", "10"); if(lo == null) return;
+      const ids = [...new Set(xs.map(y => y.p.ownerId).filter(Boolean))];
+      feeTierSave(feeTiers().concat([{id:"ft_" + uid(), name:ownerLabel(ownerById(ids[0])) || "Owner", ownerIds:ids, overC:Math.round(Number(over) * 100), high:Number(hi), low:Number(lo)}]));
+      feeTierApply(m); return reopen();
+    }
+    if(v === "auto"){ snapshot(); R.forEach(r => { delete r.row.feeRateBy; pmTouch(r.row); }); commit(); feeTierApply(m); return reopen(); }
+    let rate = Number(v);
+    if(v === "custom"){ const a = prompt("PM fee for " + (R.length > 1 ? `these ${R.length} rentals` : R[0] ? R[0].p.name : "this rental") + " this month (%)", ""); if(a == null || a === "" || !(Number(a) >= 0 && Number(a) <= 30)) return; rate = Number(a); }
+    snapshot(); R.forEach(r => { r.row.feeRate = rate; r.row.feeRateBy = "manual"; pmTouch(r.row); }); commit();
+    if(typeof actLog === "function") actLog("rentals", `${monthLabel(m)} PM fee set to ${rate}% by hand: ${R.map(r => r.p.name).join(", ")}`, {side:"pm"});
+    toast(`PM fee ${rate}% for ${R.length === 1 ? R[0].p.name : R.length + " rentals"}`, true); reopen();
+  });
+}
 // ← / → step through the statements in the list it was opened from (Owner payouts' Not ready, or every statement)
 let STMT_NAV = null;
 function stmtNavStep(m, pids, dir){
@@ -8875,6 +8932,7 @@ document.addEventListener("keydown", e => {
   e.preventDefault(); btn.click();
 });
 function stmtEmailSheet(m, pid){
+  try{ feeTierApply(m); }catch(e){ console.warn("fee tiers", e); }
   const sh = $("#sheet"), cands = stmtCandidates(m), x = cands.find(c => c.p.id === pid); if(!x) return;
   // statements going to the same people go as one email: this window shows and sends that one email
   const xs = stmtGroupFor(m, x, cands), grp = xs.length > 1, pids = xs.map(y => y.p.id);
@@ -8894,12 +8952,14 @@ function stmtEmailSheet(m, pid){
         const inP = linked.filter(y => y.done.portal), outP = linked.filter(y => !y.done.portal);
         return `<div class="sm-box" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span><b>MagicDoor owner portal:</b> ${outP.length ? `${inP.length ? `${inP.length} of ${linked.length} there · ` : ""}${outP.length === 1 && linked.length === 1 ? "not there yet" : `${outP.length} not there yet`}` : `there since ${esc(fdateS(String(linked[0].done.portal.at).slice(0, 10)))}`}. Sending from here puts ${xs.length > 1 ? "them" : "it"} there too.</span>${outP.length ? `<button class="btn sm" id="sePortal" type="button" style="margin-left:auto">Upload ${outP.length > 1 ? outP.length + " " : ""}to MagicDoor</button>` : ""}</div>`; })()}
       ${x.why ? `<div class="pm-banner">${esc(x.why)}</div>` : ""}
+      ${stmtFeeBox(m, xs)}
+      <div class="bm-prev-h"><b>Preview</b><span class="muted">what the owner will see</span></div>
+      <div class="bm-prev" id="sePrev"></div>
+      <div class="bm-prev-h" style="margin-top:18px"><b>Email</b><span class="muted">who it goes to and what it says</span></div>
       <div class="f2"><div class="fld"><span>To</span><div class="se-addrs" id="seToBox"></div><input type="hidden" id="seTo" value="${esc(c.to)}"></div><div class="fld"><span>Cc</span><div class="se-addrs" id="seCcBox"></div><input type="hidden" id="seCc" value="${esc(c.cc)}"></div></div>
       <label class="ps-chk" style="margin:0 0 10px"><input type="checkbox" id="seUpd" ${/^Updated/i.test(c.subject) ? "checked" : ""}> This replaces a statement already sent — mark it as an update</label>
       <label class="fld"><span>Subject</span><input type="text" id="seSub" value="${esc(c.subject)}"></label>
       <label class="fld"><span>Message</span><textarea id="seBody" rows="13">${esc(c.body)}</textarea><span class="help">{breakdown} becomes the month's summary table: rent, what came out, and what's paid to the owner.</span></label>
-      <div class="bm-prev-h"><b>Preview</b><span class="muted">what the owner will see</span></div>
-      <div class="bm-prev" id="sePrev"></div>
       ${xs.map(y => `<div class="se-att">${icon("file")} <a href="#" data-sepdf="${y.p.id}">${esc(stmtFileName(y.p, m))}</a><span class="muted">attached when you send or save from here</span></div>`).join("")}
       ${stmtMdFiles(x.row).length ? `<label class="se-att"><input type="checkbox" id="seAttach" ${stmtAttachOn() ? "checked" : ""}> Also attach ${stmtMdFiles(x.row).length} vendor invoice${stmtMdFiles(x.row).length === 1 ? "" : "s"} from MagicDoor</label>` : ""}
       ${stmtLinesBlock(x.row)}
@@ -8958,6 +9018,7 @@ function stmtEmailSheet(m, pid){
   closeSheet.before = flush;
   [sub, body].forEach(i => i.addEventListener("input", saveSoon));
   $("#seBack").onclick = () => { flush(); closeSheet.before = null; pmStatementMailSheet(m); };
+  stmtFeeWire(m, xs, () => { flush(); closeSheet.before = null; stmtEmailSheet(m, pid); });
   [["#seNavPrev", -1], ["#seNavNext", 1]].forEach(([sel, dir]) => { const b0 = $(sel); if(b0) b0.onclick = () => { const to = stmtNavStep(m, pids, dir); if(!to) return; flush(); closeSheet.before = null; stmtEmailSheet(m, to.id); }; });
   const go = async send => {
     clearTimeout(saveT); keep(true);
@@ -20309,7 +20370,7 @@ function pmUnitLines(p, m){
   const x = typeof mdReady === "function" && mdReady() ? mdFor(p.id) : null;
   if(!x || !x.whole || !x.property || !(x.units || []).length || x.units.length < 2) return [];
   const leases = (S.md.leases || []).filter(l => l.propertyId === x.property.id && !l.draft);
-  const rule = p.feeRule || {}, rate = rule.type === "flat" ? 0 : Number(rule.rate || 0);
+  const rule = p.feeRule || {}, r0 = pmRow(m, p.id), rate = rule.type === "flat" ? 0 : (r0 && has(r0.feeRate) ? Number(r0.feeRate) : Number(rule.rate || 0));
   return x.units.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, {numeric:true})).map(u => {
     const gs = leases.filter(l => l.unitId === u.id).map(l => ({l, g:(l.months || {})[m]})).filter(y => y.g);
     let rentC = 0, credC = 0, paidC = 0, date = "";
@@ -21114,6 +21175,7 @@ const poBusinessDays = (iso, n) => { let d = new Date(iso + "T12:00:00"), k = 0;
 function pgPayouts(){
   const P2 = pmState(); if(!P2.properties.length) return pmEmpty();
   const m = S.ui.poMonth || pmCurrentMonth(), v = $("#view"), today = todayISO();
+  try{ feeTierApply(m); }catch(e){ console.warn("fee tiers", e); }
   const rows = poRows(m), sel = S.ui.poSel = S.ui.poSel || {};
   let ready = rows.filter(x => x.k === "owed" && (x.via === "nickel" || S.ui.poMd)); const mdRows = rows.filter(x => x.k === "owed" && x.via === "magicdoor");
   // splits: several properties' payouts pooled and shared between several payees

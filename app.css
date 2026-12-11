@@ -3101,3 +3101,6 @@ html:has(.sheet.on), html:has(.sheet.on) body{overflow:hidden}
 .po-acts{font-size:12px;margin-top:2px;color:var(--ink-3,#6B7775)}
 .po-acts a{color:inherit}
 .po-acts a:hover{color:var(--acc,#1D5C57)}
+.se-fee{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--line-2);border-radius:12px;background:var(--panel-2);margin:0 0 16px}
+.se-fee-t{flex:1 1 220px;min-width:0}
+.se-fee-b{display:flex;gap:6px;flex-wrap:wrap}

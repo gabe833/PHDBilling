@@ -44,7 +44,9 @@ const PMCore = (function(){
     const repairsC = has(row.repairs) ? cents(row.repairs) : itemsC;
     const adminC = has(row.adminFee) ? cents(row.adminFee) : itemsFeeC;
     const rule = (prop && prop.feeRule) || {type:"pct", rate:10};
-    const ruleFeeC = rule.type === "flat" ? (recv > 0 ? cents(rule.amount) : 0) : Math.round(recv * Number(rule.rate || 0) / 100);
+    // a month's own rate (volume pricing: Ford Smith's rentals pay 8% when together they're over $12,000 of rent, else 10%)
+    const ruleRate = has(row.feeRate) ? Number(row.feeRate) : Number(rule.rate || 0);
+    const ruleFeeC = rule.type === "flat" ? (recv > 0 ? cents(rule.amount) : 0) : Math.round(recv * ruleRate / 100);
     // a PHD fee credit (fee waived on a unit to make up for something) lowers the fee until MagicDoor charges its own
     const pmFeeC = has(row.pmFee) ? cents(row.pmFee) : Math.max(0, ruleFeeC - nz(row.feeCredit));
     const leasingC = nz(row.leasingFee), otherC = nz(row.otherIncome);
