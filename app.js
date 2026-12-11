@@ -4799,7 +4799,9 @@ const PMCore = (function(){
         const rvw = ((meta[m] || {}).recon || {})[p.id], rvSig = rvw && rvw.sig ? String(rvw.sig).split("|") : null;
         const explained = !!rvSig && rvSig[0] === String(c.dueC) && rvSig[1] === String(c.recv) && rvSig[2] === String(c.calcC) && rvSig[3] === (r.mdNet != null && r.mdNet !== "" ? String(Math.round(Number(r.mdNet) * 100)) : "");
         const tooEarly = m === curM && day < Math.max(1, (Number(S.payoutDay) || 15) - 5);
-        if(!explained && !tooEarly) c.flags.filter(f => f.level === "warn" && /^Doesn't match MagicDoor/.test(f.text)).forEach(f =>
+        // Reconcile's line-by-line check (o.mdOk, console only) already explains it: timing, carried bills — not an alert
+        const mdFine = typeof o.mdOk === "function" && (() => { try{ return !!o.mdOk(m, p.id); }catch(e){ return false; } })();
+        if(!explained && !tooEarly && !mdFine) c.flags.filter(f => f.level === "warn" && /^Doesn't match MagicDoor/.test(f.text)).forEach(f =>
           add({key:`mdstmt|${p.id}|${m}|${Math.round(c.calcC)}`, type:"mismatch", level:"warn", propId:p.id, month:m, title:`Doesn't match MagicDoor · ${p.name}`, detail:f.text.replace(/^Doesn't match MagicDoor's owner statement: /, "") + ` — ${monthLabel(m)}.`, action:"openRow"}));
       });
     });
@@ -4810,10 +4812,14 @@ const PMCore = (function(){
       const mdRen = mdx && mdOf(p.id) && mdOf(p.id).lease && !mdOf(p.id).lease.combined ? mdRenewal(md, mdOf(p.id).lease.id) : null;
       if(mdRen) add({key:`mdren|${p.id}|${mdRen.id}|${mdRen.status}`, type:"lease", level:"info", propId:p.id, title:`Renewal ${/sign/i.test(mdRen.status) ? "out for signing" : "offered"} · ${p.name}`,
                      detail:`In MagicDoor${mdRen.newEnd ? " · new end date " + shortDate(mdRen.newEnd) + " '" + mdRen.newEnd.slice(2, 4) : ""}${mdRen.newRent ? " · new rent " + usd(cents(mdRen.newRent)) : ""}.`, action:"openProp"});
-      else if(p.status === "active" && p.leaseEnd && !p.monthToMonth){
-        const left = dayNum(p.leaseEnd) - tn;
-        if(left < 0 && left > -400) add({key:`expired|${p.id}|${p.leaseEnd}`, type:"lease", level:"warn", propId:p.id, title:`Lease ended ${shortDate(p.leaseEnd)} · ${p.name}`, detail:"Renew, confirm month-to-month, or record the move-out.", action:"openProp"});
-        else if(left >= 0 && left <= S.renewalDays) add({key:`renew|${p.id}|${p.leaseEnd}`, type:"lease", level:left <= 30 ? "warn" : "info", propId:p.id, title:`Lease ends in ${left} day${left === 1 ? "" : "s"} · ${p.name}`, detail:`Ends ${shortDate(p.leaseEnd)}${p.tenants ? " · " + p.tenants : ""} — start the renewal conversation.`, action:"openProp"});
+      // MagicDoor's lease decides when it has one: renewed or month-to-month there clears the alert here
+      const mL = mdOf(p.id) && mdOf(p.id).lease && !mdOf(p.id).lease.combined ? mdOf(p.id).lease : null;
+      const leaseEnd = mL && mL.end && (!p.leaseEnd || mL.end > p.leaseEnd) ? mL.end : p.leaseEnd, mtm = p.monthToMonth || !!(mL && mL.monthToMonth);
+      if(mdRen){}
+      else if(p.status === "active" && leaseEnd && !mtm){
+        const left = dayNum(leaseEnd) - tn;
+        if(left < 0 && left > -400) add({key:`expired|${p.id}|${leaseEnd}`, type:"lease", level:"warn", propId:p.id, title:`Lease ended ${shortDate(leaseEnd)} · ${p.name}`, detail:"Renew, confirm month-to-month, or record the move-out.", action:"openProp"});
+        else if(left >= 0 && left <= S.renewalDays) add({key:`renew|${p.id}|${leaseEnd}`, type:"lease", level:left <= 30 ? "warn" : "info", propId:p.id, title:`Lease ends in ${left} day${left === 1 ? "" : "s"} · ${p.name}`, detail:`Ends ${shortDate(leaseEnd)}${p.tenants ? " · " + p.tenants : ""} — start the renewal conversation.`, action:"openProp"});
       }
       if((p.status === "marketing" || p.status === "vacant") && p.statusSince){
         const d = tn - dayNum(p.statusSince);
@@ -4839,6 +4845,20 @@ const PMCore = (function(){
     });
 
     // MagicDoor: live balances, evictions, deposits after move-out, fees, links
+    if(mdx && day >= 2){
+      // a lease that's running with no rent charged for this month (103 Roberta A, Dec 2026: its recurring rent wasn't set,
+      // so MagicDoor never charged it and nothing looked late) — clears itself once the charge is in MagicDoor
+      const m0 = curM + "-01";
+      (md.leases || []).forEach(l => {
+        if(!l || l.draft || l.ended || !l.start || l.start > today || (l.end && l.end < m0 && !l.monthToMonth)) return;
+        if(l.months && l.months[curM] && Number(l.months[curM].rent) > 0) return;
+        const p = live.find(q => { const x = mdOf(q.id); return x && x.property && x.property.id === l.propertyId && (!x.unit || !l.unitId || x.unit.id === l.unitId); });
+        if(!p || p.status === "vacant" || p.status === "marketing" || /\btest\b/i.test(p.name)) return;
+        const who = (l.tenants || []).filter(t => !t.movedOut).map(t => t.name).join(" / ");
+        add({key:`nocharge|${l.id}|${curM}`, type:"late", level:"urgent", propId:p.id, month:curM, title:`No ${monthLabel(curM).split(" ")[0]} rent charged · ${p.name}${l.unitName && !/^home$/i.test(l.unitName) ? " " + l.unitName : ""}`,
+          detail:`MagicDoor hasn't charged this month's rent on the lease${who ? " (" + who + ")" : ""}${Number(l.rent) > 0 ? "" : " — its recurring rent isn't set up"}. Add the charge in MagicDoor and fix the recurring rent so it charges on the 1st.`, action:"openProp"});
+      });
+    }
     if(mdx){
       const synced = md.syncedAt ? String(md.syncedAt).slice(0, 10) : "";
       if(synced && tn - dayNum(synced) >= 2) add({key:`mdstale|${synced}`, type:"setup", level:"warn", title:`MagicDoor hasn't synced since ${shortDate(synced)}`, detail:"Rent balances may be out of date. Open MagicDoor and click Sync now; if it fails, the message says why.", action:"openMd"});
@@ -4960,7 +4980,8 @@ function pmSettings(){ return Object.assign({}, PMCore.DEFAULTS, S.pmSettings ||
 function pmAlertState(){ if(!S.pmAlerts || typeof S.pmAlerts !== "object") S.pmAlerts = {}; return S.pmAlerts; }
 function pmAlerts(){
   if(!pmState().properties.length) return [];
-  return PMCore.alerts({pm:pmState(), owners:S.owners || [], settings:pmSettings(), today:todayISO(), state:pmAlertState(), md:mdReady() ? S.md : null, mdLinks:mdLinks().links, billUnit:mdLinks().billUnit || {},
+  const rcCache = {}, mdOk = (m, pid) => { if(typeof rcData !== "function") return false; const R = rcCache[m] = rcCache[m] || rcData(m); const r = R.find(x => x.prop.id === pid); return !!(r && r.steps && r.steps.md && r.steps.md.s !== "bad"); };
+  return PMCore.alerts({mdOk, pm:pmState(), owners:S.owners || [], settings:pmSettings(), today:todayISO(), state:pmAlertState(), md:mdReady() ? S.md : null, mdLinks:mdLinks().links, billUnit:mdLinks().billUnit || {},
                         inbox:(typeof INBOX !== "undefined" ? INBOX.items.filter(i => ibSideOf(i) !== "projects") : [])});
 }
 function pmRentStatus(m, p){ const r = pmRow(m, p.id); if(r) r._lateAfter = pmSettings().lateAfterDay; return PMCore.rentStatus(r, p, todayISO()); }
