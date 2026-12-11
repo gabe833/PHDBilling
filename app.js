@@ -21391,6 +21391,9 @@ async function poBalLoad(force){
         const mi = MON.indexOf(mm[2].toLowerCase()); if(mi < 0) return;
         const at = String(x.at).slice(0, 7), y = Number(at.slice(0, 4)) - (mi + 1 > Number(at.slice(5, 7)) ? 1 : 0);
         moves.push({name:mm[1].trim(), month:`${y}-${String(mi + 1).padStart(2, "0")}`, c:x.amountC, at:x.at}); });
+      // a transfer Nickel only lists on the sending account: PM Operating → Rental Income (6 Murray Hill's check, Dec 10)
+      its.forEach(x => { if(x.source === "NB_TRANSFER" && /operating/i.test(x.account) && x.status === "COMPLETED" && /rental income|pm income/i.test(String(x.desc || "")) && !/owner money held/i.test(String(x.desc || "")))
+        otherIn.push({c:Math.abs(x.amountC), at:x.at, who:String(x.desc || "").split("\n")[0]}); });
       its.forEach(x => { if(!/rental income/i.test(x.account) || /^(FAILED|CANCELLED|CANCELED|RETURNED)$/i.test(x.status)) return;
         const txt = [x.who, x.what, x.desc].join(" ");
         // the escrow account is ··8191; other First Capital accounts (··8176 Liberty checks, ··4096) are rent coming in
