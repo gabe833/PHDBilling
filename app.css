@@ -3106,3 +3106,5 @@ html:has(.sheet.on), html:has(.sheet.on) body{overflow:hidden}
 .se-fee-b{display:flex;gap:6px;flex-wrap:wrap}
 .sl-prop{font-weight:600;font-size:13.5px;margin:12px 0 6px}
 .se-lines{margin:14px 0 4px}
+.po-payto{font-size:12px;margin-top:2px}
+.po-payto a{font-size:12px}

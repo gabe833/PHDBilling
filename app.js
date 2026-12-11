@@ -21323,8 +21323,11 @@ function pgPayouts(){
   if(notRev.length || noPay.length){
     const c = elm("div", "card po-nr");
     const nm = x => x.split ? `<b>${esc(x.split.name)}</b> <span class="tag">split</span><div class="sub">${x.rows.map(r => esc(r.p.name)).join(" · ")}</div>` : `<b>${esc(ownerLabel(x.o))}</b><div class="sub"><a href="#" data-pp="${esc(x.p.id)}">${esc(x.p.name)}</a></div>`;
+    // who Nickel will pay, so it can be checked before the statement is reviewed (wrong payee or a check — Nov 12)
+    const payTo = x => { if(x.split || !nickelOn() || !PO.plan) return ""; const pe = payee(x), b0 = (pe.payout || [])[0];
+      return `<div class="sub po-payto">${!pe.id ? `<span class="po-no">Not a payee in Nickel</span>` : !b0 ? `<span class="po-no">${esc(pe.name)} · ${pe.checkOnly ? "only a check address — no bank" : "no bank on file"}</span>` : `Pays ${esc(pe.name)} · <span class="muted">${esc(b0.label || b0.type || "")}</span>`} <a href="#" data-ppick="${esc(x.p.id)}" class="muted">change</a></div>`; };
     const revRow = x => { const r = revOf(x), pid = x.split ? x.rows[0].p.id : x.p.id;
-      return `<tr><td>${nm(x)}</td><td>${r && r.stale ? `<span class="tag gold">Statement changed since review</span>` : `<span class="tag grey">Statement not reviewed</span>`}</td>
+      return `<tr><td>${nm(x)}${payTo(x)}</td><td>${r && r.stale ? `<span class="tag gold">Statement changed since review</span>` : `<span class="tag grey">Statement not reviewed</span>`}</td>
         <td class="po-nr-a"><button class="btn sm" data-prev="${esc(pid)}" type="button">Mark reviewed</button><button class="btn sm ghost" data-pstmt="${esc(pid)}" type="button">Open statement</button></td><td class="r num">${usd(x.amountC)}</td></tr>`; };
     c.innerHTML = `<div class="card-h"><h3>Not ready · ${notRev.length + noPay.length}</h3><span class="muted" style="margin-left:auto;font-size:12.5px">Ready once the owner statement is reviewed or sent</span></div>
       <div class="tbl-wrap"><table class="tbl po-nr-t"><tbody>${notRev.map(revRow).join("")}${noPay.map(x => `<tr class="off"><td>${nm(x)}</td><td><span class="tag ${/owes/.test(x.why) ? "red" : "grey"}">${esc(x.why)}</span></td><td></td><td class="r num">${usd(x.amountC)}</td></tr>`).join("")}</tbody></table></div>`;
