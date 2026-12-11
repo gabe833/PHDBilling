@@ -8162,9 +8162,13 @@ function stmtEdits(m){ const mm = pmState().meta[m] = pmState().meta[m] || {mont
 // an adjustment on the owner's statement: a short line, with the rest of the note in full underneath (nothing cut off)
 function stmtAdjLabel(a){
   const t = String(a.note || "Adjustment").replace(/\s+/g, " ").trim();
-  let i = t.search(/ — | – |: | \(/), label = i > 0 ? t.slice(0, i) : t, detail = i > 0 ? t.slice(i).replace(/^( — | – |: | \()/, "").replace(/\)$/, "") : "";
+  const i = t.search(/ — | – |: /);
+  let label = i > 0 ? t.slice(0, i) : t, detail = i > 0 ? t.slice(i).replace(/^( — | – |: )/, "") : "";
+  // a long aside in brackets goes underneath: "… paid twice (MagicDoor/Payabli payout that completed Oct 19)"
+  const pm = label.length > 60 && /^(.*?) \(([^()]{12,})\)(.*)$/.exec(label);
+  if(pm){ label = (pm[1] + pm[3]).trim(); detail = pm[2] + (detail ? " — " + detail : ""); }
   if(label.length > 80){ const cut = label.slice(0, 78).replace(/\s+\S*$/, ""); detail = (label.slice(cut.length).trim() + (detail ? " — " + detail : "")).trim(); label = cut + "…"; }
-  detail = detail.replace(/MagicDoor\/Payabli payout/gi, "payout").replace(/^\s*[—–-]\s*/, "");
+  detail = detail.replace(/MagicDoor\/Payabli payout/gi, "payout");
   return {label, detail};
 }
 function stmtBreakdown(m, pid, inGroup){
