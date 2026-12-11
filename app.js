@@ -21285,6 +21285,12 @@ function poZeroData(m){
   offline.slice().sort((a, b) => a.day.localeCompare(b.day)).forEach(x => {
     let best = -1; OI.forEach((y, k) => { const d = after(y.at, x.day); if(used.has("o" + k) || y.c !== x.c || d < -10 || d > 75) return; if(best < 0 || gap(y.at, x.day) < gap(OI[best].at, x.day)) best = k; });
     if(best >= 0){ used.add("o" + best); x.moved = true; x.movedAt = String(OI[best].at).slice(0, 10); } });
+  // one check can carry several MagicDoor lines (444 Race: ½ October + November on one $1,250 check, with the deposit split off):
+  // the unmatched lines of one rental, taken together, match one transfer of their total
+  const byWhere = {}; offline.forEach(x => { if(!x.moved) (byWhere[x.where] = byWhere[x.where] || []).push(x); });
+  Object.values(byWhere).forEach(g => { if(g.length < 2) return; const tot = g.reduce((a, x) => a + x.c, 0), first = g.map(x => x.day).sort()[0];
+    const k = OI.findIndex((y, k) => !used.has("o" + k) && y.c === tot && after(y.at, first) >= -10 && after(y.at, first) <= 75);
+    if(k >= 0){ used.add("o" + k); g.forEach(x => { x.moved = true; x.movedAt = String(OI[k].at).slice(0, 10); }); } });
   // the Nickel activity only reaches back a few pages: anything older than it is taken as settled
   const oldest = (NKBAL.oldestAt || "").slice(0, 10);
   if(oldest){ offline.forEach(x => { if(x.day < oldest) x.unknown = true; }); depIn.forEach(x => { if(x.day < oldest) x.unknown = true; }); depBack.forEach(x => { if(x.day < oldest) x.unknown = true; }); }
