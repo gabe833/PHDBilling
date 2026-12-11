@@ -16285,7 +16285,7 @@ function finReconRow(m, row, prop, ctx){
   //  · a distribution typed in by hand to record the Nickel payout ("October Distribution", paid outside MagicDoor) —
   //    MagicDoor's own ACH payouts say "Distribution for <property>" and come from a batch
   { const memoOf = id => String((((S.md && S.md.distributions) || []).find(d => d.id === id) || {}).memo || "");
-    const nk = attempts.filter(a => a.sys === "Nickel" && a.st === "completed" && !a.inferred);
+    const nk = attempts.filter(a => a.sys === "Nickel" && a.st === "completed");
     attempts.forEach(a => {
       if(a.sys !== "MagicDoor" || a.st !== "completed") return;
       const memo = memoOf(a.id);
