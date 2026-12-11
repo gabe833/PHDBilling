@@ -8858,6 +8858,22 @@ async function stmtAutoOnClose(m){
 }
 
 /* ---------- one statement email: see it, edit it, send it ---------- */
+// ← / → step through the statements in the list it was opened from (Owner payouts' Not ready, or every statement)
+let STMT_NAV = null;
+function stmtNavStep(m, pids, dir){
+  const L = STMT_NAV && STMT_NAV.m === m && STMT_NAV.list.some(id => pids.includes(id)) ? STMT_NAV.list : stmtCandidates(m).map(c => c.p.id);
+  const idx = L.map((id, i) => pids.includes(id) ? i : -1).filter(i => i >= 0), at = dir > 0 ? Math.max(...idx) : Math.min(...idx);
+  for(let i = at + dir; i >= 0 && i < L.length; i += dir) if(!pids.includes(L[i])) return {id:L[i], pos:i, n:L.length};
+  return null;
+}
+document.addEventListener("keydown", e => {
+  if(e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if(e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+  const t = e.target; if(t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
+  const btn = document.querySelector(".sheet.on " + (e.key === "ArrowLeft" ? "#seNavPrev" : "#seNavNext"));
+  if(!btn || btn.disabled) return;
+  e.preventDefault(); btn.click();
+});
 function stmtEmailSheet(m, pid){
   const sh = $("#sheet"), cands = stmtCandidates(m), x = cands.find(c => c.p.id === pid); if(!x) return;
   // statements going to the same people go as one email: this window shows and sends that one email
@@ -8891,7 +8907,8 @@ function stmtEmailSheet(m, pid){
       ${!stmtConn() ? `<div class="pm-banner">Connect pm@ first (back on the list).</div>` : !(Number(conn.version) >= 2) ? `<div class="pm-banner">Update the pm@ script (apps-script/Statements.gs) so the summary table shows as a table — until then owners get it as plain lines.</div>` : ""}
       ${stmtConn() && !sig ? `<p class="help" id="seSigNote">${esc(conn.sigNote || "No Gmail signature found for pm@ yet.")}</p>` : ""}
     </div>
-    <div class="sheet-f se-foot"><button class="btn ghost" id="seBack">← All statements</button><span style="flex:1"></span><span id="seRevBox"></span><button class="btn" id="seDraft" ${stmtConn() && !x.why ? "" : "disabled"} title="Save it in pm@'s Gmail Drafts">Save draft</button><button class="btn primary" id="seSend" ${stmtConn() && !x.why ? "" : "disabled"}>Send from pm@</button></div>`;
+    <div class="sheet-f se-foot"><button class="btn ghost" id="seBack">← All statements</button>${(() => { const P = stmtNavStep(m, pids, -1), N = stmtNavStep(m, pids, 1);
+      return `<span class="se-nav"><button class="btn ghost sm" id="seNavPrev" type="button" ${P ? "" : "disabled"} title="${P ? esc("Previous: " + ((pmProp(P.id) || {}).name || "")) + " (← key)" : "First one"}">‹</button><button class="btn ghost sm" id="seNavNext" type="button" ${N ? "" : "disabled"} title="${N ? esc("Next: " + ((pmProp(N.id) || {}).name || "")) + " (→ key)" : "Last one"}">›</button></span>`; })()}<span style="flex:1"></span><span id="seRevBox"></span><button class="btn" id="seDraft" ${stmtConn() && !x.why ? "" : "disabled"} title="Save it in pm@'s Gmail Drafts">Save draft</button><button class="btn primary" id="seSend" ${stmtConn() && !x.why ? "" : "disabled"}>Send from pm@</button></div>`;
   openPanel();
   $("#shClose").onclick = closeSheet; $("#seBack").onclick = () => pmStatementMailSheet(m);
   // pick up a signature or script update made since connecting (once per session)
@@ -8941,6 +8958,7 @@ function stmtEmailSheet(m, pid){
   closeSheet.before = flush;
   [sub, body].forEach(i => i.addEventListener("input", saveSoon));
   $("#seBack").onclick = () => { flush(); closeSheet.before = null; pmStatementMailSheet(m); };
+  [["#seNavPrev", -1], ["#seNavNext", 1]].forEach(([sel, dir]) => { const b0 = $(sel); if(b0) b0.onclick = () => { const to = stmtNavStep(m, pids, dir); if(!to) return; flush(); closeSheet.before = null; stmtEmailSheet(m, to.id); }; });
   const go = async send => {
     clearTimeout(saveT); keep(true);
     const to = $("#seTo").value.split(/[,;\s]+/).filter(stmtEmailOk); if(!to.length) return toast("Add the owner's email");
@@ -21207,7 +21225,7 @@ function pgPayouts(){
       <div class="tbl-wrap"><table class="tbl po-nr-t"><tbody>${notRev.map(revRow).join("")}${noPay.map(x => `<tr class="off"><td>${nm(x)}</td><td><span class="tag ${/owes/.test(x.why) ? "red" : "grey"}">${esc(x.why)}</span></td><td></td><td class="r num">${usd(x.amountC)}</td></tr>`).join("")}</tbody></table></div>`;
     v.appendChild(c);
     c.querySelectorAll("[data-prev]").forEach(b => b.onclick = () => { const cx = sc.find(y => y.p.id === b.dataset.prev); if(!cx) return toast("This statement can't be reviewed yet — the owner needs an email"); stmtSetReview(m, stmtGroupFor(m, cx, sc), true); toast("Marked reviewed — it's ready to send", true); render(); });
-    c.querySelectorAll("[data-pstmt]").forEach(b => b.onclick = () => stmtEmailSheet(m, b.dataset.pstmt));
+    c.querySelectorAll("[data-pstmt]").forEach(b => b.onclick = () => { STMT_NAV = {m, list:[...c.querySelectorAll("[data-pstmt]")].map(x => x.dataset.pstmt)}; stmtEmailSheet(m, b.dataset.pstmt); });
   }
   shut("Held", held, x => `<span class="tag red">${esc((x.s.hold && x.s.hold.title) || "Held")}</span>`);
   if(nickelOn()) poZeroCard(v, m);
