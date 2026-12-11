@@ -21194,7 +21194,8 @@ function pgPayouts(){
       : !(pe.payout || []).length ? `<span class="po-no">${esc(pe.name)} · ${pe.checkOnly ? "only a check address in Nickel — owner payouts go by bank transfer" : "no bank on file"}</span> <button class="btn sm ghost" data-ppick="${esc(x.p.id)}">Pick payee</button> ${x.o.email ? `<button class="btn sm" data-pask="${esc(x.o.id)}">${pe.asked ? "Send payment-details email again" : "Send payment-details email"}</button>` : `<span class="muted">add the owner's email first</span>`} <button class="btn sm ghost" data-ppick="${esc(x.p.id)}">Pick payee</button>`
       : `<span>${esc(pe.name)} · <span class="muted">${esc(oneB.label || oneB.type || "")}</span></span> <a href="#" data-ppick="${esc(x.p.id)}" class="muted" style="font-size:12px">change</a>`;
     return `<tr class="${ok ? "" : "off"}"><td><input type="checkbox" data-po="${esc(k)}" ${sel[k] && ok ? "checked" : ""} ${ok ? "" : "disabled"}></td>
-      <td><b>${esc(ownerLabel(x.o))}</b><div class="sub"><a href="#" data-pp="${esc(x.p.id)}">${esc(x.p.name)}</a>${x.via === "magicdoor" ? ` · <span class="tag">MagicDoor pays this one</span>` : ""} ${poTag(x)} ${dcC(x)}</div></td>
+      <td><b>${esc(ownerLabel(x.o))}</b><div class="sub"><a href="#" data-pp="${esc(x.p.id)}">${esc(x.p.name)}</a>${x.via === "magicdoor" ? ` · <span class="tag">MagicDoor pays this one</span>` : ""} ${poTag(x)} ${dcC(x)}</div>
+      <div class="po-acts"><a href="#" data-pstmt2="${esc(x.p.id)}">Statement</a>${revOf(x) ? ` · <a href="#" data-punrev="${esc(x.p.id)}">Undo review</a>` : ""}</div></td>
       <td class="po-who">${who}</td><td class="r num"><b>${usd(x.amountC)}</b></td></tr>`; };
   const splitLine = x => { const k = x.m + "|" + x.p.id, ok = canPick(x);
     return `<tr class="${ok ? "" : "off"}"><td><input type="checkbox" data-po="${esc(k)}" ${sel[k] && ok ? "checked" : ""} ${ok ? "" : "disabled"}></td>
@@ -21208,6 +21209,12 @@ function pgPayouts(){
       : `<div class="empty"><b>${notRev.length ? "Nothing reviewed yet" : "Nothing waiting"}</b><p>${notRev.length ? "A payout is ready once its owner statement is marked reviewed — see Not ready below." : `${monthLabel(m)} payouts are all paid, scheduled or held.`}</p></div>`}
     <p class="help" style="padding:8px 16px 0"><a href="#" id="poNewSplit">Split a payout between several bank accounts…</a></p>
     ${mdRows.length ? `<p class="help" style="padding:0 16px 12px">${mdRows.length} rental${mdRows.length === 1 ? " is" : "s are"} paid by MagicDoor and left out. <a href="#" id="poMd">${S.ui.poMd ? "Leave them out" : "Show them here too"}</a></p>` : ""}`;
+  // each ready one: open its statement (← → step through the ready list), or take the review back
+  card.querySelectorAll("[data-pstmt2]").forEach(a => a.onclick = e => { e.preventDefault(); STMT_NAV = {m, list:[...card.querySelectorAll("[data-pstmt2]")].map(y => y.dataset.pstmt2)}; stmtEmailSheet(m, a.dataset.pstmt2); });
+  card.querySelectorAll("[data-punrev]").forEach(a => a.onclick = e => { e.preventDefault(); const sc0 = stmtCandidates(m), cx = sc0.find(y => y.p.id === a.dataset.punrev); if(!cx) return;
+    const xs0 = stmtGroupFor(m, cx, sc0); stmtSetReview(m, xs0, false); delete sel[m + "|" + cx.p.id];
+    if(typeof actLog === "function") actLog("rentals", `${xs0.map(y => y.p.name).join(", ")} · ${monthLabel(m)}: statement review taken back (Owner payouts)`, {side:"pm"});
+    toast(`Review taken back${xs0.length > 1 ? ` for ${xs0.length} statements in one email` : ""} — it's back in Not ready`, true); render(); });
   // the list folds away (kept across redraws); the checkboxes keep what's picked either way
   if(S.ui.poReadyShut) [...card.children].forEach(ch => { if(!ch.classList.contains("card-h")) ch.style.display = "none"; });
   { const fb = card.querySelector("#poFold"); if(fb) fb.onclick = () => { S.ui.poReadyShut = !S.ui.poReadyShut; render(); }; }
