@@ -104,11 +104,18 @@ const PMCore = (function(){
       const notMdC = items.filter(it => !it.mdBill && !it.mdLine && cents(it.amount)).reduce((a, it) => a + cents(it.amount) + itemFee(it, prop), 0);
       const feeLaterC = !(row.md && has(row.md.pmFee)) && !has(row.pmFee) ? pmFeeC : 0, carriedC = nz(row.mdCarried);
       const lateAfterC = row.lateAfter && has(row.lateAfter.amount) ? cents(row.lateAfter.amount) : 0;
-      const gap = calcC - ownAdjC + notMdC + feeLaterC + lateAfterC - (mdC + carriedC);
+      // MagicDoor's figure is its payout-window statement (cash in less cash out): bills it has but hasn't paid yet aren't
+      // off it, and neither are the ones carried from earlier months — try those readings too (27 Smith: Lowe's $1,523.91)
+      const mdOpenC = items.filter(it => (it.mdBill || it.mdLine) && cents(it.amount)).reduce((a, it) => a + cents(it.amount) + itemFee(it, prop), 0);
+      const g0 = calcC - ownAdjC + notMdC + feeLaterC + lateAfterC - mdC;
+      const pick = [[carriedC, 0], [0, mdOpenC], [0, 0], [carriedC, mdOpenC]].find(([cc, oc]) => Math.abs(g0 + oc - cc) <= 1) || [carriedC, 0];
+      const useCarried = pick[0], useOpen = pick[1];
+      const gap = g0 + useOpen - useCarried;
       const why = [feeLaterC ? `MagicDoor hasn't charged the ${usd(feeLaterC)} PM fee yet (it does around the payout)` : "",
         notMdC ? `${usd(notMdC)} of bills here aren't in MagicDoor yet` : "",
         ownAdjC ? `${usd(Math.abs(ownAdjC))} of adjustments made here` : "",
-        carriedC ? `${usd(carriedC)} of bills MagicDoor still lists that an earlier payout already took off` : "",
+        useCarried ? `${usd(useCarried)} of bills MagicDoor still lists that an earlier payout already took off` : "",
+        useOpen ? `${usd(useOpen)} of bills (with admin fees) MagicDoor has but hasn't paid yet — it takes them off when it pays them` : "",
         lateAfterC ? `${usd(lateAfterC)} the tenant paid ${row.lateAfter.day ? "on " + row.lateAfter.day + ", " : ""}after this payout went out — paid with ${row.lateAfter.to ? monthLabel(row.lateAfter.to) : "next month"}` : ""].filter(Boolean);
       if(Math.abs(gap) <= 1) flags.push({level:"info", text:`MagicDoor's statement says ${usd(mdC)} for now — ${why.join("; ")}. The ${usd(calcC)} here is right.`});
       else flags.push({level:"warn", text:`Doesn't match MagicDoor's owner statement: MagicDoor says ${usd(mdC)}, the console works out ${usd(calcC)} (${usd(Math.abs(gap))} ${gap > 0 ? "more" : "less"} than MagicDoor${why.length ? ", after allowing for: " + why.join("; ") : ""})`});
