@@ -861,6 +861,7 @@ async function sync() {
   // MagicDoor's owner statements, month by month (this one and the four before; the first is only read to tell
   // rent paid early for a month apart from last month's money not paid out yet)
   const stmts: Record<string, Record<string, ReturnType<typeof cleanStatement>>> = {};
+  const stmtsPay: Record<string, Record<string, Obj>> = {};
   let stmtMonths = 0;
   {
     const now = new Date(), ms: string[] = [];
@@ -874,6 +875,21 @@ async function sync() {
         for (const e of entries) { const pid = S(e.propertyId); if (!pid) continue; (stmts[pid] = stmts[pid] || {})[m] = cleanStatement(e); }
         stmtMonths++;
       } catch (e) { notes.push(`Owner statement ${m}: ` + String((e as Error).message || e)); }
+    }
+    // the same statement over each payout month as PHD runs it — the 16th of the month before to the 15th (December's
+    // payout covers Nov 16 – Dec 15: rent after the 15th belongs to the next month). The console compares its payouts
+    // with these; the calendar months above stay for working out rent received.
+    for (const m of ms.slice(1)) {
+      const [y, mo] = m.split("-").map(Number);
+      const from = new Date(Date.UTC(y, mo - 2, 16)).toISOString().slice(0, 10), to = new Date(Date.UTC(y, mo - 1, 15)).toISOString().slice(0, 10);
+      try {
+        const r = await mdGet(`/reports/owner-statement?startDate=${from}&endDate=${to}&withUnpaidBills=true`, ACCOUNTING);
+        if (r.status !== 200) { notes.push(`Owner statement ${from}–${to} answered ${r.status}`); continue; }
+        for (const e of (((r.body as Obj)?.entries as Obj[]) || [])) {
+          const pid = S(e.propertyId); if (!pid) continue; const c = cleanStatement(e);
+          (stmtsPay[pid] = stmtsPay[pid] || {})[m] = { from, to, begin: c.begin, end: c.end, cashIn: c.cashIn, cashOut: c.cashOut, rentIn: c.rentIn, fees: c.fees, distTotal: c.distTotal, contrib: c.contrib, unpaid: c.unpaid };
+        }
+      } catch (e) { notes.push(`Owner statement ${from}–${to}: ` + String((e as Error).message || e)); }
     }
     // rent paid early counts for the month it's for: what a month starts with, less last month's money still held
     for (const pid of Object.keys(stmts)) {
@@ -898,7 +914,7 @@ async function sync() {
     leases: kept,
     owners: owners.map(cleanOwner),
     fees: Object.entries(feeMap).map(([k, amount]) => { const [propertyId, month] = k.split("|"); return { propertyId, month, amount }; }),
-    bills, distributions: dists, renewals, staff, stmts,
+    bills, distributions: dists, renewals, staff, stmts, stmtsPay,
     shapes, notes, took: 0,
   };
   snap.took = Math.round((Date.now() - t0) / 100) / 10;

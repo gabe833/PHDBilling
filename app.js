@@ -4618,6 +4618,8 @@ const PMCore = (function(){
   const vkey = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const _bm = new WeakMap();
   function mdStmt(md, mdPropId, month){ const s = md && md.stmts && md.stmts[mdPropId]; return s ? s[month] || null : null; }
+  // MagicDoor's statement over the payout month as PHD runs it (16th of the month before → 15th)
+  function mdStmtPay(md, mdPropId, month){ const s = md && md.stmtsPay && md.stmtsPay[mdPropId]; return s ? s[month] || null : null; }
   // bill line id → the statement month it was paid in
   function mdBillMonths(md, mdPropId){
     if(!md || !md.stmts || !md.stmts[mdPropId]) return null;
@@ -4883,7 +4885,7 @@ const PMCore = (function(){
     return out.sort((a, b) => rank[a.level] - rank[b.level] || String(a.month || "").localeCompare(String(b.month || "")) || a.title.localeCompare(b.title));
   }
 
-  return {mdUnitPending, normAddr, mdIndex, mdCombine, mdIsRepairLine, mdLineMemo, mdBillLines, mdBillMonths, mdPayoutMonth, mdDistMonth, mdDistributions, mdStmt, mdStmtMonth, mdRenewal, mdFee, mdPaidThisMonth, cents, has, nz, usd, usd0, calc, alerts, rentStatus, itemFee, feeRuleText, monthLabel, monthAdd, endOfMonth, dayNum, isoOf, shortDate, DEFAULTS, EXTRA};
+  return {mdUnitPending, normAddr, mdIndex, mdCombine, mdIsRepairLine, mdLineMemo, mdBillLines, mdBillMonths, mdPayoutMonth, mdDistMonth, mdDistributions, mdStmt, mdStmtPay, mdStmtMonth, mdRenewal, mdFee, mdPaidThisMonth, cents, has, nz, usd, usd0, calc, alerts, rentStatus, itemFee, feeRuleText, monthLabel, monthAdd, endOfMonth, dayNum, isoOf, shortDate, DEFAULTS, EXTRA};
 })();
 
 /* =====================================================================
@@ -7323,7 +7325,9 @@ function mdStmtWant(p, rr, mpId, mm, g){
     mdAdj:x.other || (x.returned && x.returned.length) || (rr.md && PMCore.has(rr.md.mdAdj)) ? Object.assign({amount:x.other, lines:x.otherLines}, x.returned && x.returned.length ? {returned:x.returned} : {}) : null,
     // bills and admin fees still unpaid in MagicDoor that last month's row already charged (for the MagicDoor check)
     mdCarried:carriedC ? carriedC / 100 : (PMCore.has(rr.mdCarried) ? 0 : null),
-    mdNet:r2(x.net),
+    // MagicDoor's owner statement for the payout month as PHD runs it (16th → 15th): what came in less what went out.
+    // Falls back to the calendar month's figure until the sync has read the payout-month statements.
+    mdNet:(stp => stp ? r2(stp.cashIn - stp.cashOut) : r2(x.net))(PMCore.mdStmtPay(S.md, mpId, mm)),
     // the bottom line of MagicDoor's owner statement: everything since its last payout, less the bills it still owes
     mdFunds:st.net != null && isFinite(Number(st.net)) ? r2(st.net) : null});      // unpaid bills are already among the bills
 }
