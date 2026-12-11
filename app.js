@@ -16108,7 +16108,7 @@ function finStatus(s){
   return "unknown";
 }
 const FIN_ST = {completed:["Completed","green"], processing:["Processing","acc"], partial:["Partly paid","gold"], failed:["Failed","red"], returned:["Returned","red"],
-  cancelled:["Cancelled","grey"], held:["On hold","hold"], planned:["Planned","grey"], unknown:["Unknown","grey"]};
+  cancelled:["Cancelled","grey"], held:["On hold","hold"], planned:["Planned","grey"], unknown:["Unknown","grey"], record:["Record of the Nickel payout","grey"], adjust:["Moved to next month","grey"]};
 const finTag = (st, label) => { const [l, c] = FIN_ST[st] || [st, "grey"]; return `<span class="st st-${c}"><i></i>${esc(label || l)}</span>`; };
 const finBad = st => st === "failed" || st === "returned" || st === "cancelled";
 const finDay = s => String(s || "").slice(0, 10);
@@ -16280,6 +16280,20 @@ function finReconRow(m, row, prop, ctx){
       for(let k = gi.length - 1; k >= 0; k--) attempts.splice(gi[k], 1); attempts.push(one); } }
   // a group payout's share for this property is what the console recorded
   attempts.forEach(a => { if(a.amountC == null) a.amountC = po && po.amount != null ? cents(po.amount) : owedC; });
+  // two kinds of MagicDoor distribution that aren't a second payment (October 2026):
+  //  · "… Duplicate Payment for October Applied to November": an entry moving a duplicate payout to the next month
+  //  · a distribution typed in by hand to record the Nickel payout ("October Distribution", paid outside MagicDoor) —
+  //    MagicDoor's own ACH payouts say "Distribution for <property>" and come from a batch
+  { const memoOf = id => String((((S.md && S.md.distributions) || []).find(d => d.id === id) || {}).memo || "");
+    const nk = attempts.filter(a => a.sys === "Nickel" && a.st === "completed" && !a.inferred);
+    attempts.forEach(a => {
+      if(a.sys !== "MagicDoor" || a.st !== "completed") return;
+      const memo = memoOf(a.id);
+      if(/duplicate payment.*appl/i.test(memo)){ a.st = "adjust"; a.raw = "MagicDoor entry moving a duplicate payout to the next month — not a payment"; return; }
+      if(a.batch || /^distribution for /i.test(memo)) return;
+      const n = nk.find(x => Math.abs(x.amountC - a.amountC) <= 100 && Math.abs(PMCore.dayNum(String(x.date).slice(0, 10)) - PMCore.dayNum(String(a.date).slice(0, 10))) <= 3);
+      if(n){ a.st = "record"; a.raw = `MagicDoor's record of the Nickel payout${memo ? ` ("${memo.slice(0, 40)}")` : ""} — paid outside MagicDoor, not a second payment`; }
+    }); }
   const done = attempts.filter(a => a.st === "completed"), proc = attempts.filter(a => a.st === "processing" || a.st === "partial"), bad = attempts.filter(a => finBad(a.st));
   const paidC = done.reduce((a, x) => a + x.amountC, 0);
   const hold = finHoldFor(prop.id, m);
@@ -17648,6 +17662,8 @@ function rcRow(m, row, prop, ledger){
       : {s:"wait", a:0, t:`${usd(fr.owedC)} to pay by ${fdateS(due)}`};
   }
   { const rv = S.recov && (S.recov.items || []).find(x => x.pid === prop.id && x.month === m);
+    // paid twice, and the duplicate has been fully recovered: nothing left to fix
+    if(rv && st.paid && st.paid.s === "bad" && fr && fr.result === "double" && !rvLeftC(rv)) st.paid = Object.assign({}, st.paid, {s:"ok", d:0});
     if(rv && st.paid) st.paid = Object.assign({}, st.paid, {t:`${st.paid.t} · paid twice — ${usd(rv.amountC)} duplicate from ${(rv.paid || [])[1] ? rv.paid[1].by : "a second payment"}; ${rvLeftC(rv) ? usd(rvLeftC(rv)) + " still to recover" : "recovered"} (Money → Duplicate payouts)`}); }
   const bad = RC_STEPS.filter(([k]) => st[k].s === "bad").map(([k]) => k);
   const varC = bad.reduce((a, k) => a + (st[k].d || 0), 0);
@@ -17832,7 +17848,7 @@ function rcSheet(m, pid, dir){
   const line = (l, a, cls, sub) => a ? `<div class="rc-w ${cls || ""}"><span>${l}${sub ? `<small>${sub}</small>` : ""}</span><b class="num">${usd(a)}</b></div>` : "";
   const items = (r.row.repairItems || []).length;
   const att = r.fr ? r.fr.attempts : [];
-  const stName = s => ({completed:"paid", processing:"in progress", partial:"in progress"})[s] || s;
+  const stName = s => ({completed:"paid", processing:"in progress", partial:"in progress", record:"recorded (Nickel payout)", adjust:"moved to next month"})[s] || s;
   sh.innerHTML = `<div class="sheet-h"><div style="min-width:0"><h3>${esc(r.prop.name)}</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(ownerLabel(r.owner) || "No owner")} · ${monthLabel(m)}${list.length > 1 && at >= 0 ? ` · ${at + 1} of ${list.length}` : ""}</div></div>
       <span class="st st-${S2.c}" style="margin-left:auto"><i></i>${S2.l}</span><button class="btn ghost sm" id="shClose" aria-label="Close">✕</button></div>
     <div class="sheet-b rc-sb ${dir ? "rc-swap-" + dir : ""}">
