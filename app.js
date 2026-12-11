@@ -23339,9 +23339,21 @@ function rcMdWhy(m, row, prop){
     const aC = cents(it.amount); if(!aC || it.payer === "tenant") return;
     const feeC = itemFeeC(it, prop), got = take(mdB, aC), gotF = feeC ? take(mdA, feeC) : true;
     // on MagicDoor's statement but not paid yet: its payout-window figure (cash in less cash out) hasn't taken it off
+    // MagicDoor's copy of another rental's bill, pulled onto this statement before the sync learned to skip it
+    const mk = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const twinStray = it.source === "MagicDoor" && typeof strayCopyOf === "function" && Object.values(pmState().rows).some(r0 => r0.propertyId === prop.id && !r0.deleted && (r0.repairItems || []).some(i => i !== it && cents(i.amount) === aC && mk(i.memo) && mk(i.memo) === mk(it.memo) && strayCopyOf(i, prop.id)));
+    if(twinStray){
+      const o = Object.values(pmState().rows).map(r0 => r0.propertyId === prop.id && (r0.repairItems || []).find(i => i !== it && cents(i.amount) === aC && mk(i.memo) === mk(it.memo))).find(Boolean), cp = o && strayCopyOf(o, prop.id);
+      const can = !row.locked && !row.paidOut && open;
+      return add({k:"stray:" + (it.id || aC), label:`${it.vendor || "Bill"} ${usd(aC)}`, conC:aC + feeC, mdC:0, diffC:-(aC + feeC), kind:"fix",
+        why:`This is ${esc(cp ? cp.name : "another rental")}'s bill${cp ? `, charged on its ${monthLabel(cp.month)} statement` : ""} — MagicDoor has a copy of it on ${esc(prop.name)} too, and the sync brought it onto this statement. Take it off here, and void the copy${feeC ? " and its admin fee" : ""} in MagicDoor so this owner isn't charged when MagicDoor pays its bills.`,
+        acts:can ? [{id:"strayOff", label:"Take it off this statement", run:() => { if(!confirm(`Take ${it.vendor || "this bill"} ${usd(aC)} off ${prop.name}'s ${monthLabel(m)} statement? It's ${cp ? cp.name : "another rental"}'s bill.`)) return; snapshot(); row.repairItems = (row.repairItems || []).filter(i => i !== it); if(has(row.repairs)) row.repairs = null; if(has(row.adminFee)) row.adminFee = null; pmTouch(row); commit(); if(typeof actLog === "function") actLog("rentals", `${prop.name} · ${monthLabel(m)}: took off ${it.vendor || "bill"} ${usd(aC)} — a copy of ${cp ? cp.name : "another rental"}'s bill`, {side:"pm"}); toast("Taken off", true); rcSheet(m, prop.id); }}] : []});
+    }
     const openC = winNet && got && gotF ? (got.unpaid ? aC : 0) + (feeC && gotF.unpaid ? feeC : 0) : 0;
+    const pb = it.billId ? billList().find(z => z.id === it.billId) : null, paidHere = pb && pb.status === "paid";
     if(openC) return add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}${got.unpaid ? "" : " (admin fee)"}`, conC:openC, mdC:0, diffC:-openC, kind:"timing",
-      why:`In MagicDoor${feeC ? " with its admin fee" : ""}, not paid yet — MagicDoor takes it off when it pays the bill, around the payout; the console takes it off now.`});
+      why:paidHere ? `Paid from here${pb.pay && pb.pay.date ? ` ${fdateS(String(pb.pay.date).slice(0, 10))}` : ""}, but MagicDoor still has it unpaid, so its figure hasn't taken it off. Mark it paid in MagicDoor (below) and the two agree.`
+        : `In MagicDoor${feeC ? " with its admin fee" : ""}, not paid yet — MagicDoor takes it off when it pays the bill, around the payout; the console takes it off now.`});
     if(got && gotF) return;
     const missC = (got ? 0 : aC) + (gotF ? 0 : feeC), b = it.billId ? billList().find(z => z.id === it.billId) : null;
     // already in MagicDoor: either waiting for the next sync to show on the statement, or on another month's statement
