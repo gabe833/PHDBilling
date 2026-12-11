@@ -561,6 +561,7 @@ let S = null, TODAY = "";
 let _mdxCache = null, _mdLines = null;
 const pmState = () => S.pm;
 const pmRow = (m, pid) => S.pm.rows[m + "|" + pid];
+const pmProp = id => (S.pm.properties || []).find(p => p.id === id) || null;
 const todayISO = () => TODAY;
 const cents = PMCore.cents, usd = PMCore.usd, monthLabel = PMCore.monthLabel;
 const fdateS = iso => PMCore.shortDate(String(iso).slice(0, 10));
@@ -573,6 +574,7 @@ function cleanOwner(o){ OWNER_FIELDS.forEach(k => { if(typeof o[k] !== "string")
 function pmTouch(r){ r.updatedAt = new Date().toISOString(); r.updatedBy = "MagicDoor sync"; }
 const commit = () => {}, toast = () => {};
 const Cloud = undefined;   // no browser login on the server: code that checks typeof Cloud skips its browser-only part
+let _strayIdx = null;   // strayCopyOf's index
 
 function mdFillMonth(m, lines){
   const P2 = pmState(), mt = P2.meta[m] || {};
@@ -947,6 +949,10 @@ function mdPlan(){
           if(li.paidIn === mm && there.row !== rr && openRow(there.row) && !there.row.paidOut && there.it.source === "MagicDoor" && !listedThere) out.moves.push({p, from:there.row, to:rr, it:there.it, li});
           return;
         }
+        // MagicDoor's copy of another rental's bill (31 Radcliffe's $95 gutter is 3259 Heathland's): this rental's own copy
+        // of it was already found to be a stray, so MagicDoor's unpaid bill isn't pulled onto a statement here
+        const mk = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        if(typeof strayCopyOf === "function" && Object.values(pmState().rows).some(r0 => r0.propertyId === p.id && !r0.deleted && (r0.repairItems || []).some(i => cents(i.amount) === cents(li.amount) && mk(i.memo) && mk(i.memo) === mk(li.memo) && strayCopyOf(i, p.id)))) return;
         const pm = SK[li.id] ? null : mdProjectMatch(p, li, (mdLineById(li.id) || {}).b, usedTx);
         if(pm){ out.skips.push({p, row:rr, it:null, why:"project", auto:true, pj:pm.pj, t:pm.t, li, b:(mdLineById(li.id) || {}).b}); return; }
         const o = orphans.find(i => !claimed.has(i) && oldBill(i) === li.billId) || orphans.find(i => !claimed.has(i) && !i.mdBill && same(i, li));
@@ -1222,6 +1228,21 @@ function mdAdjNote(lines){
   const money = a => (a < 0 ? "−" : "") + "$" + Math.abs(Number(a) || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   const out = (lines || []).map(l => `${l.t && l.k !== "carry" ? l.t : word(l.k)}${day(l.d)} ${money(l.a)}`);
   return (out.join(" · ") || "Other line on MagicDoor's owner statement").slice(0, 200);
+}
+function strayCopyOf(it, pid){
+  if(!it || !it.link || it.billId || it.mdBill) return null;
+  const sig = Object.keys(pmState().rows).length + "|" + (S.md ? S.md.syncedAt : "");
+  if(!_strayIdx || _strayIdx.sig !== sig){
+    const by = new Map();
+    Object.values(pmState().rows).forEach(r => { if(!r || r.deleted) return; (r.repairItems || []).forEach(x => { if(!x.link) return;
+      const k = String(x.link).replace(/[?#].*$/, ""); if(!by.has(k)) by.set(k, []); by.get(k).push({pid:r.propertyId, month:r.month, x, r}); }); });
+    _strayIdx = {sig, by};
+  }
+  // a month imported from the workbook kept its charged repairs total: an item that total leaves out wasn't charged there
+  const left = (r, x) => !!(r && r.source === "workbook" && r.repairs != null && (r.repairItems || []).reduce((n, y) => n + cents(y.amount), 0) - cents(r.repairs) >= cents(x.amount));
+  const all = _strayIdx.by.get(String(it.link).replace(/[?#].*$/, "")) || [], me = all.find(o => o.x === it || (o.pid === pid && o.x.id && o.x.id === it.id)) || all.find(o => o.pid === pid && cents(o.x.amount) === cents(it.amount));
+  const hit = all.find(o => o.pid !== pid && cents(o.x.amount) === cents(it.amount) && ((o.x.billId || o.x.mdBill) || (me && left(me.r, it) && !left(o.r, o.x))));
+  return hit ? {pid:hit.pid, month:hit.month, name:(pmProp(hit.pid) || {}).name || "another rental"} : null;
 }
 
 // state: {pm:{properties, rows, meta, deposits}, owners:[], md, mdLinks}; changes it in place and returns the number of changes

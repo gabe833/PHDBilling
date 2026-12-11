@@ -7544,6 +7544,10 @@ function mdPlan(){
           if(li.paidIn === mm && there.row !== rr && openRow(there.row) && !there.row.paidOut && there.it.source === "MagicDoor" && !listedThere) out.moves.push({p, from:there.row, to:rr, it:there.it, li});
           return;
         }
+        // MagicDoor's copy of another rental's bill (31 Radcliffe's $95 gutter is 3259 Heathland's): this rental's own copy
+        // of it was already found to be a stray, so MagicDoor's unpaid bill isn't pulled onto a statement here
+        const mk = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        if(typeof strayCopyOf === "function" && Object.values(pmState().rows).some(r0 => r0.propertyId === p.id && !r0.deleted && (r0.repairItems || []).some(i => cents(i.amount) === cents(li.amount) && mk(i.memo) && mk(i.memo) === mk(li.memo) && strayCopyOf(i, p.id)))) return;
         const pm = SK[li.id] ? null : mdProjectMatch(p, li, (mdLineById(li.id) || {}).b, usedTx);
         if(pm){ out.skips.push({p, row:rr, it:null, why:"project", auto:true, pj:pm.pj, t:pm.t, li, b:(mdLineById(li.id) || {}).b}); return; }
         const o = orphans.find(i => !claimed.has(i) && oldBill(i) === li.billId) || orphans.find(i => !claimed.has(i) && !i.mdBill && same(i, li));
@@ -23310,7 +23314,10 @@ function rcMdWhy(m, row, prop){
   }
   // 2 · other owner income (an owner contribution, a refund) — MagicDoor's cash in beyond rent
   const stOther = Math.max(0, cents((winNet ? stp : st).cashIn) - stRent) - cents(winNet ? 0 : st.deposits || 0), otherD = c.otherC - stOther;
-  if(Math.abs(otherD) > 1) add({k:"other", label:"Other income", conC:c.otherC, mdC:stOther, diffC:otherD, kind:"fix", why:"Owner income that isn't rent (a contribution, a refund) is on one side only — check it belongs to this month."});
+  // MagicDoor counted it as rent, the console as other income (1413 Cecilia's $25 pet rent): the same money either way
+  const swap = Math.abs(otherD) > 1 && Math.abs(rentD + otherD) <= 1 && lines.some(l => l.k === "rent");
+  if(swap){ lines.forEach(l => { if(l.k === "rent"){ l.kind = "timing"; l.acts = []; } }); add({k:"other", label:"Other income", conC:c.otherC, mdC:stOther, diffC:otherD, kind:"timing", why:`MagicDoor counts ${usd(Math.abs(otherD))} as rent; the console has it as other owner income (pet rent, a fee). The same money, just labelled differently.`}); }
+  else if(Math.abs(otherD) > 1) add({k:"other", label:"Other income", conC:c.otherC, mdC:stOther, diffC:otherD, kind:"fix", why:"Owner income that isn't rent (a contribution, a refund) is on one side only — check it belongs to this month."});
   // 3 · management and leasing fees
   const conFee = c.pmFeeC + c.leasingC, mdFee = sumA((winNet ? stp : st).fees), feeD = -(conFee - mdFee);
   if(Math.abs(feeD) > 1){
@@ -23332,7 +23339,8 @@ function rcMdWhy(m, row, prop){
     const aC = cents(it.amount); if(!aC || it.payer === "tenant") return;
     const feeC = itemFeeC(it, prop), got = take(mdB, aC), gotF = feeC ? take(mdA, feeC) : true;
     // on MagicDoor's statement but not paid yet: its payout-window figure (cash in less cash out) hasn't taken it off
-    if(got && gotF && winNet && got.unpaid) return add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}`, conC:aC + feeC, mdC:0, diffC:-(aC + feeC), kind:"timing",
+    const openC = winNet && got && gotF ? (got.unpaid ? aC : 0) + (feeC && gotF.unpaid ? feeC : 0) : 0;
+    if(openC) return add({k:"bill:" + (it.id || it.billId || aC), label:`${it.vendor || "Bill"} ${usd(aC)}${got.unpaid ? "" : " (admin fee)"}`, conC:openC, mdC:0, diffC:-openC, kind:"timing",
       why:`In MagicDoor${feeC ? " with its admin fee" : ""}, not paid yet — MagicDoor takes it off when it pays the bill, around the payout; the console takes it off now.`});
     if(got && gotF) return;
     const missC = (got ? 0 : aC) + (gotF ? 0 : feeC), b = it.billId ? billList().find(z => z.id === it.billId) : null;

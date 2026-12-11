@@ -14,7 +14,7 @@ const OUT = join(root, "supabase/magicdoor/engine.js");
 // the console functions the server needs, in this order (add a name here when mdApply starts using a new helper)
 export const FUNCS = ["mdFillMonth", "mdExactLabels", "mdOwned", "mdExactWant", "mdStmtCap", "mdStmtFresh", "mdStmtWant", "mdLatePaid", "mdFeesPaid",
   "mdExactMonths", "mdLinks", "mdRowCount", "mdReady", "mdx", "mdFor", "mdTenants", "mdLineById", "mdFilterFee", "mdMemoSynced", "mdVendorKey",
-  "mdBillOfLine", "mdProjects", "mdProjectMatch", "mdPlan", "mdCleanName", "mdFeeGuess", "mdOrganizePlan", "mdOrganize", "mdOrganizeCount", "mdApply", "mdAdjNote"];
+  "mdBillOfLine", "mdProjects", "mdProjectMatch", "mdPlan", "mdCleanName", "mdFeeGuess", "mdOrganizePlan", "mdOrganize", "mdOrganizeCount", "mdApply", "mdAdjNote", "strayCopyOf"];
 
 export function buildEngine(){
   const src = readFileSync(join(root, "app.js"), "utf8");

@@ -3,6 +3,7 @@ let S = null, TODAY = "";
 let _mdxCache = null, _mdLines = null;
 const pmState = () => S.pm;
 const pmRow = (m, pid) => S.pm.rows[m + "|" + pid];
+const pmProp = id => (S.pm.properties || []).find(p => p.id === id) || null;
 const todayISO = () => TODAY;
 const cents = PMCore.cents, usd = PMCore.usd, monthLabel = PMCore.monthLabel;
 const fdateS = iso => PMCore.shortDate(String(iso).slice(0, 10));
@@ -15,3 +16,4 @@ function cleanOwner(o){ OWNER_FIELDS.forEach(k => { if(typeof o[k] !== "string")
 function pmTouch(r){ r.updatedAt = new Date().toISOString(); r.updatedBy = "MagicDoor sync"; }
 const commit = () => {}, toast = () => {};
 const Cloud = undefined;   // no browser login on the server: code that checks typeof Cloud skips its browser-only part
+let _strayIdx = null;   // strayCopyOf's index
