@@ -58,7 +58,7 @@ const CFG = {
 };
 
 // bumped whenever this file changes in a way the console relies on; the console asks you to redeploy when it's behind
-const SCRIPT_VERSION = 22;   // 22: reminders need a reminder word and the same amount, set-aside reminders can be read again · 21: vendors' bank-details link emailed from PHD Billing in PHD's own email · 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
+const SCRIPT_VERSION = 23;   // 23: a bank-details link in a Gmail thread that already had one is still sent (Gmail groups Nickel's emails by subject — Peter Derry's, Dec 11) · 22: reminders need a reminder word and the same amount, set-aside reminders can be read again · 21: vendors' bank-details link emailed from PHD Billing in PHD's own email · 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
 
 const HEADERS = ['id','status','received_at','source','from','subject','file_id','file_url','file_name','file_hash',
   'vendor','date','total','is_credit','description','property_id','property_name','unit_id','unit_name',
@@ -1268,9 +1268,12 @@ function sendVendorAsks_(){
   if(!waiting().length) return;
   const oldest = Math.min.apply(null, waiting().map(a => a.at)), days = Math.max(1, Math.ceil((Date.now() - oldest) / 864e5) + 1);
   const label = GmailApp.getUserLabelByName(VENDOR_LINK_LABEL) || GmailApp.createLabel(VENDOR_LINK_LABEL);
+  // Gmail puts every "PHD Properties wants to pay you via Nickel" email in one thread, so a thread already labelled can
+  // still hold a new link: each Nickel email is checked on its own, and the ones already used are remembered by id
+  const props = PropertiesService.getScriptProperties(), used = JSON.parse(props.getProperty('VENDOR_LINK_USED') || '[]');
   const msgs = [];
-  GmailApp.search('{from:nickel.com from:nickelpayments.com "nickelpayments.com"} -label:' + VENDOR_LINK_LABEL.replace(/[\/\s]/g, '-') + ' newer_than:' + days + 'd', 0, 20)
-    .forEach(t => t.getMessages().forEach(m => { if(/nickel/i.test(m.getFrom()) && m.getDate().getTime() >= oldest - 120000) msgs.push({m, t}); }));
+  GmailApp.search('{from:nickel.com from:nickelpayments.com "nickelpayments.com"} newer_than:' + days + 'd', 0, 30)
+    .forEach(t => t.getMessages().forEach(m => { if(/nickel/i.test(m.getFrom()) && m.getDate().getTime() >= oldest - 120000 && used.indexOf(m.getId()) < 0) msgs.push({m, t}); }));
   msgs.sort((x, y) => x.m.getDate() - y.m.getDate());
   let changed = false;
   for(const {m, t} of msgs){
@@ -1290,6 +1293,7 @@ function sendVendorAsks_(){
       GmailApp.sendEmail(a.to, a.kind === 'owner' ? 'Set up direct deposit for your owner payouts' : a.kind === 'autopay' ? 'Pay your PHD Properties invoices by bank transfer' : 'Set up direct deposit with PHD Properties', vendorAskText_(a, link),
         Object.assign({name:'PHD Billing', replyTo:me, htmlBody:vendorAskHtml_(a, link, !!gif)}, gif ? {inlineImages:{walk:gif}} : {}));
       a.status = 'sent'; a.sentAt = Date.now(); changed = true;
+      used.push(m.getId()); props.setProperty('VENDOR_LINK_USED', JSON.stringify(used.slice(-200)));
       t.addLabel(label); t.markRead(); t.moveToArchive();
     }catch(e){ a.status = 'failed'; a.why = 'Sending failed: ' + String(e && e.message || e).slice(0, 160); changed = true; }
   }
