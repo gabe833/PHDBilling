@@ -3085,3 +3085,14 @@ table.tbl.bl-tbl{width:100%;table-layout:auto}
 .apv-r em{display:block;font-style:normal;color:var(--muted);font-size:12px}
 .apv-r a{font-size:12.5px}
 @media (max-width:720px){ .apv-r{grid-template-columns:1fr auto;} .apv-h{flex-direction:column} .up-tbl td:nth-child(6){grid-column:1 / -1} .up-tbl td:nth-child(1){min-width:0} }
+
+/* Dec 11: scrolling a side panel scrolled the page behind it too, and the blurred scrim re-blurred it every frame — a
+   flicker on Macs. The panel keeps its own scroll, the page holds still while a panel is open, and the scrim is a plain tint. */
+.sheet,.sheet-b,.sheet *{overscroll-behavior:contain}
+html:has(.sheet.on), html:has(.sheet.on) body{overflow:hidden}
+.scrim{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+/* Owner payouts: Ready to send folds */
+.po-fold{display:flex;align-items:center;gap:6px;background:none;border:0;padding:0;margin:0;cursor:pointer;color:inherit;font:inherit;text-align:left}
+.po-fold h3{margin:0}
+.po-fold-i{display:inline-block;width:14px;color:var(--ink-3,#6B7775);font-size:12px}
+.po-fold:focus-visible{outline:2px solid var(--acc,#1D5C57);outline-offset:3px;border-radius:6px}

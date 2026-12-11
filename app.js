@@ -21184,12 +21184,15 @@ function pgPayouts(){
       <td class="po-who">${x.shares.map(sh => { const nv = poNv(sh.vendorId), b = nv && (nv.payout || []).find(m => String(m.type || "").toUpperCase() !== "CHECK"); return `<div class="po-sh"><span>${esc(nv ? nv.name : sh.name || "Pick a payee")}${b ? ` · <span class="muted">${esc(b.label || b.type)}</span>` : nv ? ` · <span class="po-no">no bank on file</span>` : ""}</span><b class="num">${usd(sh.amountC)}</b></div>`; }).join("")}
         <a href="#" data-psplit="${esc(x.split.id)}" class="muted" style="font-size:12px">edit split</a></td>
       <td class="r num"><b>${usd(x.amountC)}</b></td></tr>`; };
-  card.innerHTML = `<div class="card-h"><h3>Ready to send · ${ready.length}</h3>
+  card.innerHTML = `<div class="card-h"><button type="button" class="po-fold" id="poFold" aria-expanded="${S.ui.poReadyShut ? "false" : "true"}" title="${S.ui.poReadyShut ? "Show" : "Hide"} the list"><span class="po-fold-i">${S.ui.poReadyShut ? "▸" : "▾"}</span><h3>Ready to send · ${ready.length}</h3>${S.ui.poReadyShut && picked.length ? `<span class="muted" style="font-size:13px;margin-left:8px">${picked.length} picked</span>` : ""}</button>
       ${ready.length ? `<a href="#" id="poAll" style="margin-left:auto;font-size:13px">${picked.length === ready.filter(canPick).length ? "Clear" : "Select all"}</a>` : ""}</div>
     ${ready.length ? `<div class="tbl-wrap"><table class="tbl po-tbl"><thead><tr><th></th><th>Owner · property</th><th>Paid to</th><th class="r">Payout</th></tr></thead><tbody>${ready.map(line).join("")}</tbody></table></div>`
       : `<div class="empty"><b>${notRev.length ? "Nothing reviewed yet" : "Nothing waiting"}</b><p>${notRev.length ? "A payout is ready once its owner statement is marked reviewed — see Not ready below." : `${monthLabel(m)} payouts are all paid, scheduled or held.`}</p></div>`}
     <p class="help" style="padding:8px 16px 0"><a href="#" id="poNewSplit">Split a payout between several bank accounts…</a></p>
     ${mdRows.length ? `<p class="help" style="padding:0 16px 12px">${mdRows.length} rental${mdRows.length === 1 ? " is" : "s are"} paid by MagicDoor and left out. <a href="#" id="poMd">${S.ui.poMd ? "Leave them out" : "Show them here too"}</a></p>` : ""}`;
+  // the list folds away (kept across redraws); the checkboxes keep what's picked either way
+  if(S.ui.poReadyShut) [...card.children].forEach(ch => { if(!ch.classList.contains("card-h")) ch.style.display = "none"; });
+  { const fb = card.querySelector("#poFold"); if(fb) fb.onclick = () => { S.ui.poReadyShut = !S.ui.poReadyShut; render(); }; }
   v.appendChild(card);
   if(nickelOn() && typeof dcCard === "function" && ready.length) dcCard(v, m, ready, chosen, picked);
   const shut = (h, list, tagf) => { if(!list.length) return; const c = elm("div", "card"); c.innerHTML = `<div class="card-h"><h3>${h} · ${list.length}</h3></div><div class="tbl-wrap"><table class="tbl"><tbody>${list.map(x => `<tr class="off"><td><b>${esc(ownerLabel(x.o))}</b><div class="sub">${esc(x.p.name)}</div></td><td>${tagf(x)}</td><td class="r num">${usd(x.amountC)}</td></tr>`).join("")}</tbody></table></div>`; v.appendChild(c); };
