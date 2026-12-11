@@ -180,7 +180,17 @@ async function post(msg: Obj) {
   if (!TOKEN) throw new Error("Nickel isn't connected: add NICKEL_MCP_TOKEN in Supabase → Edge Functions → Secrets.");
   const h: Obj = { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
   const c = C(); if (c.session) h["Mcp-Session-Id"] = c.session;
-  const r = await fetch(MCP_URL, { method: "POST", headers: h, body: JSON.stringify(msg) });
+  // Nickel allows 20 calls a minute per token (bursts of 300): a refused call wasn't run, so wait what it asks and try
+  // again — the console used to show these as Nickel being disconnected (Dec 11)
+  let r: Response | null = null;
+  for (let tryN = 0; tryN < 5; tryN++) {
+    r = await fetch(MCP_URL, { method: "POST", headers: h, body: JSON.stringify(msg) });
+    if (r.status !== 429) break;
+    const t = await r.text().catch(() => ""), s0 = Number((t.match(/retry in (\d+(?:\.\d+)?)\s*s/i) || [])[1]) || Number(r.headers.get("retry-after")) || 2;
+    if (tryN === 4) throw new Error(`Nickel is busy (too many requests a minute) — try again in a minute`);
+    await new Promise((res) => setTimeout(res, Math.min(10, s0) * 1000 + 300 + Math.random() * 700 * (tryN + 1)));
+  }
+  r = r!;
   const sid = r.headers.get("mcp-session-id"); if (sid) c.session = sid;
   if (r.status === 401 || r.status === 403) throw new Error("Nickel didn't accept the token. Make a new one in Nickel → Settings → MCP → API tokens and update NICKEL_MCP_TOKEN in Supabase.");
   if (!r.ok && r.status !== 202) throw new Error(`Nickel answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
