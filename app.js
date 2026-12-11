@@ -9567,8 +9567,16 @@ async function payStatus(force){
   if(PAY.status && !force) return PAY.status;
   if(PAY.loading) return PAY.status;
   PAY.loading = true;
-  try{ PAY.status = await payCall("status", {}, {noSave:true}); PAY.err = ""; }catch(e){ PAY.err = e.message; PAY.status = null; }
-  PAY.loading = false; return PAY.status;
+  // Nickel being busy (its 20-calls-a-minute limit) isn't a lost connection: keep the last good answer, ask again shortly.
+  // A busy answer used to stick for the whole visit, so the console looked disconnected until a refresh (Dec 11).
+  let busy = false;
+  try{ const r = await payCall("status", {}, {noSave:true}); PAY.err = "";
+    busy = !!(r && r.nickel && !r.nickel.ok && /429|rate limit|busy|too many/i.test(String(r.nickel.error || "")));
+    if(!busy || !(PAY.status && PAY.status.nickel && PAY.status.nickel.ok)) PAY.status = r; }
+  catch(e){ busy = /busy|429|rate limit|too many/i.test(e.message || ""); PAY.err = e.message; if(!busy) PAY.status = null; }
+  PAY.loading = false;
+  if(busy && !PAY.retryT){ PAY.retryT = setTimeout(async () => { PAY.retryT = 0; const was = nickelOn(); await payStatus(true); if(nickelOn() !== was) render(); }, 30000 + Math.random() * 30000); }
+  return PAY.status;
 }
 const NICKEL_APP = "https://app.nickel.com";
 // Ask for connection status once; redraw the page once when it first arrives (never in a loop).
@@ -21368,13 +21376,17 @@ const NKBAL = {at:0, busy:false, c:null, err:""};
 async function poBalLoad(force){
   if(NKBAL.busy || (!force && NKBAL.at && Date.now() - NKBAL.at < 120000)) return;   // also when Nickel had no balance to give: no reload loop
   NKBAL.busy = true;
-  try{ const a = await payCall("nk.activity", {source:"OWNERPAY", page:1}, {noSave:true}); const b = (a.balances || []).find(x => /rental income/i.test(x.name));
+  // one Nickel call (the balance and the newest activity); the history comes from the ledger the server already keeps
+  // (shared/ledger, refreshed every few minutes) — it used to page through Nickel 30 calls at a time on every redraw,
+  // which ran into Nickel's 20-a-minute limit and showed as "Nickel not connected" (Dec 11)
+  try{ const a = await payCall("nk.activity", {source:"", page:1}, {noSave:true}); const b = (a.balances || []).find(x => /rental income/i.test(x.name));
     NKBAL.c = b ? b.balanceC : null; NKBAL.name = b ? `${b.name} ····${b.last4}` : ""; NKBAL.err = b ? "" : "No rental income account in Nickel";
     // transfers out of Rental Income that set held owner money aside: "27 Smith St Owner Money Held (November)"
     const MON = ["january","february","march","april","may","june","july","august","september","october","november","december"], moves = [];
     const since = "2026-09-28", dep8191 = [], otherIn = []; let oldestAt = "";   // back to when Rental Income opened
-    for(let pg = 1; pg <= 30; pg++){
-      const r = await payCall("nk.activity", {source:"", page:pg}, {noSave:true}), its = r.items || [];
+    const seenIds = new Set(), its = [];
+    (a.items || []).concat(finLedger()).forEach(x => { if(!x || (x.id && seenIds.has(x.id))) return; if(x.id) seenIds.add(x.id); its.push(x); });
+    {
       its.forEach(x => { const mm = /^(.+?)\s+Owner Money Held\s*\((\w+)\)/i.exec(x.desc || ""); if(!mm || x.source !== "NB_TRANSFER" || !/rental income/i.test(x.account) || x.status !== "COMPLETED") return;
         const mi = MON.indexOf(mm[2].toLowerCase()); if(mi < 0) return;
         const at = String(x.at).slice(0, 7), y = Number(at.slice(0, 4)) - (mi + 1 > Number(at.slice(5, 7)) ? 1 : 0);
@@ -21386,8 +21398,8 @@ async function poBalLoad(force){
         else if(/PAYABLI/i.test(txt) || /owner money held/i.test(txt)) return;
         // money in that isn't MagicDoor's: a check deposited here, or moved in from FCB (··8176/··4096) or a Nickel account
         else if(x.source === "DEPOSIT" || /transfer from|from (first capital|nickel)/i.test(txt)) otherIn.push({c:x.amountC, at:x.at, who:x.who || x.desc}); });
-      if(its.length) oldestAt = String(its[its.length - 1].at);
-      if(!r.hasMore || !its.length || oldestAt < since){ if(!r.hasMore) oldestAt = ""; break; }
+      // the server's ledger starts at its "from" date: anything older than that is taken as settled
+      const lf = String((S.ledger && S.ledger.from) || ""); oldestAt = lf > since ? lf : "";
     }
     NKBAL.oldestAt = oldestAt >= since ? oldestAt : ""; NKBAL.heldMoves = moves; NKBAL.dep8191 = dep8191; NKBAL.otherIn = otherIn; try{ poHeldLock(moves); }catch(e){ console.warn("held lock", e); } }
   catch(e){ NKBAL.err = e.message; }
