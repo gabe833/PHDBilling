@@ -5509,6 +5509,24 @@ function mdLinkMade(it, res){
   toast(`In MagicDoor now${res.feeError ? " — but the admin fee wasn't added: " + res.feeError : res.fee ? " (with the admin fee)" : ""}`, true);
 }
 // the right place in MagicDoor for a console line: the tenant's lease ledger when the tenant pays, otherwise an owner bill
+/* A tenant charge settled at move-out: it came off what the tenant was refunded (their credit or deposit), so there's
+   nothing to charge on their MagicDoor ledger (342 King St #C, Dec 2026: $300 cleaning kept from the $750 credit —
+   $450 refunded). Recorded on the item; the matching credit on the owner's statement says how it was split. */
+function tenantPaidFromCredit(row, it){
+  const p = pmProp(row.propertyId); if(!p || !it) return;
+  // the move-out credit or deposit refund it came off: a credit line on this rental within two months
+  const near = [0, 1, -1, 2].map(k => pmRow(monthAdd(row.month, k), row.propertyId)).filter(Boolean);
+  const credit = near.flatMap(r => (r.repairItems || []).map(x => ({r, x}))).find(o => o.x !== it && /credit to tenant|move-?out|deposit/i.test(String(o.x.memo || "") + " " + String(o.x.category || "")) && cents(o.x.amount) >= cents(it.amount));
+  const ok = confirm(`${p.name}: ${it.vendor || "this charge"} ${usd(cents(it.amount))} was paid by the tenant out of their move-out refund — not charged on their MagicDoor ledger?`
+    + (credit ? `\n\nIt will be shown as kept from: ${String(credit.x.memo || "").slice(0, 90)} (${usd(cents(credit.x.amount))}) — so ${usd(cents(credit.x.amount) - cents(it.amount))} was refunded.` : ""));
+  if(!ok) return;
+  snapshot();
+  const r = pmRow(row.month, row.propertyId), live = (r.repairItems || []).find(x => x === it || (it.id && x.id === it.id)); if(!live) return;
+  live.tenantCharge = {how:"credit", at:new Date().toISOString(), by:(typeof Cloud !== "undefined" && Cloud.email) || "", from:credit ? {month:credit.r.month, id:credit.x.id || ""} : null};
+  if(credit){ const cr = pmRow(credit.r.month, row.propertyId), cx = (cr.repairItems || []).find(x => x === credit.x || (credit.x.id && x.id === credit.x.id));
+    if(cx){ cx.keptFor = (cx.keptFor || []).filter(k => k.id !== live.id).concat([{id:live.id || "", month:row.month, vendor:live.vendor || "", what:live.memo || "", c:cents(live.amount)}]); } }
+  commit(); toast("Recorded: taken from the tenant's move-out credit", true); render();
+}
 function mdAddOrCharge(row, it){ return it && it.payer === "tenant" ? mdChargeTenant(row.month, row.propertyId, it, render) : mdAddBill(row, it); }
 // "Add to MagicDoor" from the Bills page: one item, made in MagicDoor (or entered by hand and marked)
 function mdAddBill(row, it){
@@ -8944,6 +8962,15 @@ const STMT_CATS = [
 function stmtCat(s){ for(const [re, c] of STMT_CATS) if(re.test(s || "")) return c; return ""; }
 const STMT_VAGUE = /^(turn(over)?\s*)?(repairs?|maintenance|misc\w*|work|labor|services?|materials?|bill|invoice|general)$/i;
 function stmtLine(it){
+  const L = stmtLine0(it);
+  // a move-out credit that paid for a tenant charge: say how it was split, so the owner sees where the money went
+  if(it && Array.isArray(it.keptFor) && it.keptFor.length){
+    const kC = it.keptFor.reduce((n, k) => n + (+k.c || 0), 0);
+    L.title = String(L.title).replace(/\s*·\s*paid by PHD\s*$/i, "") + ` — ${it.keptFor.map(k => `${usd(k.c)} kept for ${k.what || "a tenant charge"}${k.vendor ? " (" + k.vendor + ")" : ""}`).join(", ")}; ${usd(cents(it.amount) - kC)} refunded to the tenant${/\//.test(it.vendor || "") ? "s" : ""}`;
+  }
+  return L;
+}
+function stmtLine0(it){
   const f = it.mdLine && typeof mdReady === "function" && mdReady() ? mdLineById(it.mdLine) : null;
   const files = f && f.b && Array.isArray(f.b.files) ? f.b.files : [];
   const link = it.link || (files.find(x => x.url) || {}).url || "";
@@ -9595,11 +9622,12 @@ function mdMissingCard(v){
       ${rows.map((x, i) => `<tr><td><a href="#" data-mmp="${esc(x.p.id)}">${esc(x.p.name)}</a></td><td class="nw">${esc(monthShort(x.row.month))}${x.row.paidOut ? ` <span class="muted" style="font-size:11.5px">paid</span>` : ""}</td>
         <td class="nw muted">${x.it.date ? esc(fdateS(x.it.date)) : "—"}</td><td>${esc(x.it.vendor || "—")}</td><td class="muted">${x.tenant ? `<span class="tag grey" style="margin-right:4px">Tenant pays</span>` : ""}${esc(String(x.it.memo || "").slice(0, 60))}</td>
         <td class="r num">${usd(cents(x.it.amount))}</td><td class="r num muted">${x.feeC ? usd(x.feeC) : "—"}</td>
-        <td class="r nw">${x.st === "unlinked" ? `<span class="tag grey" title="MagicDoor has a bill for this rental with the same amount — entered there separately, so it isn't linked here. Nothing to add.">In MagicDoor · not linked</span>` : x.st === "added" ? mdItemTag(x.it, true) : x.twin ? mdTwinTag(x.twin) : `<button class="btn sm" data-mma="${i}">${icon("plus")} ${x.tenant ? "Charge tenant in MagicDoor" : "Add to MagicDoor"}</button>`}</td></tr>`).join("")}
+        <td class="r nw">${x.st === "unlinked" ? `<span class="tag grey" title="MagicDoor has a bill for this rental with the same amount — entered there separately, so it isn't linked here. Nothing to add.">In MagicDoor · not linked</span>` : x.st === "added" ? mdItemTag(x.it, true) : x.twin ? mdTwinTag(x.twin) : `<button class="btn sm" data-mma="${i}">${icon("plus")} ${x.tenant ? "Charge tenant in MagicDoor" : "Add to MagicDoor"}</button>`}${x.tenant && x.st === "missing" ? ` <button class="btn sm ghost" data-mmc="${i}" title="The tenant paid this out of their move-out credit or deposit refund — nothing to charge in MagicDoor">Taken from their credit</button>` : ""}</td></tr>`).join("")}
     </tbody></table></div>` : `<p class="help" style="margin:4px 0 0">Every repair on an owner statement since September is in MagicDoor.</p>`}`;
   v.appendChild(c);
   const a = c.querySelector("#mdmAll"); if(a) a.onclick = e => { e.preventDefault(); S.ui.mdMissAll = !showAll; render(); };
   c.querySelectorAll("[data-mma]").forEach(b => b.onclick = () => { const x = rows[+b.dataset.mma]; mdAddOrCharge(x.row, x.it); });
+  c.querySelectorAll("[data-mmc]").forEach(b => b.onclick = () => { const x = rows[+b.dataset.mmc]; tenantPaidFromCredit(x.row, x.it); });
   c.querySelectorAll("[data-mmp]").forEach(b => b.onclick = e => { e.preventDefault(); const x = rows.find(r => r.p.id === b.dataset.mmp); S.ui.pmPropM = x ? x.row.month : S.ui.pmPropM; pmOpenProperty(b.dataset.mmp); });
 }
 function pgPmBills(){
@@ -19549,6 +19577,12 @@ function unpaidAll(side){
    Rental bill: taken out of the owner's rent on a month's payout — collected once that month's rent covered it (a
    month that ran short and carried the rest to next month hasn't); or invoiced and the invoice paid. Project expense:
    on an owner invoice that's paid (the project's own invoice packing). PHD's own costs and tenant charges say so. */
+// the rental item a tenant-paid bill sits on, wherever it is (billTenantItem only looks in the deduction month)
+function pmTenantItemForBill(b){
+  if(!b || !b.id) return null;
+  for(const r of Object.values(pmState().rows)){ if(!r || r.deleted || r.propertyId !== b.propertyId) continue; const it = (r.repairItems || []).find(i => i.billId === b.id); if(it) return it; }
+  return null;
+}
 function unpaidCollected(x){
   try{
     if(x.kind === "txn"){
@@ -19564,7 +19598,9 @@ function unpaidCollected(x){
     }
     const b = x.b; if(!b) return {k:"na", label:"—"};
     if(b.recover === "phd") return {k:"na", label:"PHD's cost"};
-    if(b.recover === "tenant"){ const it = billTenantItem(b); return it && it.tenantCharge ? {k:"part", label:"Charged to tenant", tip:"On the tenant's MagicDoor ledger — collected when they pay"} : {k:"no", label:"Tenant not charged yet"}; }
+    if(b.recover === "tenant"){ const it = billTenantItem(b) || pmTenantItemForBill(b);
+      if(it && it.tenantCharge && it.tenantCharge.how === "credit") return {k:"yes", label:"Taken from the tenant's move-out credit"};
+      return it && it.tenantCharge ? {k:"part", label:"Charged to tenant", tip:"On the tenant's MagicDoor ledger — collected when they pay"} : {k:"no", label:"Tenant not charged yet"}; }
     if(b.recover === "invoice" || (!b.recover && b.invoiceId)){ const v = b.invoiceId && invById(b.invoiceId);
       return !v ? {k:"no", label:"Not invoiced yet"} : v.status === "paid" ? {k:"yes", label:`Owner paid ${v.no}`} : {k:"no", label:`On ${v.no}, not paid yet`}; }
     const m = (b.charged && b.charged.month) || (b.deduct && b.deduct.month);
