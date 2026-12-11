@@ -9552,10 +9552,13 @@ function strayCopyOf(it, pid){
   if(!_strayIdx || _strayIdx.sig !== sig){
     const by = new Map();
     Object.values(pmState().rows).forEach(r => { if(!r || r.deleted) return; (r.repairItems || []).forEach(x => { if(!x.link) return;
-      const k = String(x.link).replace(/[?#].*$/, ""); if(!by.has(k)) by.set(k, []); by.get(k).push({pid:r.propertyId, month:r.month, x}); }); });
+      const k = String(x.link).replace(/[?#].*$/, ""); if(!by.has(k)) by.set(k, []); by.get(k).push({pid:r.propertyId, month:r.month, x, r}); }); });
     _strayIdx = {sig, by};
   }
-  const k = String(it.link).replace(/[?#].*$/, ""), hit = (_strayIdx.by.get(k) || []).find(o => o.pid !== pid && cents(o.x.amount) === cents(it.amount) && (o.x.billId || o.x.mdBill));
+  // a month imported from the workbook kept its charged repairs total: an item that total leaves out wasn't charged there
+  const left = (r, x) => !!(r && r.source === "workbook" && r.repairs != null && (r.repairItems || []).reduce((n, y) => n + cents(y.amount), 0) - cents(r.repairs) >= cents(x.amount));
+  const all = _strayIdx.by.get(String(it.link).replace(/[?#].*$/, "")) || [], me = all.find(o => o.x === it || (o.pid === pid && o.x.id && o.x.id === it.id)) || all.find(o => o.pid === pid && cents(o.x.amount) === cents(it.amount));
+  const hit = all.find(o => o.pid !== pid && cents(o.x.amount) === cents(it.amount) && ((o.x.billId || o.x.mdBill) || (me && left(me.r, it) && !left(o.r, o.x))));
   return hit ? {pid:hit.pid, month:hit.month, name:(pmProp(hit.pid) || {}).name || "another rental"} : null;
 }
 function mdMissingList(){
