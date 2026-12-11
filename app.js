@@ -21205,8 +21205,11 @@ async function poBalLoad(force){
         moves.push({name:mm[1].trim(), month:`${y}-${String(mi + 1).padStart(2, "0")}`, c:x.amountC, at:x.at}); });
       its.forEach(x => { if(!/rental income/i.test(x.account) || /^(FAILED|CANCELLED|CANCELED|RETURNED)$/i.test(x.status)) return;
         const txt = [x.who, x.what, x.desc].join(" ");
-        if(/8191|FIRST CAPITAL|ESCROW|SECURITY DEPOSIT/i.test(txt)) dep8191.push({c:x.amountC, at:x.at, out:x.source !== "DEPOSIT"});
-        else if(x.source === "DEPOSIT" && !/PAYABLI/i.test(txt)) otherIn.push({c:x.amountC, at:x.at, who:x.who || x.desc}); });
+        // the escrow account is ··8191; other First Capital accounts (··8176 Liberty checks, ··4096) are rent coming in
+        if(/8191|ESCROW|SECURITY DEPOSIT/i.test(txt)) dep8191.push({c:x.amountC, at:x.at, out:x.source !== "DEPOSIT" && !/transfer from/i.test(txt)});
+        else if(/PAYABLI/i.test(txt) || /owner money held/i.test(txt)) return;
+        // money in that isn't MagicDoor's: a check deposited here, or moved in from FCB (··8176/··4096) or a Nickel account
+        else if(x.source === "DEPOSIT" || /transfer from|from (first capital|nickel)/i.test(txt)) otherIn.push({c:x.amountC, at:x.at, who:x.who || x.desc}); });
       if(its.length) oldestAt = String(its[its.length - 1].at);
       if(!r.hasMore || !its.length || oldestAt < since){ if(!r.hasMore) oldestAt = ""; break; }
     }
@@ -21275,11 +21278,13 @@ function poZeroData(m){
   depIn.forEach(x => x.moved = pick(x.c, x.day, true));
   depBack.forEach(x => x.moved = pick(x.c, x.day, false));
   const OI = NKBAL.otherIn || [];
-  // a check that reached Rental Income shows as a deposit of the same amount within 10 days either side (the closest one)
+  // a check that reached Rental Income: money in of the same amount from 10 days before to 75 days after the check
+  // (deposited at FCB first and moved over later — Liberty Hall's November check came in Dec 11), the closest one
   const gap = (a, b) => Math.abs(PMCore.dayNum(String(a).slice(0, 10)) - PMCore.dayNum(String(b).slice(0, 10)));
+  const after = (a, b) => PMCore.dayNum(String(a).slice(0, 10)) - PMCore.dayNum(String(b).slice(0, 10));
   offline.slice().sort((a, b) => a.day.localeCompare(b.day)).forEach(x => {
-    let best = -1; OI.forEach((y, k) => { if(used.has("o" + k) || y.c !== x.c || gap(y.at, x.day) > 10) return; if(best < 0 || gap(y.at, x.day) < gap(OI[best].at, x.day)) best = k; });
-    if(best >= 0){ used.add("o" + best); x.moved = true; } });
+    let best = -1; OI.forEach((y, k) => { const d = after(y.at, x.day); if(used.has("o" + k) || y.c !== x.c || d < -10 || d > 75) return; if(best < 0 || gap(y.at, x.day) < gap(OI[best].at, x.day)) best = k; });
+    if(best >= 0){ used.add("o" + best); x.moved = true; x.movedAt = String(OI[best].at).slice(0, 10); } });
   // the Nickel activity only reaches back a few pages: anything older than it is taken as settled
   const oldest = (NKBAL.oldestAt || "").slice(0, 10);
   if(oldest){ offline.forEach(x => { if(x.day < oldest) x.unknown = true; }); depIn.forEach(x => { if(x.day < oldest) x.unknown = true; }); depBack.forEach(x => { if(x.day < oldest) x.unknown = true; }); }
