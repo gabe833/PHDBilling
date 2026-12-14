@@ -8211,6 +8211,10 @@ function stmtBreakdown(m, pid, inGroup){
   // a building with several units (1 Carriage Ln E's 17 suites): each unit's rent, under the total
   const UN = typeof pmStmtUnits === "function" ? pmStmtUnits(p, m, c) : null;
   if(UN) UN.rent.forEach(u => R.push([u.label, u.c, u.c === 0 ? "nothing received" : u.c < u.dueC - 100 ? `of ${usd(u.dueC)} due` : "", "unit"]));
+  // rent the tenant has paid that's still processing (103 Roberta A, Dec 2026): shown so the owner sees the income, but
+  // not in this payout — it's paid out once it clears. Goes away by itself once the rent shows as received.
+  const pendC = row.rentPending && cents(row.rentPending.amount) > 0 && c.recv < c.dueC - 100 ? Math.min(cents(row.rentPending.amount), c.dueC - c.recv) : 0;
+  if(pendC) R.push([`Rent paid${row.rentPending.date ? " " + fdateS(row.rentPending.date) : ""} — still processing`, pendC, "paid out to you once it clears; not in this month's total", "unit"]);
   if(c.otherC) R.push(["Other income", c.otherC, ""]);
   if(c.repairsC) R.push(["Repairs and maintenance", -c.repairsC, ""]);
   if(c.adminC) R.push(["Admin fee on repairs", -c.adminC, ""]);
@@ -9190,9 +9194,23 @@ function stmtLinesBlock(m, xs){
   if(!R.length) return "";
   const need = R.reduce((a, r) => a + ((r.row.repairItems || []).filter(it => stmtLine(it).vague).length), 0);
   return `<div class="sl-h"><b>Lines on the statement</b><span class="muted">${need ? `${need} could say more — add what was done` : "how each charge reads to the owner"}</span></div>`
-    + R.map(r => (R.length > 1 ? `<div class="sl-prop">${esc(r.p.name)}</div>` : "") + stmtLinesItems(r.row, r.p.id)).join("");
+    + R.map(r => (R.length > 1 ? `<div class="sl-prop">${esc(r.p.name)}</div>` : "") + stmtPendBox(m, r.p, r.row) + stmtLinesItems(r.row, r.p.id)).join("");
+}
+// rent short of due: say how much the tenant paid that's still processing, so the statement can show it
+function stmtPendBox(m, p, row){
+  const c = pmCalc(row, p); if(!(c.dueC > 0 && c.recv < c.dueC - 100) || row.locked || row.paidOut) return "";
+  const pe = row.rentPending || {};
+  return `<div class="sl-pend"><span class="muted">Rent ${usd(c.recv)} of ${usd(c.dueC)} received. Paid but still processing:</span>
+    <input type="number" step="0.01" min="0" data-spend="${esc(p.id)}" value="${pe.amount != null ? esc(String(pe.amount)) : ""}" placeholder="0.00" aria-label="Rent paid but still processing">
+    <input type="date" data-spendd="${esc(p.id)}" value="${esc(pe.date || "")}" aria-label="Date paid"></div>`;
 }
 function stmtWireLines(sh, m){
+  sh.querySelectorAll("[data-spend],[data-spendd]").forEach(inp => inp.onchange = () => {
+    const pid = inp.dataset.spend || inp.dataset.spendd, row = pmRow(m, pid); if(!row) return;
+    const a = sh.querySelector(`[data-spend="${pid}"]`), d = sh.querySelector(`[data-spendd="${pid}"]`), amt = Number(a && a.value);
+    snapshot(); if(amt > 0) row.rentPending = {amount:Math.round(amt * 100) / 100, date:(d && d.value) || todayISO(), by:(typeof Cloud !== "undefined" && (Cloud.name || Cloud.email)) || ""}; else delete row.rentPending;
+    pmTouch(row); commit(); toast(amt > 0 ? "Shown on the statement as still processing" : "Removed"); const pv = sh.querySelector("#sePrev"); if(pv && typeof sh._prev === "function") sh._prev();
+  });
   const at = key => { const [pid, i] = String(key).split("|"), row = pmRow(m, pid); return {row, it:row && (row.repairItems || [])[Number(i)]}; };
   sh.querySelectorAll("[data-sl]").forEach(inp => inp.onchange = () => {
     const {row, it} = at(inp.dataset.sl); if(!it) return;
