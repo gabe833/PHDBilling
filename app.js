@@ -5629,7 +5629,10 @@ function pmCarrySync(){
       }
       continue;
     }
-    if(wantC === haveC && (!wantC || !nr0 || (inn && cents(inn.amount) === -wantC))) continue;
+    // two people's consoles writing at once can leave a carry line twice (342 King #C, Nov and Dec 2026: the owner
+    // looked owed $8,313.80) — any doubled carry line is rewritten as one
+    const dup = (r.adjustments || []).filter(a => a.carryOut).length > 1 || (nr0 && (nr0.adjustments || []).filter(a => a.carryIn && a.from === r.month).length > 1);
+    if(!dup && wantC === haveC && (!wantC || !nr0 || (inn && cents(inn.amount) === -wantC))) continue;
     if(wantC && (!open(next) || (nr0 && (nr0.paidOut || nr0.locked)))) continue;     // nowhere to carry it to
     if(!snap){ snapshot(); snap = true; }
     r.adjustments = (r.adjustments || []).filter(a => !a.carryOut);
