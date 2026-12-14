@@ -9814,9 +9814,12 @@ function mdMissingList(){
   // MagicDoor has it if a bill there carries a line for this rental with the same amount, dated within 90 days
   // (entered there separately, before the sync linked bills — it's in MagicDoor, just not linked here)
   const dn = d => PMCore.dayNum(String(d).slice(0, 10)), byProp = new Map();
-  (S.md.bills || []).forEach(b => (b.lines || []).forEach(l => { const k = String(l.propertyId); if(!byProp.has(k)) byProp.set(k, []); byProp.get(k).push({c:cents(l.amount), d:b.date}); }));
-  const inMd = (p, row, it) => { const mp = (mdFor(p.id) || {}).property; if(!mp) return false; const ref = it.date && it.date < "2027-12" ? it.date : row.month + "-15", aC = cents(it.amount);
-    return (byProp.get(String(mp.id)) || []).some(x => x.c === aC && Math.abs(dn(x.d) - dn(ref)) <= 90); };
+  (S.md.bills || []).forEach(b => (b.lines || []).forEach(l => { const k = String(l.propertyId); if(!byProp.has(k)) byProp.set(k, []); byProp.get(k).push({c:cents(l.amount), d:b.date, u:String(l.unitId || "")}); }));
+  // two rentals on one MagicDoor property (1621 Jessamine #A/#B, 1639 Memminger #A/#B): the bill has to be on this unit —
+  // one unit's $90 lock change in MagicDoor once hid the other unit's (Dec 2026)
+  const inMd = (p, row, it) => { const f = mdFor(p.id) || {}, mp = f.property; if(!mp) return false; const ref = it.date && it.date < "2027-12" ? it.date : row.month + "-15", aC = cents(it.amount);
+    const shared = typeof mdx === "function" && mdx() && (mdx().linkedPerMdProp[mp.id] || 0) > 1, uid0 = shared && f.unit ? String(f.unit.id) : "";
+    return (byProp.get(String(mp.id)) || []).some(x => x.c === aC && (!uid0 || x.u === uid0) && Math.abs(dn(x.d) - dn(ref)) <= 90); };
   Object.values(pmState().rows).forEach(row => {
     if(!row || row.deleted || row.month < since) return;
     const p = pmProp(row.propertyId); if(!p || p.deleted || L[p.id] === "none" || !mdFor(p.id)) return;
