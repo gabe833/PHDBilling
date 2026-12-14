@@ -6446,7 +6446,7 @@ function pmStatementHTML(m, ids, groupsList){
       <div class="parties">
         <div><div class="pk">Owner</div><div class="pv">${o ? `<b>${esc(o.name || o.company)}</b>${o.name && o.company ? `<br>${esc(o.company)}` : ""}${addr.map(l => `<br>${esc(l)}`).join("")}${o.email ? `<br><span class="m">${esc(o.email)}</span>` : ""}` : `<span class="m">No owner on file</span>`}</div></div>
         <div><div class="pk">Propert${props.length === 1 ? "y" : "ies"}</div><div class="pv">${props.map(p => `<b>${esc(p.name)}</b>`).join("<br>")}</div></div>
-        <div><div class="pk">Paid to you</div><div class="pv"><b class="mono" style="font-size:18px">${usd(totalC)}</b><br><span class="m">for ${monthLabel(m)}</span></div></div>
+        <div><div class="pk">${props.some(p => !(pmRow(m, p.id) || {}).paidOut && typeof finHoldFor === "function" && finHoldFor(p.id, m)) ? "Owed to you — on hold" : "Paid to you"}</div><div class="pv"><b class="mono" style="font-size:18px">${usd(totalC)}</b><br><span class="m">for ${monthLabel(m)}</span></div></div>
       </div>
       <h2>Activity</h2>${blocks}
       <div class="terms">Questions about any line are welcome — receipts are on file for every repair.</div></section>`;
@@ -8210,7 +8210,9 @@ function stmtBreakdown(m, pid, inGroup){
   if(c.pmFeeC) R.push(["Management fee", -c.pmFeeC, ""]);
   if(c.leasingC) R.push(["Leasing fee", -c.leasingC, ""]);
   (row.adjustments || []).filter(a => cents(a.amount)).forEach(a => { const L = stmtAdjLabel(a); R.push([L.label, cents(a.amount), L.detail]); });
-  const owe = c.payoutC < 0, totL = owe ? "Balance due from you" : "Paid to you", totC = Math.abs(c.payoutC);
+  // a payout on hold isn't paid: the statement says it's owed and held, not "paid to you" (27/120 Smith, Dec 2026)
+  const held = !row.paidOut && c.payoutC > 0 && typeof finHoldFor === "function" && !!finHoldFor(p.id, m);
+  const owe = c.payoutC < 0, totL = owe ? "Balance due from you" : held ? "Owed to you — on hold, not paid yet" : "Paid to you", totC = Math.abs(c.payoutC);
   const sg = v => v < 0 ? "−" + usd(-v) : usd(v);
   const text = R.map(([l, v, n, k]) => `${k === "unit" ? "  " : ""}${l}: ${sg(v)}${n ? " (" + n + ")" : ""}`).concat([`${totL}: ${usd(totC)}`]).join("\n");
   const td = "padding:7px 0;border-bottom:1px solid #E6EAE9;font-size:14px;color:#222", tr = td + ";text-align:right;white-space:nowrap;padding-left:24px";
@@ -8264,7 +8266,8 @@ function stmtBreakdownMany(m, pids){
   // say what the adjustments are, rental by rental (the email showed "Adjustments −$41.80" with nothing behind it)
   if(tot.adj) R.push(["Adjustments", tot.adj, parts.filter(x => x.c.adjC).map(x => `${x.p.name} ${x.c.adjC < 0 ? "−" + usd(-x.c.adjC) : "+" + usd(x.c.adjC)}: ${((pmRow(m, x.p.id) || {}).adjustments || []).filter(a => cents(a.amount)).map(a => (l => l.charAt(0).toLowerCase() + l.slice(1))(stmtAdjLabel(a).label.replace(/…$/, ""))).join("; ")}`).join(" · ")]);
   if(tot.cred) R.push(["Tenant credits", 0, `${usd(tot.cred)} given to tenants, already left out of rental income`]);
-  const owe = tot.pay < 0, totL = owe ? "Balance due from you" : "Total paid to you";
+  const heldAny = parts.some(x => !(pmRow(m, x.p.id) || {}).paidOut && x.c.payoutC > 0 && typeof finHoldFor === "function" && finHoldFor(x.p.id, m));
+  const owe = tot.pay < 0, totL = owe ? "Balance due from you" : heldAny ? "Total owed to you — on hold, not paid yet" : "Total paid to you";
   const sg = v => v < 0 ? "−" + usd(-v) : usd(v);
   const td = "padding:7px 0;border-bottom:1px solid #D5E2DF;font-size:14px;color:#222", tr = td + ";text-align:right;white-space:nowrap;padding-left:24px";
   const sumText = `${monthLabel(m)} totals, all ${parts.length} properties\n` + R.map(([l, v, n]) => `${l}: ${l === "Tenant credits" ? usd(tot.cred) : sg(v)}${n && l !== "Tenant credits" ? " (" + n + ")" : ""}`).join("\n") + `\n${totL}: ${usd(Math.abs(tot.pay))}`;
@@ -8587,7 +8590,7 @@ function pmStatementPdfHTML(m, pid, opts){
   <table class="pt"><tr>
     <td><div class="k">Owner</div>${o ? `<b>${esc(o.name || o.company)}</b>${o.name && o.company ? `<br>${esc(o.company)}` : ""}${addr.map(l => `<br>${esc(l)}`).join("")}` : `<span class="m">—</span>`}</td>
     <td><div class="k">Property</div><b>${esc(p.name)}</b>${p.address && p.address !== p.name ? `<br>${esc(p.address)}` : ""}</td>
-    <td><div class="k">${owe ? "Balance due from owner" : "Paid to you"}</div><div class="big">${usd(Math.abs(c.payoutC))}</div><span class="m">for ${monthLabel(m)}${row.paidOut && row.paidOut.date ? ` · sent ${d(row.paidOut.date)}` : ""}</span></td>
+    <td><div class="k">${owe ? "Balance due from owner" : !row.paidOut && typeof finHoldFor === "function" && finHoldFor(p.id, m) ? "Owed to you — on hold" : "Paid to you"}</div><div class="big">${usd(Math.abs(c.payoutC))}</div><span class="m">for ${monthLabel(m)}${row.paidOut && row.paidOut.date ? ` · sent ${d(row.paidOut.date)}` : ""}</span></td>
   </tr></table>
   <h2>Activity</h2>
   <table class="ac"><thead><tr><th>Date</th><th>Description</th><th>Vendor</th><th class="r">Amount</th></tr></thead>
