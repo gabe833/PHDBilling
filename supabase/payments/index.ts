@@ -520,8 +520,14 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       const id = S(acct[x.key]); if (!id) throw new Error(`Pick the QuickBooks account for ${QB_LABEL[x.key] || x.key} first (Payments setup → QuickBooks). Without it Nickel keeps the bill out of QuickBooks.`);
       return { id, amountCents: x.amountCents, description: S(x.description).slice(0, 200) };
     });
+    // every part set to stay out of QuickBooks on purpose: Nickel still refuses a bill without lines for a vendor synced
+    // to QuickBooks unless it's told so (syncToQbo: false) — the December owner payouts all stopped on this (Dec 14)
+    if (!cats.length && parts.some((x) => x.amountCents > 0)) return { none: true };
     return cats.length ? { categories: cats } : null;
   };
+  const qbNone = async (): Promise<Obj | null> => { if (qbOn === null) qbOn = (await qbStatus()).connected; return qbOn ? { none: true } : null; };
+  // what a create_bill call gets: QuickBooks lines, or "keep it out of QuickBooks", or nothing (QuickBooks not connected)
+  const qbArgs = (l: Obj | null): Obj => !l ? {} : l.none ? { syncToQbo: false } : { lines: l };
 
   if (op === "vendor.create") {
     const v = (await vendorsList()).find((x) => x.id === S(body.vendorId)); if (!v) throw new Error("Vendor not found");
@@ -556,7 +562,7 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     const desc = `${pname ? pname + " — " : ""}${b.memo || b.category || "Bill"}`.slice(0, 200);
     const ref = S(b.billNo || "PHD-" + id.replace(/^bl_/, "").slice(-10)).slice(0, 40);
     const args: Obj = { vendorId: nv.id, amountInCents: amt, dueDate: S(b.due || b.date || today()).slice(0, 10), description: desc, invoiceNumber: ref };
-    const lines = await qbLines([{ key: "nkExpense", amountCents: amt, description: desc }]); if (lines) args.lines = lines;
+    const lines = await qbLines([{ key: "nkExpense", amountCents: amt, description: desc }]); Object.assign(args, qbArgs(lines));
     const r = await tool("create_bill", args, ask(`Add the ${b.vendor} bill to Nickel`));
     if (!r.ok) return refused(r, "Adding the bill");
     let nbid = newId(r.data, "billId");
@@ -669,7 +675,7 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       if (found) { x.billId = S(found.id); continue; }
       const odesc = `Owner distribution · ${u.ps.map((p: Obj) => S(p.name)).join(", ")} · ${u.month}`.slice(0, 200);
       let olines: Obj | null = null; try { olines = await qbLines([{ key: "nkOwnerDist", amountCents: x.amt, description: odesc }]); } catch (e) { u.skip = S((e as Error).message); break; }
-      const r = await tool("create_bill", { vendorId: x.nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: odesc, ...(olines ? { lines: olines } : {}) }, autoYes);
+      const r = await tool("create_bill", { vendorId: x.nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: odesc, ...qbArgs(olines) }, autoYes);
       if (!r.ok) { u.skip = r.error.message; break; }
       x.billId = newId(r.data, "billId");
       if (!x.billId) { try { const f = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === x.nv.id); x.billId = f ? S(f.id) : ""; } catch { /* below */ } }
@@ -773,7 +779,7 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
         commC = Math.max(0, Math.min(amt, commC));
         let plines: Obj | null = null;
         try { plines = await qbLines([{ key: "nkPayCommission", amountCents: commC, description: `${pdesc} · commission` }, { key: "nkPayHours", amountCents: amt - commC, description: pdesc }]); } catch (e) { say(S((e as Error).message)); continue; }
-        const r = await tool("create_bill", { vendorId: nv.id, amountInCents: amt, dueDate: arrival || today(), invoiceNumber: ref, description: pdesc, ...(plines ? { lines: plines } : {}) }, autoYes);
+        const r = await tool("create_bill", { vendorId: nv.id, amountInCents: amt, dueDate: arrival || today(), invoiceNumber: ref, description: pdesc, ...qbArgs(plines) }, autoYes);
         if (!r.ok) { say(S(r.error && r.error.message) || "Nickel didn't add the bill"); continue; }
         billId = newId(r.data, "billId");
         if (!billId) { try { const f = items(await read("search_bills", { invoiceNumbers: [ref] })).find((b) => b.vendorId === nv.id); billId = f ? S(f.id) : ""; } catch { /* below */ } }
@@ -1256,9 +1262,9 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       if (same) throw new Error(`Nickel has ${x.ref} for a different amount — delete it in Nickel, then send again`);
       // a combined payment is coded only when every part of it has a QuickBooks account (a partial set of lines wouldn't add up)
       const lines = x.kind === "refund"
-        ? (x.depC && S(acct.nkDepRefund) === "none" ? null : await qbLines([{ key: "nkDepRefund", amountCents: x.depC, description: "Security deposit returned" }, { key: "nkTenantCredit", amountCents: x.crC, description: "Credit to tenant at move-out (billed to the owner)" }]))
+        ? (x.depC && S(acct.nkDepRefund) === "none" ? await qbNone() : await qbLines([{ key: "nkDepRefund", amountCents: x.depC, description: "Security deposit returned" }, { key: "nkTenantCredit", amountCents: x.crC, description: "Credit to tenant at move-out (billed to the owner)" }]))
         : await qbLines([{ key: x.key, amountCents: x.amt, description: x.desc }]);
-      const c = await tool("create_bill", { vendorId: x.nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: S(x.desc).slice(0, 200), ...(lines ? { lines } : {}) }, autoYes);
+      const c = await tool("create_bill", { vendorId: x.nv.id, amountInCents: x.amt, dueDate: arrival || today(), invoiceNumber: x.ref, description: S(x.desc).slice(0, 200), ...qbArgs(lines) }, autoYes);
       if (!c.ok) throw new Error(S(c.error && c.error.message) || "Nickel didn't add the bill");
       x.billId = newId(c.data, "billId");
       if (!x.billId) { try { const f = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === x.nv.id); x.billId = f ? S(f.id) : ""; } catch { /* below */ } }
@@ -1364,7 +1370,7 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       const desc = `${S(p.name)} — ${S(t.desc || "Project expense")}`.slice(0, 200);
       const due = /^\d{4}-\d{2}-\d{2}$/.test(S(body.dueDate)) ? S(body.dueDate) : today();
       const args: Obj = { vendorId: nv.id, amountInCents: amt, dueDate: due, description: desc, invoiceNumber: ref };
-      const lines = await qbLines([{ key: "nkProjBillExp", amountCents: amt, description: desc }]); if (lines) args.lines = lines;
+      const lines = await qbLines([{ key: "nkProjBillExp", amountCents: amt, description: desc }]); Object.assign(args, qbArgs(lines));
       const r = await tool("create_bill", args, ask(`Add the ${nv.name} bill (${money(amt)}) to Nickel`));
       if (!r.ok) return refused(r, "Adding the bill");
       let nbid = newId(r.data, "billId");
