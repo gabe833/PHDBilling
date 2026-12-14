@@ -42,7 +42,11 @@ const PMCore = (function(){
     const itemsFeeC = items.reduce((a, it) => a + itemFee(it, prop), 0);
     const recv = nz(row.rentReceived);
     const repairsC = has(row.repairs) ? cents(row.repairs) : itemsC;
-    const adminC = has(row.adminFee) ? cents(row.adminFee) : itemsFeeC;
+    // the admin fee copied from MagicDoor covers only MagicDoor's bills: a charge that isn't in MagicDoor yet still carries
+    // its own (31 Radcliffe, Dec 2026: Russell's $90 lock change — its $9 fee was dropped)
+    const mdAdminPin = has(row.adminFee) && row.md && has(row.md.adminFee) && cents(row.md.adminFee) === cents(row.adminFee);
+    const notInMdFeeC = mdAdminPin ? items.filter(it => !it.mdBill && !it.mdLine && !it.mdAdded && it.source !== "MagicDoor").reduce((a, it) => a + itemFee(it, prop), 0) : 0;
+    const adminC = has(row.adminFee) ? cents(row.adminFee) + notInMdFeeC : itemsFeeC;
     const rule = (prop && prop.feeRule) || {type:"pct", rate:10};
     // a month's own rate (volume pricing: Ford Smith's rentals pay 8% when together they're over $12,000 of rent, else 10%)
     const ruleRate = has(row.feeRate) ? Number(row.feeRate) : Number(rule.rate || 0);
