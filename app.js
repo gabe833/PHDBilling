@@ -21464,12 +21464,21 @@ async function poBalLoad(force){
     const seenIds = new Set(), its = [];
     (a.items || []).concat(finLedger()).forEach(x => { if(!x || (x.id && seenIds.has(x.id))) return; if(x.id) seenIds.add(x.id); its.push(x); });
     {
-      its.forEach(x => { const mm = /^(.+?)\s+Owner Money Held\s*\((\w+)\)/i.exec(x.desc || ""); if(!mm || x.source !== "NB_TRANSFER" || !/rental income/i.test(x.account) || x.status !== "COMPLETED") return;
-        const mi = MON.indexOf(mm[2].toLowerCase()); if(mi < 0) return;
-        const at = String(x.at).slice(0, 7), y = Number(at.slice(0, 4)) - (mi + 1 > Number(at.slice(5, 7)) ? 1 : 0);
-        moves.push({name:mm[1].trim(), month:`${y}-${String(mi + 1).padStart(2, "0")}`, c:x.amountC, at:x.at}); });
+      // also "27 Smith St December Owner Payout" (Dec 14) — counted only for a rental whose payout is on hold, since a
+      // transfer is how held money leaves (ordinary payouts go out as Nickel bills, never as transfers)
+      const nmH = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      its.forEach(x => { if(x.source !== "NB_TRANSFER" || !/rental income/i.test(x.account) || x.status !== "COMPLETED") return;
+        const d0 = String(x.desc || "").split("\n")[0];
+        let mm = /^(.+?)\s+Owner Money Held\s*\((\w+)\)/i.exec(d0), name, mon;
+        if(mm){ name = mm[1]; mon = mm[2]; }
+        else if((mm = /^(.+?)\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+Owner Payout\b/i.exec(d0))){ name = mm[1]; mon = mm[2]; }
+        else return;
+        const mi = MON.indexOf(mon.toLowerCase()); if(mi < 0) return;
+        const at = String(x.at).slice(0, 7), y = Number(at.slice(0, 4)) - (mi + 1 > Number(at.slice(5, 7)) ? 1 : 0), month = `${y}-${String(mi + 1).padStart(2, "0")}`;
+        if(!/owner money held/i.test(d0)){ const p = pmLiveProps().find(q => nmH(q.name) === nmH(name)); if(!p || !(typeof finHoldFor === "function" && finHoldFor(p.id, month))) return; }
+        moves.push({name:name.trim(), month, c:Math.abs(x.amountC), at:x.at}); });
       // a transfer Nickel only lists on the sending account: PM Operating → Rental Income (6 Murray Hill's check, Dec 10)
-      its.forEach(x => { if(x.source === "NB_TRANSFER" && /operating/i.test(x.account) && x.status === "COMPLETED" && /rental income|pm income/i.test(String(x.desc || "")) && !/owner money held/i.test(String(x.desc || "")))
+      its.forEach(x => { if(x.source === "NB_TRANSFER" && /operating/i.test(x.account) && x.status === "COMPLETED" && /rental income|pm income/i.test(String(x.desc || "")) && !/owner money held|owner payout/i.test(String(x.desc || "")))
         otherIn.push({c:Math.abs(x.amountC), at:x.at, who:String(x.desc || "").split("\n")[0]}); });
       its.forEach(x => { if(!/rental income/i.test(x.account) || /^(FAILED|CANCELLED|CANCELED|RETURNED)$/i.test(x.status)) return;
         const txt = [x.who, x.what, x.desc].join(" ");
