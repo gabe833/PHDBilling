@@ -8881,6 +8881,46 @@ async function stmtAutoOnClose(m){
 }
 
 /* ---------- one statement email: see it, edit it, send it ---------- */
+/* Office work invoices for a rental (Russell's lock changes) go on that rental's owner statement as "PHD Handyman", the
+   way the office billed them before — once each (the line keeps the invoice's id). Work done after the 15th goes on next
+   month's statement; a month that's locked, closed or paid moves it to the next open one. From December 2026 on —
+   earlier ones are only billed when asked. */
+function ofWorkProp(addr){
+  const t = String(addr || "").toLowerCase().replace(/[.,]/g, " ").replace(/\s+/g, " ").trim();
+  const mm = /^(\d+)\s+(?:[nsew]\s+)?([a-z0-9]+)/.exec(t); if(!mm) return null;
+  const unit = (/(?:#|\bunit\s+|\bapt\s+)([a-z0-9]+)\s*$/.exec(t) || [])[1] || "";
+  const C = pmState().properties.filter(p => !p.archived).filter(p => { const n = p.name.toLowerCase().replace(/[.,]/g, " ").replace(/\s+/g, " ");
+    const pm2 = /^(\d+)\s+(?:[nsew]\s+)?([a-z0-9]+)/.exec(n); return pm2 && pm2[1] === mm[1] && pm2[2] === mm[2]; });
+  if(C.length <= 1) return C[0] || null;
+  const U = C.filter(p => unit && new RegExp(`(#|\\bunit\\s+|\\s)${unit}\\s*$`, "i").test(p.name.trim()));
+  return U.length === 1 ? U[0] : null;
+}
+function ofWorkMonth(day, pid){
+  let m = String(day).slice(0, 7); if(Number(String(day).slice(8, 10)) > 15) m = PMCore.monthAdd(m, 1);
+  for(let i = 0; i < 4; i++){ const r = pmRow(m, pid); if(!(r && (r.locked || r.paidOut)) && !((pmState().meta[m] || {}).closed)) return m; m = PMCore.monthAdd(m, 1); }
+  return null;
+}
+function ofBillWork(opts){
+  opts = opts || {};
+  const since = opts.since || "2026-12-01", billed = new Set();
+  Object.values(pmState().rows).forEach(r => (r.repairItems || []).forEach(it => { if(it.ofEntry) billed.add(it.ofEntry); }));
+  const add = [];
+  ofEntries().forEach(e => {
+    if(e.kind !== "work" || !e.amountC || billed.has(e.id) || /^(sent ?back|rejected|deleted|declined)$/i.test(e.status || "")) return;
+    const day = String(e.date || e.at || "").slice(0, 10); if(!day || (!opts.ids && day < since) || (opts.ids && !opts.ids.includes(e.id))) return;
+    const p = ofWorkProp(e.address); if(!p) return;
+    const m = opts.month || ofWorkMonth(day, p.id); if(!m) return;
+    add.push({e, p, m, day});
+  });
+  if(!add.length) return add;
+  snapshot();
+  add.forEach(({e, p, m, day}) => { const row = pmEnsureRow(m, p.id); row.repairItems = row.repairItems || [];
+    row.repairItems.push({id:uid(), date:day, vendor:"PHD Handyman", memo:String(e.desc || "Handyman work").replace(new RegExp("^" + p.name.split(",")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*[-–—:]\\s*", "i"), ""), amount:e.amountC / 100, link:e.link || "", ofEntry:e.id, source:"Office", by:e.name || ""});
+    if(has(row.repairs)) row.repairs = null; pmTouch(row); });
+  commit();
+  actLog("rentals", `Work invoices put on owner statements: ${add.map(a => `${a.p.name} ${usd(a.e.amountC)} (${monthLabel(a.m)})`).join(", ")}`, {side:"pm"});
+  return add;
+}
 /* volume pricing: an owner's rentals together over a rent amount pay a lower PM fee — Ford Smith (Brad Home Buyers and
    Rising Tide): 8% when the month's rent across all of them is over $12,000, back to 10% when it isn't. Applied to open
    months only (never a locked or paid one); a rate picked by hand on the statement stays until put back to automatic. */
@@ -8955,6 +8995,7 @@ document.addEventListener("keydown", e => {
   e.preventDefault(); btn.click();
 });
 function stmtEmailSheet(m, pid){
+  try{ ofBillWork(); }catch(e){ console.warn("work invoices", e); }
   try{ feeTierApply(m); }catch(e){ console.warn("fee tiers", e); }
   const sh = $("#sheet"), cands = stmtCandidates(m), x = cands.find(c => c.p.id === pid); if(!x) return;
   // statements going to the same people go as one email: this window shows and sends that one email
@@ -21219,6 +21260,7 @@ const poBusinessDays = (iso, n) => { let d = new Date(iso + "T12:00:00"), k = 0;
 function pgPayouts(){
   const P2 = pmState(); if(!P2.properties.length) return pmEmpty();
   const m = S.ui.poMonth || pmCurrentMonth(), v = $("#view"), today = todayISO();
+  try{ ofBillWork(); }catch(e){ console.warn("work invoices", e); }
   try{ feeTierApply(m); }catch(e){ console.warn("fee tiers", e); }
   const rows = poRows(m), sel = S.ui.poSel = S.ui.poSel || {};
   let ready = rows.filter(x => x.k === "owed" && (x.via === "nickel" || S.ui.poMd)); const mdRows = rows.filter(x => x.k === "owed" && x.via === "magicdoor");
@@ -21640,6 +21682,35 @@ function poPickSheet(p){
     S.acct = Object.assign({}, S.acct || {}, {propVendor:pv}); commit(); closeSheet(); render(); toast(`${ids.length === 1 ? p.name : ids.length + " rentals"} → ${chosen.name}`, true);
   };
 }
+// after payouts go: each reviewed, not-yet-sent statement whose payout went (every rental in a shared email paid or
+// owing nothing) is sent from pm@ — stmtMakeDrafts then uploads it to the owner's files in MagicDoor
+async function poAutoStatements(list){
+  const byM = {};
+  list.forEach(x => { const m = x.m || x.month || S.ui.poMonth || pmCurrentMonth(); (x.split ? x.rows.map(r => r.p.id) : [x.p.id]).forEach(pid => (byM[m] = byM[m] || new Set()).add(pid)); });
+  const msgs = [];
+  for(const m of Object.keys(byM)){
+    const sc = stmtCandidates(m), seen = new Set(), go = [], skipped = [];
+    byM[m].forEach(pid => {
+      const cx = sc.find(y => y.p.id === pid); if(!cx || seen.has(pid)) return;
+      const xs = stmtGroupFor(m, cx, sc); xs.forEach(y => seen.add(y.p.id));
+      const paid = y => { const r = pmRow(m, y.p.id); return !!(r && r.paidOut) || (r ? pmCalc(r, y.p).payoutC <= 0 : true); };
+      const rv = stmtReview(m, xs), sentAlready = xs.some(y => y.done && y.done.state === "sent");
+      if(sentAlready) return;
+      if(xs.some(y => y.why)) return skipped.push(`${cx.p.name} (no owner email)`);
+      if(!rv || rv.stale) return skipped.push(`${cx.p.name} (statement ${rv && rv.stale ? "changed since review" : "not reviewed"})`);
+      if(!xs.every(paid)) return skipped.push(`${cx.p.name} (another rental in the same email isn't paid yet)`);
+      go.push(...xs);
+    });
+    if(go.length){
+      const {done, failed, portal} = await stmtMakeDrafts(m, go, {send:true});
+      const n = done.filter(d => d.r && d.r.sent).length;
+      actLog("rentals", `${monthLabel(m)}: ${n} owner statement${n === 1 ? "" : "s"} sent automatically after the payout${portal ? " · " + stmtPortalMsg(portal) : ""}${failed.length ? ` · ${failed.length} didn't send: ${failed[0].error}` : ""}`, {side:"pm"});
+      msgs.push(`${n} statement${n === 1 ? "" : "s"} sent${portal && (portal.done.length || portal.failed.length) ? " · " + stmtPortalMsg(portal) : ""}${failed.length ? ` · ${failed.length} didn't send` : ""}`);
+    }
+    if(skipped.length) msgs.push(`not sent: ${skipped.slice(0, 4).join(", ")}${skipped.length > 4 ? ` +${skipped.length - 4} more` : ""}`);
+  }
+  return msgs.join(" · ");
+}
 async function poSend(list, o){
   const totC = list.reduce((a, x) => a + x.amountC, 0);
   if(!confirm(`Send ${list.length} owner payout${list.length === 1 ? "" : "s"} — ${usd(totC)} — from ${o.acctLabel || "the account picked"}, ${o.when === "asap" ? "as soon as possible" : "arriving " + fdateS(o.date)}?\n\n${list.map(x => x.split ? `· ${x.split.name} (${x.rows.length} properties) — ${usd(x.amountC)}: ${x.shares.filter(sh => sh.amountC > 0).map(sh => `${(poNv(sh.vendorId) || {}).name || sh.name} ${usd(sh.amountC)}`).join(", ")}` : `· ${ownerLabel(x.o)} · ${x.p.name} — ${usd(x.amountC)}`).join("\n")}\n\nNickel will ask you to confirm once more for each batch of up to 25.`)) return;
@@ -21670,6 +21741,8 @@ async function poSend(list, o){
     toast(`${sent} payout${sent === 1 ? "" : "s"} sent${bad.length ? ` · ${bad.length} didn't go: ${bad.slice(0, 3).map(x => `${(pmProp(x.pid) || {}).name}: ${x.why}`).join("; ")}` : ""}`, true);
     S.ui.poSel = {};
   }
+  // a reviewed statement goes out once its payout has: emailed from pm@ and put in the owner's MagicDoor files
+  if(sent){ try{ const r2 = await poAutoStatements(list); if(r2) toast(r2, true); }catch(e){ toast("Statements didn't send: " + e.message); } }
   if(typeof poNickelLoad === "function") poNickelLoad(true);
   render();
 }
