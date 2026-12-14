@@ -8915,7 +8915,7 @@ function ofBillWork(opts){
   if(!add.length) return add;
   snapshot();
   add.forEach(({e, p, m, day}) => { const row = pmEnsureRow(m, p.id); row.repairItems = row.repairItems || [];
-    row.repairItems.push({id:uid(), date:day, vendor:"PHD Handyman", memo:String(e.desc || "Handyman work").replace(new RegExp("^" + p.name.split(",")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*[-–—:]\\s*", "i"), ""), amount:e.amountC / 100, link:e.link || "", ofEntry:e.id, source:"Office", by:e.name || ""});
+    row.repairItems.push({id:uid(), date:day, vendor:"PHD Handyman", memo:String(e.desc || "Handyman work").replace(/^\s*\d+\s+[^-–—:]{2,40}?\s*[-–—:]\s*/, "").trim() || "Handyman work", amount:e.amountC / 100, link:e.link || "", ofEntry:e.id, source:"Office", by:e.name || ""});
     if(has(row.repairs)) row.repairs = null; pmTouch(row); });
   commit();
   actLog("rentals", `Work invoices put on owner statements: ${add.map(a => `${a.p.name} ${usd(a.e.amountC)} (${monthLabel(a.m)})`).join(", ")}`, {side:"pm"});
