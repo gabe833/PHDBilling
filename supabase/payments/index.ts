@@ -183,12 +183,12 @@ async function post(msg: Obj) {
   // Nickel allows 20 calls a minute per token (bursts of 300): a refused call wasn't run, so wait what it asks and try
   // again — the console used to show these as Nickel being disconnected (Dec 11)
   let r: Response | null = null;
-  for (let tryN = 0; tryN < 5; tryN++) {
+  for (let tryN = 0; tryN < 9; tryN++) {
     r = await fetch(MCP_URL, { method: "POST", headers: h, body: JSON.stringify(msg) });
     if (r.status !== 429) break;
     const t = await r.text().catch(() => ""), s0 = Number((t.match(/retry in (\d+(?:\.\d+)?)\s*s/i) || [])[1]) || Number(r.headers.get("retry-after")) || 2;
-    if (tryN === 4) throw new Error(`Nickel is busy (too many requests a minute) — try again in a minute`);
-    await new Promise((res) => setTimeout(res, Math.min(10, s0) * 1000 + 300 + Math.random() * 700 * (tryN + 1)));
+    if (tryN === 8) throw new Error(`Nickel is busy (too many requests a minute) — try again in a minute`);
+    await new Promise((res) => setTimeout(res, Math.min(12, Math.max(2, s0)) * 1000 + 500 + Math.random() * 1000 * (tryN + 1)));
   }
   r = r!;
   const sid = r.headers.get("mcp-session-id"); if (sid) c.session = sid;
@@ -662,10 +662,17 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       const approved = arec && arec.status === "approved" && !poApprOk(arec, totC, recips.map((x) => S(x.nv.id)), by, { twoPerson: false }) ? { by: S(arec.by), at: S(arec.at) } : null;
       units.push({ month, pids, amounts, ps, totC, recips, approved });
     }
-    // 1) the bills (reusing an unpaid one with the same number)
+    // 1) the bills (reusing an unpaid one with the same number) — one search for the whole batch, not one per payout:
+    // 25 searches + 25 creates ran past Nickel's 20-calls-a-minute limit and stopped a batch halfway (Dec 14)
+    const allRefs = units.flatMap((u) => u.recips.map((x: Obj) => S(x.ref))).filter(Boolean);
+    let existing: Obj[] | null = null;
+    try { existing = []; for (let i = 0; i < allRefs.length; i += 25) existing.push(...items(await read("search_bills", { invoiceNumbers: allRefs.slice(i, i + 25) }))); } catch { existing = null; }
     for (const u of units) for (const x of u.recips) {
       let found: Obj | null = null;
-      try { found = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === x.nv.id) || null; } catch { /* make one */ }
+      if (existing) found = existing.find((b) => S(b.invoiceNumber || b.number || b.reference) === S(x.ref) && b.vendorId === x.nv.id) || null;
+      if (!existing || (!found && existing.length && !existing.some((b) => "invoiceNumber" in b || "number" in b || "reference" in b))) {
+        try { found = items(await read("search_bills", { invoiceNumbers: [x.ref] })).find((b) => b.vendorId === x.nv.id) || null; } catch { /* make one */ }
+      }
       if (found && S(found.paidStatus).toUpperCase() !== "UNPAID") { u.skip = `Nickel already shows ${x.ref}`; break; }
       if (found && cAmt(found) !== x.amt) {
         // the payout changed since this bill was made: bring the unpaid bill up to date first

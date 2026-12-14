@@ -21762,7 +21762,7 @@ async function poSend(list, o){
     try{ r = await nkRun("payout.send", {payFrom:o.from, arrivalDate:o.when === "date" ? o.date : "", items:ch.map(item), batchName:o.batchName || "", batchId},
       `${chunks.length > 1 ? `Batch ${i + 1} of ${chunks.length} · ` : ""}Send ${ch.length} owner payout${ch.length === 1 ? "" : "s"} · ${usd(chC)}`); }
     catch(e){ toast(e.message); break; }
-    if(!r || !r.results){ if(chunks.length > 1 && i < chunks.length - 1) toast(`Stopped after batch ${i}. Nothing else was sent.`); break; }
+    if(!r || !r.results){ toast(`Batch ${i + 1} of ${chunks.length} didn't finish${r && r.error ? ": " + r.error : ""}. ${i ? `Batches 1–${i} went; nothing after them was sent.` : "No money was sent."} Bills Nickel already made are reused when you send again.`); break; }
     sent += r.sent || 0; r.results.filter(x => !x.ok && x.pid && !String(x.pid).startsWith("split:")).forEach(x => bad.push(x));
     if(r.declined) break;
   }
