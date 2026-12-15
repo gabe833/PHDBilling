@@ -4760,7 +4760,11 @@ const PMCore = (function(){
     const today = o.today, curM = today.slice(0, 7), prevM = monthAdd(curM, -1), day = +today.slice(8, 10), tn = dayNum(today);
     const state = o.state || {}, owners = o.owners || [];
     const out = [];
-    const add = a => { const st = state[a.key]; if(st && (st.state === "dismissed" || (st.state === "snoozed" && st.until > today))) return; out.push(a); };
+    // a property's alert triggers turned off in the Action center ("Triggers…"): 3282 Hartwell is maintenance only —
+    // kept on file so a call is recognised, but its rent and payouts aren't ours to chase
+    const mute = S.alertMute || {};
+    const add = a => { const st = state[a.key]; if(st && (st.state === "dismissed" || (st.state === "snoozed" && st.until > today))) return;
+      if(a.propId && (mute[a.propId] || []).includes(String(a.key).split("|")[0])) return; out.push(a); };
     const live = props.filter(p => p.status !== "inactive");
     const skip = new Set(props.filter(p => p.skipClose).map(p => p.id));
     const monthRows = m => Object.values(rows).filter(r => r.month === m && !r.deleted && !r.detailOnly && !skip.has(r.propertyId));
@@ -4872,7 +4876,11 @@ const PMCore = (function(){
       live.forEach(p => {
         const x = mdOf(p.id); if(!x) return;
         const L = x.lease, who = L && !L.combined && L.tenants && L.tenants.length ? " · " + L.tenants.filter(t => !t.movedOut).map(t => t.name).join(" / ") : "";
-        if(L && (L.balance || 0) > 0 && (L.pastDueDays || 0) > 0 && (day > S.lateAfterDay || (L.pastDueDays || 0) > S.lateAfterDay)){
+        // rent paid in parts (2428 Midland Park: half on the 1st, half on the 15th): MagicDoor charges the whole month on the 1st,
+        // so the second half looks past due all fortnight — once the first part is paid it isn't late until the last part's day
+        const parts = Array.isArray(p.rentParts) && p.rentParts.length > 1 ? p.rentParts : null, lastPart = parts ? Math.max.apply(null, parts.map(x => Number(x.day) || 1)) : 0;
+        const partWait = !!(parts && day < lastPart && L && L.lastPayment && String(L.lastPayment).slice(0, 7) === curM);
+        if(L && !partWait && (L.balance || 0) > 0 && (L.pastDueDays || 0) > 0 && (day > S.lateAfterDay || (L.pastDueDays || 0) > S.lateAfterDay)){
           add({key:`mdlate|${p.id}|${L.unpaidSince || curM}`, type:"late", level:"urgent", propId:p.id, month:curM, title:`Rent past due · ${p.name}`,
                detail:`${usd(cents(L.balance))} owed${L.combined ? ` across ${L.owingCount} of ${L.count} units` : ""} · ${L.pastDueDays} day${L.pastDueDays === 1 ? "" : "s"} past due${L.unpaidSince ? " (since " + shortDate(L.unpaidSince) + ")" : ""}${L.lastPayment ? " · last payment " + shortDate(L.lastPayment) : ""}${who} — from MagicDoor`, action:"openProp"});
         }
@@ -6717,12 +6725,51 @@ function pmAlertRowHTML(a){
     <div class="al-txt"><b>${esc(a.title)}</b><span>${esc(a.detail || "")}</span></div>
     <div class="al-btns">
       <button class="btn sm ${a.action === "markPaid" || a.action === "startMonth" ? "primary" : ""}" data-aact="${esc(a.key)}">${PM_ACT_LABEL[a.action] || "Open"}</button>
+      ${a.propId ? `<button class="btn sm ghost" data-atrig="${esc(a.key)}" title="Choose which alerts this property raises">Triggers</button>` : ""}
       <div class="al-more"><button class="btn sm ghost" data-amenu="${esc(a.key)}" title="Snooze or dismiss">⋯</button>
         <div class="al-menu"><button data-asnz="1">Snooze until tomorrow</button><button data-asnz="3">Snooze 3 days</button><button data-asnz="7">Snooze a week</button><button data-adis>Dismiss</button></div></div>
     </div></div>`;
 }
+/* Alert triggers, per property: which kinds of Action center items a rental raises. One we don't manage the money for
+   (3282 Hartwell Street: maintenance only, kept on file so we know who and where when they call) has its rent, payout
+   and owner triggers unticked. Stored in the shared PM settings (alertMute: {propertyId: [trigger, ...]}), so it holds for
+   everyone and for the morning email. */
+const ALERT_TRIG = [
+  ["Rent", [["late", "Rent not recorded or late"], ["mdlate", "Rent past due in MagicDoor"], ["nocharge", "No rent charged in MagicDoor"], ["short", "Rent short"], ["evict", "Eviction in progress"]]],
+  ["Owner & payouts", [["payout", "Owner payout not sent"], ["owes", "Owner owes"], ["mismatch", "Payout check"], ["mdstmt", "Doesn't match MagicDoor"], ["mdfee", "PM fee differs from MagicDoor"], ["fee", "No PM fee rule"], ["owner", "No owner on file"]]],
+  ["Leases & deposits", [["renew", "Lease ending soon"], ["expired", "Lease ended"], ["mdren", "Renewal in MagicDoor"], ["vacant", "Vacant"], ["deposit", "Deposit return due"], ["mddep", "Deposit return (MagicDoor)"]]]
+];
+const ALERT_MAINT_OFF = ["late", "mdlate", "nocharge", "short", "payout", "owes", "mismatch", "mdstmt", "mdfee", "fee"];
+function alertMuteOf(pid){ return ((S.pmSettings || {}).alertMute || {})[pid] || []; }
+function alertTrigSheet(pid, fromKey){
+  const p = pmProp(pid); if(!p) return;
+  const off = new Set(alertMuteOf(pid)), cur = fromKey ? String(fromKey).split("|")[0] : "";
+  const sh = $("#sheet");
+  sh.innerHTML = `<div class="sheet-h"><div><h3>Alerts for ${esc(p.name)}</h3><div class="muted" style="font-size:12.5px;margin-top:3px">Ticked ones show in the Action center and the morning email. Unticked ones never come up for this property.</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+    <div class="sheet-b">
+      <button class="btn sm" id="atMaint" type="button" style="margin-bottom:12px">Maintenance only — turn off rent, payout and owner alerts</button>
+      ${ALERT_TRIG.map(([g, xs]) => `<div class="at-g"><div class="at-gh">${esc(g)}</div>${xs.map(([k, l]) => `<label class="at-r${k === cur ? " at-cur" : ""}"><input type="checkbox" data-at="${k}" ${off.has(k) ? "" : "checked"}> <span>${esc(l)}</span>${k === cur ? `<span class="tag grey" style="margin-left:6px">this alert</span>` : ""}</label>`).join("")}</div>`).join("")}
+    </div>
+    <div class="sheet-f"><button class="btn ghost" id="atAll">Turn all on</button><span style="flex:1"></span><button class="btn" id="atCancel">Cancel</button><button class="btn primary" id="atSave">Save</button></div>`;
+  $("#shClose").onclick = $("#atCancel").onclick = closeSheet;
+  $("#atMaint").onclick = () => sh.querySelectorAll("[data-at]").forEach(c => c.checked = !ALERT_MAINT_OFF.includes(c.dataset.at));
+  $("#atAll").onclick = () => sh.querySelectorAll("[data-at]").forEach(c => c.checked = true);
+  $("#atSave").onclick = () => {
+    const now = [...sh.querySelectorAll("[data-at]")].filter(c => !c.checked).map(c => c.dataset.at);
+    const was = alertMuteOf(pid);
+    snapshot();
+    const m = Object.assign({}, (S.pmSettings || {}).alertMute || {}); if(now.length) m[pid] = now; else delete m[pid];
+    S.pmSettings = Object.assign({}, S.pmSettings || {}, {alertMute:m}); commit();
+    const lab = k => (ALERT_TRIG.flatMap(g => g[1]).find(x => x[0] === k) || [k, k])[1];
+    const offN = now.filter(k => !was.includes(k)), onN = was.filter(k => !now.includes(k));
+    if(typeof actLog === "function" && (offN.length || onN.length)) actLog("rentals", `${p.name}: alerts ${offN.length ? "turned off — " + offN.map(lab).join(", ") : ""}${offN.length && onN.length ? "; " : ""}${onN.length ? "turned back on — " + onN.map(lab).join(", ") : ""}`, {side:"pm"});
+    closeSheet(); toast(now.length ? `${p.name}: ${now.length} alert${now.length === 1 ? "" : "s"} off` : `${p.name}: all alerts on`, true); render();
+  };
+  openPanel();
+}
 function pmWireAlerts(root, list){
   const find = k => list.find(a => a.key === k);
+  root.querySelectorAll("[data-atrig]").forEach(b => b.onclick = e => { e.stopPropagation(); const a = find(b.dataset.atrig); if(a && a.propId) alertTrigSheet(a.propId, a.key); });
   root.querySelectorAll("[data-aact]").forEach(b => b.onclick = e => { e.stopPropagation(); const a = find(b.dataset.aact); if(!a) return;
     try{ pmAlertAct(a); }catch(er){ console.error(er); toast("That didn't open: " + er.message); } });
   root.querySelectorAll("[data-amenu]").forEach(b => { const m = b.nextElementSibling; if(m) b._menu = m; });
@@ -6925,6 +6972,17 @@ function pgPmAlerts(){
     alSelBar();
   }
   if(!list.length) v.appendChild(elm("div","card",`<div class="empty"><b>All caught up</b><p>Rent, payouts, leases, deposits and month-end are all on track.</p></div>`));
+  // properties with some alert triggers turned off
+  const muted = Object.entries((S.pmSettings || {}).alertMute || {}).filter(([pid, ks]) => pmProp(pid) && (ks || []).length);
+  if(muted.length){
+    const lab = k => (ALERT_TRIG.flatMap(g => g[1]).find(x => x[0] === k) || [k, k])[1];
+    const c = elm("details","card pm-held");
+    c.innerHTML = `<summary class="card-h"><h3>Alerts turned off</h3><span class="muted" style="margin-left:auto;font-size:12px">${muted.length} propert${muted.length === 1 ? "y" : "ies"}</span></summary>
+      <div class="al-list">${muted.map(([pid, ks]) => `<div class="al-r"><div class="al-txt"><b>${esc(pmProp(pid).name)}</b><span>Off: ${esc(ks.map(lab).join(", "))}</span></div>
+        <div class="al-btns"><button class="btn sm ghost" data-atp="${esc(pid)}">Triggers</button></div></div>`).join("")}</div>`;
+    c.querySelectorAll("[data-atp]").forEach(b => b.onclick = e => { e.preventDefault(); alertTrigSheet(b.dataset.atp); });
+    v.appendChild(c);
+  }
   // snoozed & dismissed
   const A = pmAlertState(), held = Object.entries(A).filter(([, s]) => s.state === "dismissed" || (s.state === "snoozed" && s.until > todayISO()));
   if(held.length){

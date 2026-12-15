@@ -428,7 +428,11 @@ const PMCore = (function(){
     const today = o.today, curM = today.slice(0, 7), prevM = monthAdd(curM, -1), day = +today.slice(8, 10), tn = dayNum(today);
     const state = o.state || {}, owners = o.owners || [];
     const out = [];
-    const add = a => { const st = state[a.key]; if(st && (st.state === "dismissed" || (st.state === "snoozed" && st.until > today))) return; out.push(a); };
+    // a property's alert triggers turned off in the Action center ("Triggers…"): 3282 Hartwell is maintenance only —
+    // kept on file so a call is recognised, but its rent and payouts aren't ours to chase
+    const mute = S.alertMute || {};
+    const add = a => { const st = state[a.key]; if(st && (st.state === "dismissed" || (st.state === "snoozed" && st.until > today))) return;
+      if(a.propId && (mute[a.propId] || []).includes(String(a.key).split("|")[0])) return; out.push(a); };
     const live = props.filter(p => p.status !== "inactive");
     const skip = new Set(props.filter(p => p.skipClose).map(p => p.id));
     const monthRows = m => Object.values(rows).filter(r => r.month === m && !r.deleted && !r.detailOnly && !skip.has(r.propertyId));
@@ -540,7 +544,11 @@ const PMCore = (function(){
       live.forEach(p => {
         const x = mdOf(p.id); if(!x) return;
         const L = x.lease, who = L && !L.combined && L.tenants && L.tenants.length ? " · " + L.tenants.filter(t => !t.movedOut).map(t => t.name).join(" / ") : "";
-        if(L && (L.balance || 0) > 0 && (L.pastDueDays || 0) > 0 && (day > S.lateAfterDay || (L.pastDueDays || 0) > S.lateAfterDay)){
+        // rent paid in parts (2428 Midland Park: half on the 1st, half on the 15th): MagicDoor charges the whole month on the 1st,
+        // so the second half looks past due all fortnight — once the first part is paid it isn't late until the last part's day
+        const parts = Array.isArray(p.rentParts) && p.rentParts.length > 1 ? p.rentParts : null, lastPart = parts ? Math.max.apply(null, parts.map(x => Number(x.day) || 1)) : 0;
+        const partWait = !!(parts && day < lastPart && L && L.lastPayment && String(L.lastPayment).slice(0, 7) === curM);
+        if(L && !partWait && (L.balance || 0) > 0 && (L.pastDueDays || 0) > 0 && (day > S.lateAfterDay || (L.pastDueDays || 0) > S.lateAfterDay)){
           add({key:`mdlate|${p.id}|${L.unpaidSince || curM}`, type:"late", level:"urgent", propId:p.id, month:curM, title:`Rent past due · ${p.name}`,
                detail:`${usd(cents(L.balance))} owed${L.combined ? ` across ${L.owingCount} of ${L.count} units` : ""} · ${L.pastDueDays} day${L.pastDueDays === 1 ? "" : "s"} past due${L.unpaidSince ? " (since " + shortDate(L.unpaidSince) + ")" : ""}${L.lastPayment ? " · last payment " + shortDate(L.lastPayment) : ""}${who} — from MagicDoor`, action:"openProp"});
         }
