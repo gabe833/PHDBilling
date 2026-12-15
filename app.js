@@ -4996,8 +4996,15 @@ function pmAlertState(){ if(!S.pmAlerts || typeof S.pmAlerts !== "object") S.pmA
 function pmAlerts(){
   if(!pmState().properties.length) return [];
   const rcCache = {}, mdOk = (m, pid) => { if(typeof rcData !== "function") return false; const R = rcCache[m] = rcCache[m] || rcData(m); const r = R.find(x => x.prop.id === pid); return !!(r && r.steps && r.steps.md && r.steps.md.s !== "bad"); };
-  return PMCore.alerts({mdOk, pm:pmState(), owners:S.owners || [], settings:pmSettings(), today:todayISO(), state:pmAlertState(), md:mdReady() ? S.md : null, mdLinks:mdLinks().links, billUnit:mdLinks().billUnit || {},
+  const base = PMCore.alerts({mdOk, pm:pmState(), owners:S.owners || [], settings:pmSettings(), today:todayISO(), state:pmAlertState(), md:mdReady() ? S.md : null, mdLinks:mdLinks().links, billUnit:mdLinks().billUnit || {},
                         inbox:(typeof INBOX !== "undefined" ? INBOX.items.filter(i => ibSideOf(i) !== "projects") : [])});
+  // lock changes billed without the lock
+  try{ if(typeof ofLockMissing === "function"){ const st = pmAlertState(), today = todayISO(), mute = (pmSettings().alertMute || {});
+    ofLockMissing().forEach(({e, p}) => { const key = `lock|${p.id}|${e.id}`, h = st[key];
+      if(h && (h.state === "dismissed" || (h.state === "snoozed" && h.until > today))) return; if((mute[p.id] || []).includes("lock")) return;
+      base.push({key, type:"owes", level:"warn", propId:p.id, entryId:e.id, title:`Lock not charged · ${p.name}`,
+        detail:`${e.name || "Russell"}'s ${fdateS(String(e.date || "").slice(0, 10))} lock change is on the owner statement, but the lock itself isn't. Pick it from inventory to bill it on the next payout.`, action:"lockCharge"}); }); } }catch(er){ console.warn("lock flags", er); }
+  return base;
 }
 function pmRentStatus(m, p){ const r = pmRow(m, p.id); if(r) r._lateAfter = pmSettings().lateAfterDay; return PMCore.rentStatus(r, p, todayISO()); }
 // this month's status, with MagicDoor's live balance deciding when rent isn't recorded here yet (same rule as the alerts)
@@ -6694,13 +6701,14 @@ function pmAlertAct(a){
   if(a.action === "openRow"){ S.ui.pmMonth = a.month; go("pmMonth"); return setTimeout(() => pmRowSheet(a.month, a.propId), 30); }
   if(a.action === "markPaid") return pmMarkPaidSheet(a.month, [a.propId]);
   if(a.action === "openProp") return pmOpenProperty(a.propId);
+  if(a.action === "lockCharge") return ofLockSheet(a.entryId);
   if(a.action === "openDeposit"){ go("pmDeposits"); return setTimeout(() => pmDepositSheet(a.propId), 30); }
   if(a.action === "openInbox"){ go("inbox"); return inboxRefresh(); }
   if(a.action === "openMd") return go("pmMd");
   if(a.action === "mdUnit") return mdUnitSheet(a.mdPropId, a.lines);
   if(a.action === "openProps"){ S.ui.pmPropF = "active"; return go("pmProps"); }
 }
-const PM_ACT_LABEL = {openProps:"Assign owners", startMonth:"Start month", openMonth:"Open month", openRow:"Open", markPaid:"Mark sent", openProp:"Open property", openDeposit:"Open deposit", openInbox:"Review", mdUnit:"Pick unit"};
+const PM_ACT_LABEL = {openProps:"Assign owners", startMonth:"Start month", openMonth:"Open month", openRow:"Open", markPaid:"Mark sent", openProp:"Open property", openDeposit:"Open deposit", openInbox:"Review", mdUnit:"Pick unit", lockCharge:"Charge the lock"};
 function pmAlertSet(key, st){
   snapshot();
   const A = pmAlertState(), today = todayISO();
@@ -6736,7 +6744,7 @@ function pmAlertRowHTML(a){
    everyone and for the morning email. */
 const ALERT_TRIG = [
   ["Rent", [["late", "Rent not recorded or late"], ["mdlate", "Rent past due in MagicDoor"], ["nocharge", "No rent charged in MagicDoor"], ["short", "Rent short"], ["evict", "Eviction in progress"]]],
-  ["Owner & payouts", [["payout", "Owner payout not sent"], ["owes", "Owner owes"], ["mismatch", "Payout check"], ["mdstmt", "Doesn't match MagicDoor"], ["mdfee", "PM fee differs from MagicDoor"], ["fee", "No PM fee rule"], ["owner", "No owner on file"]]],
+  ["Owner & payouts", [["payout", "Owner payout not sent"], ["owes", "Owner owes"], ["mismatch", "Payout check"], ["mdstmt", "Doesn't match MagicDoor"], ["mdfee", "PM fee differs from MagicDoor"], ["fee", "No PM fee rule"], ["owner", "No owner on file"], ["lock", "Lock not charged with a lock change"]]],
   ["Leases & deposits", [["renew", "Lease ending soon"], ["expired", "Lease ended"], ["mdren", "Renewal in MagicDoor"], ["vacant", "Vacant"], ["deposit", "Deposit return due"], ["mddep", "Deposit return (MagicDoor)"]]]
 ];
 const ALERT_MAINT_OFF = ["late", "mdlate", "nocharge", "short", "payout", "owes", "mismatch", "mdstmt", "mdfee", "fee"];
@@ -8975,20 +8983,50 @@ function ofWorkMonth(day, pid){
   for(let i = 0; i < 4; i++){ const r = pmRow(m, pid); if(!(r && (r.locked || r.paidOut)) && !((pmState().meta[m] || {}).closed)) return m; m = PMCore.monthAdd(m, 1); }
   return null;
 }
-/* A lock change charges the lock too: Russell's invoice is his labour, the lock itself comes off the shelf — one Aura
-   Deadbolt from PHD inventory (Accounting → Inventory) at its owner charge, no admin fee (the charge already has the
-   markup), as its own line on the same statement. A rekey isn't a new lock. "2 deadbolts" takes two. */
+/* Materials from PHD inventory on a work invoice: Russell picks the item when he adds the invoice (a lock change has to —
+   the lock is a separate charge from his labour), and it goes on the same owner statement at the item's owner charge,
+   no admin fee (the charge has its markup), counted out of stock. A lock change billed without a lock is flagged in
+   the Action center, with a way to pick the lock and bill it on the next payout, or say none was used. */
 function ofIsLockChange(desc){ const d = String(desc || ""); return /\b(lock\s*change|change(d)?\s+(the\s+)?locks?|new\s+(dead)?bolt|deadbolt|replace(d)?\s+(the\s+)?(lock|deadbolt))/i.test(d) && !/\bre-?key/i.test(d); }
-function ofLockItem(){ const xs = invItems().filter(it => /deadbolt/i.test(it.name || "")); return xs.find(it => /aura/i.test(it.name)) || xs[0] || null; }
-function ofLockAdd(row, e, day){
-  if(!ofIsLockChange(e.desc) || (row.repairItems || []).some(x => x.ofLock === e.id)) return "";
-  const it = ofLockItem(); if(!it) return "no deadbolt in inventory — add the lock by hand";
-  const q = Math.max(1, Math.min(6, +((/(\d+)\s*(?:x\s*)?(?:aura\s+)?(?:dead)?(?:bolts?|locks?)\b/i.exec(String(e.desc || "")) || [])[1] || 1)));
-  if(invLeft(it) < q) return `only ${invLeft(it)} ${it.name} left — add the lock by hand`;
-  const each = +it.charge || Math.round(invCostEach(it)) / 100;
-  row.repairItems.push({id:uid(), date:day, vendor:INV_VENDOR, memo:`${it.name}${q > 1 ? " × " + q : ""} (lock change)`, amount:Math.round(q * each * 100) / 100, feeMode:"none",
+function ofInvLine(row, e, day, pick){
+  pick = pick || e.inv; if(!pick || !pick.item) return "";
+  const it = invItems().find(x => x.id === pick.item); if(!it) return "the inventory item is gone";
+  if((row.repairItems || []).some(x => x.ofLock === e.id)) return "";
+  const q = Math.max(1, Math.floor(+pick.qty || 1)), each = +it.charge || Math.round(invCostEach(it)) / 100;
+  row.repairItems = row.repairItems || [];
+  row.repairItems.push({id:uid(), date:day, vendor:INV_VENDOR, memo:`${it.name}${q > 1 ? " × " + q : ""}${ofIsLockChange(e.desc) ? " (lock change)" : ""}`, amount:Math.round(q * each * 100) / 100, feeMode:"none",
     inv:{item:it.id, qty:q, each, cost:Math.round(q * invCostEach(it)) / 100}, ofLock:e.id, source:"Office"});
   return `${it.name}${q > 1 ? " × " + q : ""} ${usd(Math.round(q * each * 100))}`;
+}
+// lock changes on owner statements with no lock charged (and not marked "no lock used")
+function ofLockMissing(){
+  const billed = new Map(), locked = new Set();
+  Object.values(pmState().rows).forEach(r => { if(!r || r.deleted) return; (r.repairItems || []).forEach(x => { if(x.ofEntry) billed.set(x.ofEntry, r); if(x.ofLock) locked.add(x.ofLock); }); });
+  return ofEntries().filter(e => e.kind === "work" && ofIsLockChange(e.desc) && billed.has(e.id) && !locked.has(e.id) && !e.invNone)
+    .map(e => ({e, row:billed.get(e.id), p:pmProp(billed.get(e.id).propertyId)})).filter(x => x.p);
+}
+function ofLockSheet(eid){
+  const x = ofLockMissing().find(z => z.e.id === eid); if(!x) return toast("That lock change already has its lock charged");
+  const items = invItems().filter(it => invLeft(it) > 0), lock = items.find(it => /aura/i.test(it.name)) || items.find(it => /deadbolt|lock/i.test(it.name));
+  const m = ofWorkMonth(todayISO(), x.p.id), sh = $("#sheet");
+  sh.innerHTML = `<div class="sheet-h"><div><h3>Charge the lock</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(x.p.name)} · ${esc(x.e.desc || "Lock change")} · ${esc(fdateS(String(x.e.date || "").slice(0, 10)))}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+    <div class="sheet-b">
+      <div class="f2"><label class="fld"><span>Item from inventory</span><select id="lkI">${items.map(it => `<option value="${esc(it.id)}" ${lock && it.id === lock.id ? "selected" : ""}>${esc(it.name)} · ${usd(cents(it.charge || 0))} · ${invLeft(it)} left</option>`).join("")}</select></label>
+        <label class="fld"><span>How many</span><input type="number" id="lkQ" min="1" step="1" value="1"></label></div>
+      <p class="help">${m ? `Goes on the <b>${esc(monthLabel(m))}</b> owner statement (the next payout), at the item's owner charge, no admin fee.` : "No open month to bill it on — the next months are closed or paid out."}</p>
+    </div>
+    <div class="sheet-f"><button class="btn ghost" id="lkNone">No lock used</button><span style="flex:1"></span><button class="btn" id="lkCancel">Cancel</button><button class="btn primary" id="lkOk" ${m && items.length ? "" : "disabled"}>Bill on ${m ? esc(monthLabel(m).split(" ")[0]) : "next payout"}</button></div>`;
+  $("#shClose").onclick = $("#lkCancel").onclick = closeSheet;
+  $("#lkNone").onclick = () => { if(!confirm("Mark this lock change as not needing a lock charge?")) return; ofPut(x.e._id, Object.assign({}, ofAll()[x.e._id], {invNone:true})); actLog("rentals", `${x.p.name}: lock change ${fdateS(String(x.e.date || "").slice(0, 10))} — no lock charged (none used)`, {side:"pm"}); closeSheet(); render(); };
+  $("#lkOk").onclick = () => {
+    const it = invItems().find(z => z.id === $("#lkI").value), q = Math.max(1, Math.floor(+$("#lkQ").value || 1));
+    if(!it) return; if(invLeft(it) < q) return toast(`Only ${invLeft(it)} ${it.name} left`);
+    snapshot(); const row = pmEnsureRow(m, x.p.id); const done = ofInvLine(row, x.e, todayISO(), {item:it.id, qty:q});
+    if(has(row.repairs)) row.repairs = null; pmTouch(row); commit();
+    actLog("rentals", `${x.p.name}: ${done} for the ${fdateS(String(x.e.date || "").slice(0, 10))} lock change, on the ${monthLabel(m)} statement`, {side:"pm"});
+    closeSheet(); render(); toast(`${it.name} on ${x.p.name}'s ${monthLabel(m)} statement`, true);
+  };
+  openPanel();
 }
 function ofBillWork(opts){
   opts = opts || {};
@@ -9007,11 +9045,11 @@ function ofBillWork(opts){
   const locks = [];
   add.forEach(({e, p, m, day}) => { const row = pmEnsureRow(m, p.id); row.repairItems = row.repairItems || [];
     row.repairItems.push({id:uid(), date:day, vendor:"PHD Handyman", memo:String(e.desc || "Handyman work").replace(/^\s*\d+\s+[^-–—:]{2,40}?\s*[-–—:]\s*/, "").trim() || "Handyman work", amount:e.amountC / 100, link:e.link || "", ofEntry:e.id, source:"Office", by:e.name || ""});
-    const lk = ofLockAdd(row, e, day); if(lk) locks.push(`${p.name}: ${lk}`);
+    const lk = ofInvLine(row, e, day); if(lk) locks.push(`${p.name}: ${lk}`);
     if(has(row.repairs)) row.repairs = null; pmTouch(row); });
   commit();
   actLog("rentals", `Work invoices put on owner statements: ${add.map(a => `${a.p.name} ${usd(a.e.amountC)} (${monthLabel(a.m)})`).join(", ")}`, {side:"pm"});
-  if(locks.length) actLog("rentals", `Locks from PHD inventory charged with the lock changes: ${locks.join("; ")}`, {side:"pm"});
+  if(locks.length) actLog("rentals", `Inventory charged with work invoices: ${locks.join("; ")}`, {side:"pm"});
   return add;
 }
 /* volume pricing: an owner's rentals together over a rent amount pay a lower PM fee — Ford Smith (Brad Home Buyers and
@@ -18509,7 +18547,7 @@ function ofEntryRow(e, opts){
   return `<tr data-e="${esc(e._id)}" tabindex="0">
     <td class="nw muted">${e.date ? esc(fdateS(e.date)) : "—"}</td>
     ${opts.noPerson ? "" : `<td><div class="item-t">${esc(p.name)}</div></td>`}
-    <td><div class="item-t">${what}</div><div class="item-s">${esc(OF_KIND[e.kind] || e.kind)}${e.address ? " · " + esc(e.address) : ""}${e.link ? ` · <a href="${esc(e.link)}" target="_blank" rel="noopener">receipt</a>` : ""}${e.note ? " · " + esc(e.note) : ""}</div></td>
+    <td><div class="item-t">${what}${e.kind === "work" && e.inv && invItems().find(x => x.id === e.inv.item) ? ` <span class="tag grey">+ ${esc(invItems().find(x => x.id === e.inv.item).name)}${+e.inv.qty > 1 ? " × " + e.inv.qty : ""}</span>` : ""}${e.kind === "work" && typeof ofLockMissing === "function" && ofLockMissing().some(z => z.e.id === e.id) ? ` <span class="tag red" title="The lock isn't on the owner statement — Action center → Charge the lock">Lock not charged</span>` : ""}</div><div class="item-s">${esc(OF_KIND[e.kind] || e.kind)}${e.address ? " · " + esc(e.address) : ""}${e.link ? ` · <a href="${esc(e.link)}" target="_blank" rel="noopener">receipt</a>` : ""}${e.note ? " · " + esc(e.note) : ""}</div></td>
     <td class="r num"${owe ? ' style="color:var(--red)"' : ""}>${e.kind === "timeoff" ? `${+e.days || 1} day${(+e.days || 1) === 1 ? "" : "s"}` : (owe ? "−" : "") + usd(c)}</td>
     <td>${ofSt(e.status)}${e.paidOn ? `<div class="item-s">${esc(fdateS(e.paidOn))}</div>` : ""}</td></tr>`;
 }
@@ -18547,6 +18585,9 @@ function ofEntrySheet(id, seed){
         ${k === "commission" ? `<div class="f2"><label class="fld"><span>Deal amount (rent or price)</span><input type="number" step="0.01" min="0" id="oeBase" value="${esc(e.dealC ? (e.dealC / 100).toFixed(2) : "")}"></label><label class="fld"><span>Agent %</span><input type="number" step="0.1" min="0" id="oePct" value="${esc(e.pct != null ? e.pct : p.commissionPct || "")}"></label></div><p class="help" id="oeCalc"></p>` : ""}
         <label class="fld"><span>${k === "timeoff" ? "Note" : k === "hours" ? "What you worked on" : "What it was"}</span><input type="text" id="oeW" value="${esc(e.desc || "")}" placeholder="${k === "work" ? "Lock change, painting, blind install…" : k === "owed" ? "Credit given to an owner, an MLS fine…" : k === "mls" ? "Annual MLS dues, a fine…" : ""}"></label>
         ${["work", "commission", "owed", "mls", "expense"].includes(k) ? `<label class="fld"><span>Property</span><input type="text" id="oeAd" value="${esc(e.address || "")}" placeholder="342 King St"></label>` : ""}
+        ${k === "work" ? (() => { const its = invItems().filter(it => invLeft(it) > 0 || (e.inv && e.inv.item === it.id)), sel = e.invNone ? "none" : e.inv && e.inv.item || "";
+          return `<div class="f2"><label class="fld"><span>Materials from PHD inventory <span class="muted" style="font-weight:400" id="oeInvNeed">${ofIsLockChange(e.desc) ? "· pick the lock" : "· if any"}</span></span><select id="oeInv"><option value="">${ofIsLockChange(e.desc) ? "— pick the lock —" : "—"}</option><option value="none" ${sel === "none" ? "selected" : ""}>None used</option>${its.map(it => `<option value="${esc(it.id)}" ${sel === it.id ? "selected" : ""}>${esc(it.name)} · ${invLeft(it)} left</option>`).join("")}</select></label>
+            <label class="fld"><span>How many</span><input type="number" id="oeInvQ" min="1" step="1" value="${esc((e.inv && e.inv.qty) || 1)}"></label></div>`; })() : ""}
         ${["work", "expense", "owed", "mls", "commission"].includes(k) ? `<label class="fld"><span>Receipt or invoice link <span class="muted" style="font-weight:400">· optional</span></span><input type="url" id="oeL" value="${esc(e.link || "")}" placeholder="https://drive.google.com/…"></label>` : ""}
         ${admin && !isNew ? `<div class="f2"><label class="fld"><span>Status</span><select id="oeSt">${["submitted", "confirmed", "rejected", "paid", "draft"].map(x => `<option value="${x}" ${x === e.status ? "selected" : ""}>${OF_ST[x][0]}</option>`).join("")}</select></label>
           <label class="fld"><span>Paid on</span><input type="date" id="oePd" value="${esc(e.paidOn || "")}"></label></div>
@@ -18571,7 +18612,10 @@ function ofEntrySheet(id, seed){
       if($("#oeBase")){ e.dealC = cents($("#oeBase").value); e.pct = +$("#oePct").value || 0; }
       e.desc = $("#oeW").value.trim(); if($("#oeAd")) e.address = $("#oeAd").value.trim(); if($("#oeL")) e.link = $("#oeL").value.trim(); if($("#oeN")) e.note = $("#oeN").value.trim();
       const pp = ofPerson(e.person); e.email = pp && pp.email ? String(pp.email).toLowerCase() : ""; e.name = pp ? pp.name : "";
+      if($("#oeInv")){ const v = $("#oeInv").value; delete e.inv; delete e.invNone;
+        if(v === "none") e.invNone = true; else if(v) e.inv = {item:v, qty:Math.max(1, Math.floor(+$("#oeInvQ").value || 1))}; }
     };
+    { const w = $("#oeW"), need = $("#oeInvNeed"); if(w && need) w.oninput = () => { need.textContent = ofIsLockChange(w.value) ? "· pick the lock" : "· if any"; }; }
     const calc = () => { const c = $("#oeCalc"); if(!c) return; const d = cents($("#oeBase").value), pc = +$("#oePct").value || 0; c.textContent = d && pc ? `${pc}% of ${usd(d)} = ${usd(Math.round(d * pc / 100))}` : ""; if(d && pc){ $("#oeA").value = (Math.round(d * pc / 100) / 100).toFixed(2); } };
     if($("#oeBase")){ $("#oeBase").oninput = $("#oePct").oninput = calc; calc(); }
     $("#oeK").onchange = () => { grab(); draw(); };
@@ -18579,6 +18623,10 @@ function ofEntrySheet(id, seed){
     const save = st => {
       grab();
       if(e.kind === "hours" ? !(e.hours > 0) : e.kind !== "timeoff" && !(e.amountC > 0)) return toast(e.kind === "hours" ? "Add the hours" : "Add the amount");
+      // a lock change needs its lock picked from inventory (or "None used") — the lock is billed to the owner separately
+      if(e.kind === "work" && st !== "rejected" && ofIsLockChange(e.desc) && !e.inv && !e.invNone && !(cur && cur.status === "paid")) return toast("Lock change: pick the lock from PHD inventory (or None used)");
+      if(e.inv){ const it = invItems().find(x => x.id === e.inv.item), already = cur && cur.inv && cur.inv.item === e.inv.item ? +cur.inv.qty || 0 : 0;
+        if(it && invLeft(it) + already < e.inv.qty) return toast(`Only ${invLeft(it) + already} ${it.name} left`); }
       if($("#oePd") && st !== "paid" && $("#oePd").value) e.paidOn = $("#oePd").value;
       if(!admin && !e.email) return toast("Your profile has no email — ask Gabe or Peter to add it");
       const rid = id || "entry:" + uid() + uid();
