@@ -5003,7 +5003,7 @@ function pmAlerts(){
     ofLockMissing().forEach(({e, p}) => { const key = `lock|${p.id}|${e.id}`, h = st[key];
       if(h && (h.state === "dismissed" || (h.state === "snoozed" && h.until > today))) return; if((mute[p.id] || []).includes("lock")) return;
       base.push({key, type:"owes", level:"warn", propId:p.id, entryId:e.id, title:`Lock not charged · ${p.name}`,
-        detail:`${e.name || "Russell"}'s ${fdateS(String(e.date || "").slice(0, 10))} lock change is on the owner statement, but the lock itself isn't. Pick it from inventory to bill it on the next payout.`, action:"lockCharge"}); }); } }catch(er){ console.warn("lock flags", er); }
+        detail:`${e.name || "Russell"}'s ${fdateS(String(e.date || e.at || "").slice(0, 10))} lock change is on the owner statement, but the lock itself isn't. Pick it from inventory to bill it on the next payout.`, action:"lockCharge"}); }); } }catch(er){ console.warn("lock flags", er); }
   return base;
 }
 function pmRentStatus(m, p){ const r = pmRow(m, p.id); if(r) r._lateAfter = pmSettings().lateAfterDay; return PMCore.rentStatus(r, p, todayISO()); }
@@ -9009,7 +9009,7 @@ function ofLockSheet(eid){
   const x = ofLockMissing().find(z => z.e.id === eid); if(!x) return toast("That lock change already has its lock charged");
   const items = invItems().filter(it => invLeft(it) > 0), lock = items.find(it => /aura/i.test(it.name)) || items.find(it => /deadbolt|lock/i.test(it.name));
   const m = ofWorkMonth(todayISO(), x.p.id), sh = $("#sheet");
-  sh.innerHTML = `<div class="sheet-h"><div><h3>Charge the lock</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(x.p.name)} · ${esc(x.e.desc || "Lock change")} · ${esc(fdateS(String(x.e.date || "").slice(0, 10)))}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+  sh.innerHTML = `<div class="sheet-h"><div><h3>Charge the lock</h3><div class="muted" style="font-size:12.5px;margin-top:3px">${esc(x.p.name)} · ${esc(x.e.desc || "Lock change")} · ${esc(fdateS(String(x.e.date || x.e.at || "").slice(0, 10)))}</div></div><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
     <div class="sheet-b">
       <div class="f2"><label class="fld"><span>Item from inventory</span><select id="lkI">${items.map(it => `<option value="${esc(it.id)}" ${lock && it.id === lock.id ? "selected" : ""}>${esc(it.name)} · ${usd(cents(it.charge || 0))} · ${invLeft(it)} left</option>`).join("")}</select></label>
         <label class="fld"><span>How many</span><input type="number" id="lkQ" min="1" step="1" value="1"></label></div>
@@ -9017,13 +9017,13 @@ function ofLockSheet(eid){
     </div>
     <div class="sheet-f"><button class="btn ghost" id="lkNone">No lock used</button><span style="flex:1"></span><button class="btn" id="lkCancel">Cancel</button><button class="btn primary" id="lkOk" ${m && items.length ? "" : "disabled"}>Bill on ${m ? esc(monthLabel(m).split(" ")[0]) : "next payout"}</button></div>`;
   $("#shClose").onclick = $("#lkCancel").onclick = closeSheet;
-  $("#lkNone").onclick = () => { if(!confirm("Mark this lock change as not needing a lock charge?")) return; ofPut(x.e._id, Object.assign({}, ofAll()[x.e._id], {invNone:true})); actLog("rentals", `${x.p.name}: lock change ${fdateS(String(x.e.date || "").slice(0, 10))} — no lock charged (none used)`, {side:"pm"}); closeSheet(); render(); };
+  $("#lkNone").onclick = () => { if(!confirm("Mark this lock change as not needing a lock charge?")) return; ofPut(x.e._id, Object.assign({}, ofAll()[x.e._id], {invNone:true})); actLog("rentals", `${x.p.name}: lock change ${fdateS(String(x.e.date || x.e.at || "").slice(0, 10))} — no lock charged (none used)`, {side:"pm"}); closeSheet(); render(); };
   $("#lkOk").onclick = () => {
     const it = invItems().find(z => z.id === $("#lkI").value), q = Math.max(1, Math.floor(+$("#lkQ").value || 1));
     if(!it) return; if(invLeft(it) < q) return toast(`Only ${invLeft(it)} ${it.name} left`);
     snapshot(); const row = pmEnsureRow(m, x.p.id); const done = ofInvLine(row, x.e, todayISO(), {item:it.id, qty:q});
     if(has(row.repairs)) row.repairs = null; pmTouch(row); commit();
-    actLog("rentals", `${x.p.name}: ${done} for the ${fdateS(String(x.e.date || "").slice(0, 10))} lock change, on the ${monthLabel(m)} statement`, {side:"pm"});
+    actLog("rentals", `${x.p.name}: ${done} for the ${fdateS(String(x.e.date || x.e.at || "").slice(0, 10))} lock change, on the ${monthLabel(m)} statement`, {side:"pm"});
     closeSheet(); render(); toast(`${it.name} on ${x.p.name}'s ${monthLabel(m)} statement`, true);
   };
   openPanel();
