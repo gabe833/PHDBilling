@@ -8975,6 +8975,21 @@ function ofWorkMonth(day, pid){
   for(let i = 0; i < 4; i++){ const r = pmRow(m, pid); if(!(r && (r.locked || r.paidOut)) && !((pmState().meta[m] || {}).closed)) return m; m = PMCore.monthAdd(m, 1); }
   return null;
 }
+/* A lock change charges the lock too: Russell's invoice is his labour, the lock itself comes off the shelf — one Aura
+   Deadbolt from PHD inventory (Accounting → Inventory) at its owner charge, no admin fee (the charge already has the
+   markup), as its own line on the same statement. A rekey isn't a new lock. "2 deadbolts" takes two. */
+function ofIsLockChange(desc){ const d = String(desc || ""); return /\b(lock\s*change|change(d)?\s+(the\s+)?locks?|new\s+(dead)?bolt|deadbolt|replace(d)?\s+(the\s+)?(lock|deadbolt))/i.test(d) && !/\bre-?key/i.test(d); }
+function ofLockItem(){ const xs = invItems().filter(it => /deadbolt/i.test(it.name || "")); return xs.find(it => /aura/i.test(it.name)) || xs[0] || null; }
+function ofLockAdd(row, e, day){
+  if(!ofIsLockChange(e.desc) || (row.repairItems || []).some(x => x.ofLock === e.id)) return "";
+  const it = ofLockItem(); if(!it) return "no deadbolt in inventory — add the lock by hand";
+  const q = Math.max(1, Math.min(6, +((/(\d+)\s*(?:x\s*)?(?:aura\s+)?(?:dead)?(?:bolts?|locks?)\b/i.exec(String(e.desc || "")) || [])[1] || 1)));
+  if(invLeft(it) < q) return `only ${invLeft(it)} ${it.name} left — add the lock by hand`;
+  const each = +it.charge || Math.round(invCostEach(it)) / 100;
+  row.repairItems.push({id:uid(), date:day, vendor:INV_VENDOR, memo:`${it.name}${q > 1 ? " × " + q : ""} (lock change)`, amount:Math.round(q * each * 100) / 100, feeMode:"none",
+    inv:{item:it.id, qty:q, each, cost:Math.round(q * invCostEach(it)) / 100}, ofLock:e.id, source:"Office"});
+  return `${it.name}${q > 1 ? " × " + q : ""} ${usd(Math.round(q * each * 100))}`;
+}
 function ofBillWork(opts){
   opts = opts || {};
   const since = opts.since || "2026-12-01", billed = new Set();
@@ -8989,11 +9004,14 @@ function ofBillWork(opts){
   });
   if(!add.length) return add;
   snapshot();
+  const locks = [];
   add.forEach(({e, p, m, day}) => { const row = pmEnsureRow(m, p.id); row.repairItems = row.repairItems || [];
     row.repairItems.push({id:uid(), date:day, vendor:"PHD Handyman", memo:String(e.desc || "Handyman work").replace(/^\s*\d+\s+[^-–—:]{2,40}?\s*[-–—:]\s*/, "").trim() || "Handyman work", amount:e.amountC / 100, link:e.link || "", ofEntry:e.id, source:"Office", by:e.name || ""});
+    const lk = ofLockAdd(row, e, day); if(lk) locks.push(`${p.name}: ${lk}`);
     if(has(row.repairs)) row.repairs = null; pmTouch(row); });
   commit();
   actLog("rentals", `Work invoices put on owner statements: ${add.map(a => `${a.p.name} ${usd(a.e.amountC)} (${monthLabel(a.m)})`).join(", ")}`, {side:"pm"});
+  if(locks.length) actLog("rentals", `Locks from PHD inventory charged with the lock changes: ${locks.join("; ")}`, {side:"pm"});
   return add;
 }
 /* volume pricing: an owner's rentals together over a rent amount pay a lower PM fee — Ford Smith (Brad Home Buyers and
@@ -13216,6 +13234,9 @@ const invCostEach = it => Math.round(cents(it.paid || 0) * (1 + (+it.tax || 0) /
 function invUses(){
   const out = [];
   (S.properties || []).forEach(p => (p.transactions || []).forEach(t => { if(t.inv && t.inv.item) out.push({p, t, qty:+t.inv.qty || 0}); }));
+  // used on a rental (a lock with a lock change): a line on that month's owner statement
+  Object.values((S.pm && S.pm.rows) || {}).forEach(r => { if(!r || r.deleted) return; const p = (typeof pmProp === "function" && pmProp(r.propertyId)) || {id:r.propertyId, name:"A rental"};
+    (r.repairItems || []).forEach(x => { if(x.inv && x.inv.item) out.push({p, t:{id:x.id, date:x.date || r.month + "-01", desc:x.memo || "", amount:x.amount, inv:x.inv}, qty:+x.inv.qty || 0, pm:r}); }); });
   return out;
 }
 function invLeft(it, uses){
@@ -13275,17 +13296,17 @@ function pgInventory(){
 }
 function invUsedCard(v, uses, q){
   const list = uses.filter(u => !q || (u.t.desc + " " + u.p.name).toLowerCase().includes(q)).sort((a, b) => String(b.t.date).localeCompare(String(a.t.date)));
-  const qb = typeof qbReady === "function" && qbReady(), todo = list.filter(u => !(u.t.inv.je && u.t.inv.je.id) && cents(u.t.inv.cost || 0) > 0);
+  const qb = typeof qbReady === "function" && qbReady(), todo = list.filter(u => !u.pm && !(u.t.inv.je && u.t.inv.je.id) && cents(u.t.inv.cost || 0) > 0);
   const card = elm("div", "card");
   card.innerHTML = list.length ? `${qb ? `<div class="card-h"><h3>Used on projects</h3><span class="muted td-n">${todo.length ? `${todo.length} not in QuickBooks yet · ${usd(todo.reduce((a, u) => a + cents(u.t.inv.cost || 0), 0))} at cost` : "All posted to QuickBooks"}</span>${todo.length ? `<button class="btn sm primary" id="invJe" style="margin-left:auto">Post ${todo.length} to QuickBooks</button>` : ""}</div>` : ""}
     <table class="tbl"><thead><tr><th>Date</th><th>Property</th><th>Item</th><th class="r">Qty</th><th class="r">Billed</th><th class="r">Our cost</th>${qb ? "<th>QuickBooks</th>" : ""}<th></th></tr></thead><tbody>
     ${list.map((u, i) => `<tr><td class="nw muted">${esc(fdateS(u.t.date))}</td><td>${esc(u.p.name)}${u.p.archived ? ` <span class="muted">(archived)</span>` : ""}</td><td>${esc(u.t.desc || "")}</td><td class="r num">${u.qty}</td><td class="r num">${usd(cents(u.t.amount))}</td><td class="r num muted">${usd(cents(u.t.inv.cost || 0))}</td>
-      ${qb ? `<td>${u.t.inv.je && u.t.inv.je.id ? `<span class="tag green" title="Journal entry ${esc(u.t.inv.je.id)}, ${esc(fdateS(String(u.t.inv.je.at || "").slice(0, 10)))}">Posted</span>` : u.t.inv.je && u.t.inv.je.error ? `<span class="tag red" title="${esc(u.t.inv.je.error)}">Didn't post</span>` : `<span class="muted">not yet</span>`}</td>` : ""}
+      ${qb ? `<td>${u.pm ? `<span class="muted" title="Billed on the owner statement">rental</span>` : u.t.inv.je && u.t.inv.je.id ? `<span class="tag green" title="Journal entry ${esc(u.t.inv.je.id)}, ${esc(fdateS(String(u.t.inv.je.at || "").slice(0, 10)))}">Posted</span>` : u.t.inv.je && u.t.inv.je.error ? `<span class="tag red" title="${esc(u.t.inv.je.error)}">Didn't post</span>` : `<span class="muted">not yet</span>`}</td>` : ""}
       <td class="r nw"><button class="btn sm ghost" data-open="${i}">›</button></td></tr>`).join("")}</tbody></table>
     ${qb ? `<p class="help" style="margin:8px 16px 12px">Posting makes one QuickBooks journal entry per use: our cost comes out of ${esc(qbShort((qbAcct(invAcctId()) || {}).name || "Inventory Asset"))} and goes to ${esc(qbShort((qbAcct(invMatAcct()) || {}).name || "Materials & Supplies"))} with the project's customer — so QuickBooks shows what's still on the shelf, and each project's real materials cost.</p>` : ""}`
     : `<div class="empty"><b>Nothing used on a project yet</b><p>Press “Use on a project” on an item: it adds a PHD Inventory charge to that project's transactions.</p></div>`;
   v.appendChild(card);
-  card.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { const u = list[+b.dataset.open]; go("txns", u.p.id); setTimeout(() => openSheet(u.t.id), 40); });
+  card.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { const u = list[+b.dataset.open]; if(u.pm){ S.ui.pmPropM = u.pm.month; return pmOpenProperty(u.p.id); } go("txns", u.p.id); setTimeout(() => openSheet(u.t.id), 40); });
   const jb = card.querySelector("#invJe"); if(jb) jb.onclick = () => invPostJe(todo, jb);
 }
 function invMatAcct(){
