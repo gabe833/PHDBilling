@@ -8978,6 +8978,54 @@ function ofWorkProp(addr){
   const U = C.filter(p => unit && new RegExp(`(#|\\bunit\\s+|\\s)${unit}\\s*$`, "i").test(p.name.trim()));
   return U.length === 1 ? U[0] : null;
 }
+/* A work invoice on one of the renovation projects (not a rental): it goes on that project as an expense, billable to
+   the owner like the project's other costs, and is paid the way project bills are — Nickel or the approval chat, from
+   Unpaid bills — not in an Office pay run. Gabe painting a project's grill counter (Dec 17). */
+function ofWorkProject(addr){
+  const k = x => String(x || "").toLowerCase().replace(/[.,]/g, " ").replace(/\s+/g, " ").trim();
+  const mm = /^(\d+)\s+(?:[nsew]\s+)?([a-z0-9]+)/.exec(k(addr)); if(!mm) return null;
+  const C = (S.properties || []).filter(p => !p.archived && [p.name, p.address].some(n => { const m2 = /^(\d+)\s+(?:[nsew]\s+)?([a-z0-9]+)/.exec(k(n)); return m2 && m2[1] === mm[1] && m2[2] === mm[2]; }));
+  return C.length === 1 ? C[0] : null;
+}
+// where a work invoice for this address ends up: a rental's owner statement, a project's bills, or nowhere yet
+function ofWorkWhere(addr){
+  if(!String(addr || "").trim()) return "";
+  const r = ofWorkProp(addr); if(r) return `Goes on ${r.name}'s owner statement and is paid in your next pay run.`;
+  const pj = ofWorkProject(addr); if(pj) return `Goes on the ${pj.name} project as an expense billed to the owner, and is paid like the project's other bills (Nickel), not in a pay run.`;
+  return "No rental or project matches this address yet.";
+}
+const ofPjPaid = t => !!(t && (t.vendorPaid || (t.nickelBill && /^paid$/i.test(String(t.nickelBill.status || "")))));
+function ofProjectBillSync(rid){
+  const e = ofAll()[rid]; if(!e || e.deleted || e.kind !== "work") return;
+  // only once it's confirmed, and never one already taken into a pay run
+  if(!e.payVia && (e.status !== "confirmed" || e.runId)) return;
+  const pj = e.payVia ? (S.properties || []).find(p => p.id === e.payVia.pid) : ofWorkProject(e.address); if(!pj) return;
+  let t = e.payVia ? (pj.transactions || []).find(x => x.id === e.payVia.tid) : null;
+  const amount = (e.amountC || 0) / 100, desc = String(e.desc || "Work").trim(), who = e.name || (ofPerson(e.person) || {}).name || "PHD";
+  snapshot();
+  if(!t){
+    let scope;
+    if(pj.units.length > 1){ const sp = {}; let sum = 0; pj.units.forEach(u => { const v = Number((pj.defaultSplit || {})[u.id]) || 0; sp[u.id] = v; sum += v; });
+      if(Math.abs(sum - 100) > 0.01){ const even = +(100 / pj.units.length).toFixed(2); pj.units.forEach((u, i) => sp[u.id] = i === pj.units.length - 1 ? +(100 - even * (pj.units.length - 1)).toFixed(2) : even); }
+      scope = {type:"split", unit:null, splits:sp}; }
+    else scope = {type:"single", unit:(pj.units[0] || {}).id || null, splits:{}};
+    t = {id:uid(), date:e.date || todayISO(), vendor:who, desc, receipt:"", link:e.link || "", amount, scope, status:"billable", applyFee:true, allowPartial:true,
+      pin:null, party:"Owner", notes:`Work invoice from ${who} (Office)`, tags:[], reconciled:false, reconciledAt:"", ofEntry:rid,
+      vendorDue:{since:todayISO(), due:"", note:"", by:billWho(), payFrom4:""}};
+    if(typeof applyHoldRule === "function") applyHoldRule(t, pj);
+    pj.transactions.push(t);
+    ofAll()[rid] = Object.assign({}, e, {payVia:{kind:"project", pid:pj.id, tid:t.id}});
+    actLog("bills", `Work invoice on the ${pj.name} project: ${who} ${usd(e.amountC || 0)} — ${desc}; paid like the project's bills`, {pid:pj.id});
+  } else if(!ofPjPaid(t)){
+    // edits to the invoice follow it onto the project until it's paid
+    Object.assign(t, {date:e.date || t.date, desc, amount, link:e.link || t.link});
+  }
+  // paid through the project's bills: the work invoice shows paid
+  const e2 = ofAll()[rid];
+  if(ofPjPaid(t) && e2.status !== "paid") ofAll()[rid] = Object.assign({}, e2, {status:"paid", paidOn:(t.vendorPaid && t.vendorPaid.date) || todayISO()});
+  commit();
+}
+function ofProjectBillSyncAll(){ Object.entries(ofAll()).forEach(([k, v]) => { if(k.startsWith("entry:") && v && !v.deleted && v.kind === "work" && v.payVia){ const pj = (S.properties || []).find(p => p.id === v.payVia.pid), t = pj && pj.transactions.find(x => x.id === v.payVia.tid); if(t && ofPjPaid(t) && v.status !== "paid") ofProjectBillSync(k); } }); }
 function ofWorkMonth(day, pid){
   let m = String(day).slice(0, 7); if(Number(String(day).slice(8, 10)) > 15) m = PMCore.monthAdd(m, 1);
   for(let i = 0; i < 4; i++){ const r = pmRow(m, pid); if(!(r && (r.locked || r.paidOut)) && !((pmState().meta[m] || {}).closed)) return m; m = PMCore.monthAdd(m, 1); }
@@ -18402,7 +18450,7 @@ function ofPut(id, data){ snapshot(); ofAll()[id] = data; commit(); }
 /* ---- money each person is owed / owes ---- */
 function ofBalance(pid){
   const es = ofEntries().filter(e => e.person === pid);
-  const open = es.filter(e => OF_EARN.has(e.kind) && (e.status === "submitted" || e.status === "confirmed")).reduce((a, e) => a + ofEntryC(e), 0);
+  const open = es.filter(e => OF_EARN.has(e.kind) && !e.payVia && (e.status === "submitted" || e.status === "confirmed")).reduce((a, e) => a + ofEntryC(e), 0);
   const owedConfirmed = es.filter(e => OF_OWE.has(e.kind) && e.status === "confirmed").reduce((a, e) => a + ofEntryC(e), 0);
   const owedPending = es.filter(e => OF_OWE.has(e.kind) && e.status === "submitted").reduce((a, e) => a + ofEntryC(e), 0);
   const taken = es.filter(e => e.kind === "deduction").reduce((a, e) => a + ofEntryC(e), 0);
@@ -18547,7 +18595,7 @@ function ofEntryRow(e, opts){
   return `<tr data-e="${esc(e._id)}" tabindex="0">
     <td class="nw muted">${e.date ? esc(fdateS(e.date)) : "—"}</td>
     ${opts.noPerson ? "" : `<td><div class="item-t">${esc(p.name)}</div></td>`}
-    <td><div class="item-t">${what}${e.kind === "work" && e.inv && invItems().find(x => x.id === e.inv.item) ? ` <span class="tag grey">+ ${esc(invItems().find(x => x.id === e.inv.item).name)}${+e.inv.qty > 1 ? " × " + e.inv.qty : ""}</span>` : ""}${e.kind === "work" && typeof ofLockMissing === "function" && ofLockMissing().some(z => z.e.id === e.id) ? ` <span class="tag red" title="The lock isn't on the owner statement — Action center → Charge the lock">Lock not charged</span>` : ""}</div><div class="item-s">${esc(OF_KIND[e.kind] || e.kind)}${e.address ? " · " + esc(e.address) : ""}${e.link ? ` · <a href="${esc(e.link)}" target="_blank" rel="noopener">receipt</a>` : ""}${e.note ? " · " + esc(e.note) : ""}</div></td>
+    <td><div class="item-t">${what}${e.kind === "work" && e.inv && invItems().find(x => x.id === e.inv.item) ? ` <span class="tag grey">+ ${esc(invItems().find(x => x.id === e.inv.item).name)}${+e.inv.qty > 1 ? " × " + e.inv.qty : ""}</span>` : ""}${e.kind === "work" && e.payVia ? ` <span class="tag blue" title="Paid like the project's other bills (Nickel), not in a pay run">Project bill · ${esc((S.properties.find(p => p.id === e.payVia.pid) || {}).name || "project")}</span>` : ""}${e.kind === "work" && typeof ofLockMissing === "function" && ofLockMissing().some(z => z.e.id === e.id) ? ` <span class="tag red" title="The lock isn't on the owner statement — Action center → Charge the lock">Lock not charged</span>` : ""}</div><div class="item-s">${esc(OF_KIND[e.kind] || e.kind)}${e.address ? " · " + esc(e.address) : ""}${e.link ? ` · <a href="${esc(e.link)}" target="_blank" rel="noopener">receipt</a>` : ""}${e.note ? " · " + esc(e.note) : ""}</div></td>
     <td class="r num"${owe ? ' style="color:var(--red)"' : ""}>${e.kind === "timeoff" ? `${+e.days || 1} day${(+e.days || 1) === 1 ? "" : "s"}` : (owe ? "−" : "") + usd(c)}</td>
     <td>${ofSt(e.status)}${e.paidOn ? `<div class="item-s">${esc(fdateS(e.paidOn))}</div>` : ""}</td></tr>`;
 }
@@ -18584,7 +18632,7 @@ function ofEntrySheet(id, seed){
         ${k === "hours" ? `<label class="fld"><span>Rate per hour</span><input type="number" step="0.01" min="0" id="oeR" value="${esc(e.rate != null ? e.rate : (p.pay && p.pay.rate) || "")}"></label>` : ""}
         ${k === "commission" ? `<div class="f2"><label class="fld"><span>Deal amount (rent or price)</span><input type="number" step="0.01" min="0" id="oeBase" value="${esc(e.dealC ? (e.dealC / 100).toFixed(2) : "")}"></label><label class="fld"><span>Agent %</span><input type="number" step="0.1" min="0" id="oePct" value="${esc(e.pct != null ? e.pct : p.commissionPct || "")}"></label></div><p class="help" id="oeCalc"></p>` : ""}
         <label class="fld"><span>${k === "timeoff" ? "Note" : k === "hours" ? "What you worked on" : "What it was"}</span><input type="text" id="oeW" value="${esc(e.desc || "")}" placeholder="${k === "work" ? "Lock change, painting, blind install…" : k === "owed" ? "Credit given to an owner, an MLS fine…" : k === "mls" ? "Annual MLS dues, a fine…" : ""}"></label>
-        ${["work", "commission", "owed", "mls", "expense"].includes(k) ? `<label class="fld"><span>Property</span><input type="text" id="oeAd" value="${esc(e.address || "")}" placeholder="342 King St"></label>` : ""}
+        ${["work", "commission", "owed", "mls", "expense"].includes(k) ? `<label class="fld"><span>Property</span><input type="text" id="oeAd" value="${esc(e.address || "")}" placeholder="342 King St"></label>${k === "work" ? `<p class="help" id="oeWhere" style="margin-top:-4px">${esc(e.payVia ? "On the " + ((S.properties.find(p => p.id === e.payVia.pid) || {}).name || "project") + " project's bills — paid like its other bills, not in a pay run." : ofWorkWhere(e.address))}</p>` : ""}` : ""}
         ${k === "work" ? (() => { const its = invItems().filter(it => invLeft(it) > 0 || (e.inv && e.inv.item === it.id)), sel = e.invNone ? "none" : e.inv && e.inv.item || "";
           return `<div class="f2"><label class="fld"><span>Materials from PHD inventory <span class="muted" style="font-weight:400" id="oeInvNeed">${ofIsLockChange(e.desc) ? "· pick the lock" : "· if any"}</span></span><select id="oeInv"><option value="">${ofIsLockChange(e.desc) ? "— pick the lock —" : "—"}</option><option value="none" ${sel === "none" ? "selected" : ""}>None used</option>${its.map(it => `<option value="${esc(it.id)}" ${sel === it.id ? "selected" : ""}>${esc(it.name)} · ${invLeft(it)} left</option>`).join("")}</select></label>
             <label class="fld"><span>How many</span><input type="number" id="oeInvQ" min="1" step="1" value="${esc((e.inv && e.inv.qty) || 1)}"></label></div>`; })() : ""}
@@ -18616,6 +18664,7 @@ function ofEntrySheet(id, seed){
         if(v === "none") e.invNone = true; else if(v) e.inv = {item:v, qty:Math.max(1, Math.floor(+$("#oeInvQ").value || 1))}; }
     };
     { const w = $("#oeW"), need = $("#oeInvNeed"); if(w && need) w.oninput = () => { need.textContent = ofIsLockChange(w.value) ? "· pick the lock" : "· if any"; }; }
+    { const a = $("#oeAd"), wh = $("#oeWhere"); if(a && wh && !e.payVia) a.oninput = () => { wh.textContent = ofWorkWhere(a.value); }; }
     const calc = () => { const c = $("#oeCalc"); if(!c) return; const d = cents($("#oeBase").value), pc = +$("#oePct").value || 0; c.textContent = d && pc ? `${pc}% of ${usd(d)} = ${usd(Math.round(d * pc / 100))}` : ""; if(d && pc){ $("#oeA").value = (Math.round(d * pc / 100) / 100).toFixed(2); } };
     if($("#oeBase")){ $("#oeBase").oninput = $("#oePct").oninput = calc; calc(); }
     $("#oeK").onchange = () => { grab(); draw(); };
@@ -18634,7 +18683,10 @@ function ofEntrySheet(id, seed){
       const next = Object.assign({}, e, {status:st, by:e.by || ofWho(), at:e.at || now});
       if(st === "confirmed" && (!cur || cur.status !== "confirmed")){ next.reviewedBy = ofWho(); next.reviewedAt = now; delete next.reviewNote; }
       if(st === "submitted" && cur && cur.status === "rejected") delete next.reviewNote;
-      ofPut(rid, next); closeSheet(); render(); toast(st === "confirmed" ? "Confirmed" : isNew ? "Submitted for review" : "Saved");
+      ofPut(rid, next);
+      if(next.kind === "work"){ const had = !!next.payVia; ofProjectBillSync(rid); const now = ofAll()[rid];
+        if(!had && now && now.payVia){ closeSheet(); render(); return toast(`On the ${(S.properties.find(p => p.id === now.payVia.pid) || {}).name || "project"} project — pay it from Unpaid bills`, true); } }
+      closeSheet(); render(); toast(st === "confirmed" ? "Confirmed" : isNew ? "Submitted for review" : "Saved");
     };
     const b1 = $("#oeSave"); if(b1) b1.onclick = () => save(admin && cur && cur.status === "confirmed" ? "confirmed" : "submitted");
     const b2 = $("#oeSave2"); if(b2) b2.onclick = () => save("submitted");
@@ -18650,6 +18702,7 @@ function ofEntrySheet(id, seed){
 
 /* ---- My pay & hours (everyone) ---- */
 function pgOfMe(){
+  try{ ofProjectBillSyncAll(); }catch(er){}
   const v = $("#view"), me = ofMyPerson();
   if(!me){
     v.appendChild(elm("div", "card", `<div class="empty"><b>You aren't set up in Office yet</b><p>${ofIsAdmin() ? "Add yourself under People with your login email, then your hours and pay show here." : "Ask Gabe or Peter to add you — then you can submit hours and work invoices here and see what's been paid."}</p>${ofIsAdmin() ? `<button class="btn primary" id="ofAddMe">Add me</button>` : ""}</div>`));
@@ -18674,6 +18727,7 @@ function pgOfMe(){
 
 /* ---- Hours & work invoices (admin) ---- */
 function pgOfWork(){
+  try{ ofProjectBillSyncAll(); }catch(er){}
   const v = $("#view"), f = S.ui.ofWf || "submitted", who = S.ui.ofWp || "";
   actions([["Add", () => ofEntrySheet(null, {kind:"work", person:who || undefined}), "primary"]]);
   const all = ofEntries().filter(e => OF_EARN.has(e.kind) && e.kind !== "commission" || e.kind === "timeoff");
@@ -18836,10 +18890,10 @@ function ofRunLine(p, run, keep){
   const taken = new Set(ofRuns().filter(r => r._id !== run._id && r.status !== "rejected").flatMap(r => (r.lines || []).flatMap(l => l.entries || [])));
   // hours and work belong to the period they were done in; a commission is owed once it's earned, so it goes on the
   // next run whatever day it was added (Justin's 24 Bee share, added Nov 19, was left off the Nov 1–15 run)
-  const items = es.filter(e => OF_EARN.has(e.kind) && (e.status === "submitted" || e.status === "confirmed") && !taken.has(e._id) && (!e.date || e.date <= end || e.kind === "commission"));
+  const items = es.filter(e => OF_EARN.has(e.kind) && !e.payVia && (e.status === "submitted" || e.status === "confirmed") && !taken.has(e._id) && (!e.date || e.date <= end || e.kind === "commission"));
   const off = es.filter(e => e.kind === "timeoff" && e.status !== "rejected" && e.date && e.date >= start && e.date <= end);
   // hours or work dated after the period end aren't on this run — say so, since a period total is easy to date the day it's entered
-  const later = es.filter(e => OF_EARN.has(e.kind) && e.kind !== "commission" && (e.status === "submitted" || e.status === "confirmed") && !taken.has(e._id) && e.date && e.date > end);
+  const later = es.filter(e => OF_EARN.has(e.kind) && !e.payVia && e.kind !== "commission" && (e.status === "submitted" || e.status === "confirmed") && !taken.has(e._id) && e.date && e.date > end);
   const pay = p.pay || {}, baseC = pay.basis === "salary" ? cents(pay.amount || 0) : 0;
   const L = Object.assign({person:p.id, email:p.email ? String(p.email).toLowerCase() : "", name:p.name, baseC, entries:items.map(e => e._id), timeoff:off.map(e => e._id), note:""}, keep || {});
   if(keep){ L.entries = keep.entries || []; L.timeoff = off.map(e => e._id); }
