@@ -58,7 +58,7 @@ const CFG = {
 };
 
 // bumped whenever this file changes in a way the console relies on; the console asks you to redeploy when it's behind
-const SCRIPT_VERSION = 23;   // 23: a bank-details link in a Gmail thread that already had one is still sent (Gmail groups Nickel's emails by subject — Peter Derry's, Dec 11) · 22: reminders need a reminder word and the same amount, set-aside reminders can be read again · 21: vendors' bank-details link emailed from PHD Billing in PHD's own email · 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
+const SCRIPT_VERSION = 24;   // 24: reads MLS dues invoices for Office · 23: a bank-details link in a Gmail thread that already had one is still sent (Gmail groups Nickel's emails by subject — Peter Derry's, Dec 11) · 22: reminders need a reminder word and the same amount, set-aside reminders can be read again · 21: vendors' bank-details link emailed from PHD Billing in PHD's own email · 20: a payment reminder for a bill already in the console is recognised without reading it with Claude · 19: an invoice or reminder is read at its own amount, never the statement total with older invoices · 18: inspection photos kept in Drive under "Inspections / <rental> / <date> <kind>" · 17: vendor documents (W-9, insurance, licenses) kept in Drive · 16: "to be paid" reads as unpaid; "Responsibility: Tenant" / "from the tenant's payout" → tenant pays · 15: reads timesheet screenshots for Office · 14: Drive-only jobs no longer wait on the inbox lock; deeper folder read; pmFix · 13: PM bills filed in each rental's Invoices & Repairs folder · 12: in-progress invoice copies replaced as they change · 11: unpaid project invoices filed too, replaced by the paid copy · 10: paid project invoices filed in an Invoices subfolder · 9: invoices split across properties · 8: vendors can email in, Check Gmail, "In console" label · 7: workbook read, pay-from account, address on the document, attach receipts
 
 const HEADERS = ['id','status','received_at','source','from','subject','file_id','file_url','file_name','file_hash',
   'vendor','date','total','is_credit','description','property_id','property_name','unit_id','unit_name',
@@ -836,6 +836,32 @@ Call the read_timesheet tool once with:
       const days = (Array.isArray(out.days) ? out.days : []).slice(0, 62).map(d => ({date:day(d.date), activity:sv(d.activity, 80), start:sv(d.start, 20), end:sv(d.end, 20), hours:num(d.hours), rate:num(d.rate), amount:num(d.amount), off:!!d.off || num(d.hours) === 0, note:sv(d.note, 60)})).filter(d => d.date);
       return json_({ok:true, sheet:{name:sv(out.name, 60), period_start:day(out.period_start), period_end:day(out.period_end), pay_date:sv(out.pay_date, 30), currency:sv(out.currency, 6) || 'USD',
         total_hours:out.total_hours == null ? null : num(out.total_hours), total_amount:out.total_amount == null ? null : num(out.total_amount), days}});
+    }
+    if(b.action === 'mlsInvoice'){
+      // an MLS dues invoice (CHS MLS, SC Commercial MLS…) sent to the office: every line as written, for Office → MLS dues
+      const mime = String(b.mime || '').toLowerCase(), kind = MIME_OK[mime];
+      if(!kind) return json_({ok:false, error:'Paste a screenshot (PNG or JPG) or a PDF'});
+      const bytes = Utilities.base64Decode(String(b.data || ''));
+      if(!bytes.length || bytes.length > (kind === 'image' ? CFG.MAX_IMAGE_BYTES : CFG.MAX_PDF_BYTES)) return json_({ok:false, error:'The picture is empty or too large'});
+      const content = [kind === 'document'
+        ? {type:'document', source:{type:'base64', media_type:'application/pdf', data:Utilities.base64Encode(bytes)}}
+        : {type:'image', source:{type:'base64', media_type:mime, data:Utilities.base64Encode(bytes)}},
+        {type:'text', text:`This is a multiple listing service (MLS) dues invoice billed to a real estate office. Read it exactly as written — do not fix or recompute anything.
+Call the read_mls_invoice tool once with:
+- mls: the MLS's name from the top of the invoice (e.g. "Charleston Regional Multiple Listing Service, Inc.", "South Carolina Commercial MLS")
+- invoice_no, invoice_date (YYYY-MM-DD), member_no, office_no as written
+- total: the invoice total
+- lines: one entry per charge line, in order: description (e.g. "3rd Qtr 2026 CHS MLS Fees"), member_id (the number printed before a person's name on the line under it, else empty), name (the person's name exactly as printed, e.g. "Demichele, James T", else empty when the line names no one), amount (the extended amount)`}];
+      const tool = {name:'read_mls_invoice', description:'Every line of the MLS invoice, as written.', input_schema:{type:'object', properties:{
+        mls:{type:'string'}, invoice_no:{type:'string'}, invoice_date:{type:'string'}, member_no:{type:'string'}, office_no:{type:'string'}, total:{type:'number'},
+        lines:{type:'array', items:{type:'object', properties:{description:{type:'string'}, member_id:{type:'string'}, name:{type:'string'}, amount:{type:'number'}}, required:['description', 'amount']}}
+      }, required:['lines']}};
+      const out = callClaude_(content, tool) || {};
+      const sv = (v, n) => String(v == null ? '' : v).replace(/[\r\n\t]+/g, ' ').trim().slice(0, n || 80);
+      const num = v => { const x = Number(v); return isFinite(x) ? Math.round(x * 100) / 100 : 0; };
+      const day = v => /^\d{4}-\d{2}-\d{2}$/.test(sv(v)) ? sv(v) : '';
+      const lines = (Array.isArray(out.lines) ? out.lines : []).slice(0, 60).map(l => ({description:sv(l.description, 80), member_id:sv(l.member_id, 12).replace(/\D/g, ''), name:sv(l.name, 60), amount:num(l.amount)})).filter(l => l.amount);
+      return json_({ok:true, invoice:{mls:sv(out.mls, 80), invoice_no:sv(out.invoice_no, 20), invoice_date:day(out.invoice_date), member_no:sv(out.member_no, 12), office_no:sv(out.office_no, 12), total:out.total == null ? null : num(out.total), lines}});
     }
     if(b.action === 'pmFix'){
       // a folder the console made by mistake (billing@ made it today, next to the real one): its files move into the

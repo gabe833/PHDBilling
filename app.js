@@ -18773,14 +18773,279 @@ function pgOfComm(){
   const c = elm("div", "card"); c.innerHTML = ofTable(list, {empty:"No commissions yet. Add one for each lease or sale — it goes on the agent's next pay run."}); ofWireRows(c); v.appendChild(c);
 }
 
-/* ---- MLS dues (admin) ---- */
+/* ---- MLS dues (admin) ----
+   PHD pays the MLS's quarterly invoices (CHS MLS, SC Commercial MLS) for everyone on the office's account, then bills each agent
+   back their own line: it goes on as "MLS dues" owed to PHD and comes out of their next pay run like any other amount they owe.
+   People whose dues PHD covers (person.mlsCovered — Peter covers Jhoan's and Russell's) are recorded on the invoice but not billed.
+   Fines are never covered: they're added one at a time with "Add dues or a fine".
+   Each invoice is kept as hr/mlsinv:<id>; a person is never billed twice for the same MLS invoice number. */
+const OF_MLS = {chs:{name:"CHS MLS", agent:130, other:30, label:p => `${p} CHS MLS Fees`, asst:p => `${p} CHS MLS Assistant`},
+  scc:{name:"SC Commercial MLS", agent:180, other:180, label:p => `SC Commercial MLS ${p}`, asst:p => `SC Commercial MLS ${p}`},
+  other:{name:"Other", agent:0, other:0, label:p => `MLS dues ${p}`, asst:p => `MLS dues ${p}`}};
+const ofMlsInvs = () => ofList("mlsinv:").sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+const ofMlsQtr = iso => { const d = new Date(String(iso || todayISO()) + "T12:00:00"); let q = Math.floor(d.getMonth() / 3) + 2, y = d.getFullYear(); if(q > 4){ q = 1; y++; }
+  return `${["1st", "2nd", "3rd", "4th"][q - 1]} Qtr ${y}`; };      // invoices go out the month before the quarter they pay for (06/15 → 3rd Qtr)
 function pgOfMls(){
   const v = $("#view");
-  if(ofIsAdmin()) actions([["Add dues or a fine", () => ofEntrySheet(null, {kind:"mls"}), "primary"]]);
+  if(ofIsAdmin()) actions([["Add dues or a fine", () => ofEntrySheet(null, {kind:"mls"}), "ghost"], ["Bill an MLS invoice", () => ofMlsBillSheet(), "primary"]]);
+  if(ofIsAdmin()) ofMlsDropZone(v);
   const list = ofSortE(ofMine(ofEntries()).filter(e => e.kind === "mls"));
+  const covered = ofPeople().filter(p => p.mlsCovered && p.active !== false).map(p => p.name);
   const c = elm("div", "card");
-  c.innerHTML = `<p class="help" style="padding:12px 16px 0;margin:0">MLS dues and fines PHD covers for an agent. Confirmed ones count as owed to PHD and can come out of the agent's pay; mark one paid when the agent pays it back directly.</p>${ofTable(list, {empty:"No MLS dues recorded."})}`;
+  c.innerHTML = `<p class="help" style="padding:12px 16px 0;margin:0">MLS dues and fines PHD pays for an agent. Confirmed ones count as owed to PHD and come out of the agent's next pay run; mark one paid when the agent pays it back directly.${ofIsAdmin() && covered.length ? ` PHD covers the dues of ${esc(covered.join(" and "))}: they're left off when an invoice is billed (fines still count).` : ""}</p>${ofTable(list, {empty:"No MLS dues recorded."})}`;
   ofWireRows(c); v.appendChild(c);
+  if(!ofIsAdmin()) return;
+  const inv = ofMlsInvs();
+  if(inv.length){ const c2 = elm("div", "card");
+    c2.innerHTML = `<div class="card-h"><h3>MLS invoices billed</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Invoice</th><th>For</th><th class="r">Invoice total</th><th class="r">Billed to agents</th><th class="r">PHD covers</th></tr></thead><tbody>
+      ${inv.map(i => { const L = i.lines || [], b = L.filter(l => l.how === "bill").reduce((a, l) => a + (+l.amountC || 0), 0), cv = L.filter(l => l.how !== "bill").reduce((a, l) => a + (+l.amountC || 0), 0);
+        return `<tr data-mi="${esc(i._id)}" tabindex="0" style="cursor:pointer"><td><div class="item-t">${esc((OF_MLS[i.mls] || {}).name || i.mls)} #${esc(i.invoiceNo || "—")}</div><div class="item-s">${esc(fdateS(i.date))}</div></td>
+          <td>${esc(i.period || "")}<div class="item-s">${esc(L.filter(l => l.how === "bill").map(l => l.name).join(", ") || "No one billed")}${L.some(l => l.how !== "bill") ? ` · covered: ${esc(L.filter(l => l.how !== "bill").map(l => l.name).join(", "))}` : ""}</div></td>
+          <td class="r num">${i.totalC ? usd(i.totalC) : "—"}</td><td class="r num">${usd(b)}</td><td class="r num">${usd(cv)}</td></tr>`; }).join("")}</tbody></table></div>`;
+    c2.querySelectorAll("[data-mi]").forEach(tr => tr.onclick = () => ofMlsBillSheet(tr.dataset.mi));
+    v.appendChild(c2); }
+}
+function ofMlsBillSheet(invId, seed){
+  const cur = invId ? Object.assign({}, ofAll()[invId]) : null;
+  const ppl = ofPeople().filter(p => p.active !== false || (cur && (cur.lines || []).some(l => l.person === p.id)));
+  const st = cur ? {mls:cur.mls, no:cur.invoiceNo, date:cur.date, period:cur.period, total:cur.totalC ? (cur.totalC / 100).toFixed(2) : ""}
+    : {mls:"chs", no:"", date:todayISO(), period:ofMlsQtr(todayISO()), total:""};
+  const lineFor = p => { const l = cur && (cur.lines || []).find(x => x.person === p.id); return l ? {how:l.how, amt:((+l.amountC || 0) / 100).toFixed(2), desc:l.desc || "", memberId:l.memberId || ""} : null; };
+  const defaults = () => ppl.map(p => { const m = OF_MLS[st.mls] || OF_MLS.other, ag = p.role === "agent";
+    const how = p.mlsCovered ? "cover" : ag ? "bill" : "none", amt = st.mls === "scc" && !ag ? 0 : (ag ? m.agent : m.other);
+    return {p, how: st.mls === "chs" ? how : (p.mlsCovered ? "none" : how), amt:amt ? amt.toFixed(2) : ""}; });
+  let rows = cur ? ppl.map(p => Object.assign({p}, lineFor(p) || {how:"none", amt:""})) : defaults();
+  let extra = cur ? (cur.lines || []).filter(l => !ppl.some(p => p.id === l.person) && !l.person).map(l => ({name:l.name, how:l.how, amt:((+l.amountC || 0) / 100).toFixed(2)})) : [];
+  let office = [];      // lines for the office itself (no one named, or the broker's own member #): shown, never billed
+  if(seed && !cur){
+    Object.assign(st, {mls:seed.mls, no:seed.no, date:seed.date || st.date, period:seed.period || ofMlsQtr(seed.date || st.date), total:seed.total != null ? Number(seed.total).toFixed(2) : ""});
+    const used = new Set();
+    rows = ppl.map(p => { const i = seed.lines.findIndex((l, k) => !used.has(k) && ofMlsMatch(l, p)); if(i < 0) return {p, how:"none", amt:""};
+      used.add(i); const l = seed.lines[i]; return {p, how:p.mlsCovered && !/fine/i.test(l.description) ? "cover" : "bill", amt:Number(l.amount).toFixed(2), desc:l.description, memberId:l.member_id}; });
+    seed.lines.forEach((l, k) => { if(used.has(k)) return;
+      if(!l.name || (seed.member_no && l.member_id && l.member_id === seed.member_no)) office.push(l);
+      else extra.push({name:ofMlsName(l.name), how:"bill", amt:Number(l.amount).toFixed(2), desc:l.description, memberId:l.member_id}); });
+  }
+  const sh = $("#sheet");
+  const grab = () => { st.mls = $("#mbM").value; st.no = $("#mbN").value.trim(); st.date = $("#mbD").value; st.period = $("#mbP").value.trim(); st.total = $("#mbT").value;
+    rows.forEach((r, i) => { r.how = $(`#mbH${i}`).value; r.amt = $(`#mbA${i}`).value; });
+    extra.forEach((r, i) => { r.name = $(`#mbXN${i}`).value.trim(); r.how = $(`#mbXH${i}`).value; r.amt = $(`#mbXA${i}`).value; }); };
+  const sel = (id, how) => `<select id="${id}">${[["bill", "Bill them"], ["cover", "PHD covers"], ["none", "Not on this invoice"]].map(([k, l]) => `<option value="${k}" ${how === k ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+  const sums = () => { const all = rows.map(r => ({how:r.how, c:cents(r.amt || 0)})).concat(extra.map(r => ({how:r.how, c:cents(r.amt || 0)})));
+    const b = all.filter(x => x.how === "bill").reduce((a, x) => a + x.c, 0), cv = all.filter(x => x.how === "cover").reduce((a, x) => a + x.c, 0), t = cents(st.total || 0);
+    return {b, cv, t, rest:t ? t - b - cv : 0}; };
+  const draw = () => {
+    const S2 = sums();
+    sh.innerHTML = `<div class="sheet-h"><h3>${cur ? "MLS invoice #" + esc(cur.invoiceNo || "") : "Bill an MLS invoice"}</h3><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+      <div class="sheet-b">
+        <div class="f2"><label class="fld"><span>MLS</span><select id="mbM">${Object.entries(OF_MLS).map(([k, m]) => `<option value="${k}" ${st.mls === k ? "selected" : ""}>${m.name}</option>`).join("")}</select></label>
+          <label class="fld"><span>Invoice #</span><input type="text" id="mbN" value="${esc(st.no)}" placeholder="1423310"></label></div>
+        <div class="f3"><label class="fld"><span>Invoice date</span><input type="date" id="mbD" value="${esc(st.date)}"></label>
+          <label class="fld"><span>Quarter</span><input type="text" id="mbP" value="${esc(st.period)}"></label>
+          <label class="fld"><span>Invoice total</span><input type="number" step="0.01" id="mbT" value="${esc(st.total)}" placeholder="550.00"></label></div>
+        <div class="label" style="margin-top:8px">Each person on the invoice</div>
+        <div class="tbl-wrap"><table class="tbl"><tbody>
+          ${rows.map((r, i) => `<tr><td><div class="item-t">${esc(r.p.name)}</div><div class="item-s">${esc({agent:"Agent", contractor:"1099 contractor", staff:"Staff"}[r.p.role] || "")}${r.p.mlsCovered ? " · PHD covers their dues" : ""}</div></td>
+            <td style="width:170px">${sel("mbH" + i, r.how)}</td><td style="width:110px"><input type="number" step="0.01" id="mbA${i}" value="${esc(r.amt)}" placeholder="0.00"></td></tr>`).join("")}
+          ${extra.map((r, i) => `<tr><td><input type="text" id="mbXN${i}" value="${esc(r.name)}" placeholder="Name on the invoice"><div class="item-s">Not in Office yet: billing them adds them as an agent</div></td>
+            <td>${sel("mbXH" + i, r.how)}</td><td><input type="number" step="0.01" id="mbXA${i}" value="${esc(r.amt)}" placeholder="0.00"></td></tr>`).join("")}
+        </tbody></table></div>
+        <button class="btn ghost sm" id="mbAdd" style="margin-top:6px">+ Someone not listed</button>
+        ${office.length ? `<p class="help" style="margin-top:8px">Not billed (the office's own line${office.length > 1 ? "s" : ""}): ${office.map(l => `${esc(l.description)} ${usd(cents(l.amount))}`).join(" · ")}</p>` : ""}
+        ${seed && !cur ? `<p class="help" style="margin-top:4px">Filled in from the pasted invoice. Check each line before billing.</p>` : ""}
+        <div class="of-perm" style="margin-top:12px">
+          <div class="ps-kv"><span>Billed back to agents</span><b>${usd(S2.b)}</b></div>
+          <div class="ps-kv"><span>PHD covers</span><b>${usd(S2.cv)}</b></div>
+          ${S2.t ? `<div class="ps-kv"><span>Rest of the invoice (the office's own lines)</span><b${S2.rest < 0 ? ' style="color:var(--red)"' : ""}>${usd(S2.rest)}</b></div>` : ""}
+        </div>
+        <p class="help">Lines for Peter or the office itself (no name, or the broker's member #) aren't billed to anyone: leave them off. Billed lines go on as MLS dues owed to PHD, confirmed, and come out of the agent's next pay run. Nobody is billed twice for the same invoice #.</p>
+      </div>
+      <div class="sheet-f">${cur && (cur.lines || []).some(l => l.how === "bill") ? `<button class="btn ghost" id="mbMail">${icon("mail")} Email the agents</button>` : ""}<span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn primary" id="mbOk">${cur ? "Save" : "Bill " + usd(S2.b)}</button></div>`;
+    const mm = $("#mbMail"); if(mm) mm.onclick = () => ofMlsSendSheet(invId);
+    $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
+    $("#mbM").onchange = () => { grab(); if(!cur){ const keep = rows; rows = defaults(); rows.forEach((r, i) => { if(keep[i] && keep[i].how === "none" && r.how !== "none") {} }); } draw(); };
+    $("#mbD").onchange = () => { grab(); if(!cur) st.period = ofMlsQtr(st.date); draw(); };
+    sh.querySelectorAll("select, input").forEach(x => { if(!["mbM", "mbD"].includes(x.id)) x.addEventListener("change", () => { grab(); draw(); }); });
+    $("#mbAdd").onclick = () => { grab(); extra.push({name:"", how:"bill", amt:((OF_MLS[st.mls] || OF_MLS.other).agent || 0).toFixed(2)}); draw(); };
+    $("#mbOk").onclick = () => {
+      grab();
+      if(!st.no) return toast("Add the invoice #");
+      if(!st.date) return toast("Add the invoice date");
+      const m = OF_MLS[st.mls] || OF_MLS.other, now = new Date().toISOString(), who = ofWho();
+      const dupe = !cur && ofMlsInvs().find(i => i.mls === st.mls && String(i.invoiceNo).trim() === st.no);
+      if(dupe) return toast(`${m.name} invoice #${st.no} was already billed on ${fdateS(dupe.date)} — open it below to change it`);
+      const lines = [];
+      for(const r of rows){ if(r.how === "none") continue; const c = cents(r.amt || 0); if(!(c > 0)) return toast(`Add the amount for ${r.p.name}`); lines.push({person:r.p.id, name:r.p.name, how:r.how, amountC:c, desc:r.desc || "", memberId:r.memberId || ""}); }
+      for(const r of extra){ if(r.how === "none" || !r.name) continue; const c = cents(r.amt || 0); if(!(c > 0)) return toast(`Add the amount for ${r.name}`); lines.push({person:"", name:r.name, how:r.how, amountC:c, desc:r.desc || "", memberId:r.memberId || ""}); }
+      if(!lines.length) return toast("Pick who's on the invoice");
+      snapshot();
+      // someone billed who isn't in Office yet becomes an agent (no login, no pay basis)
+      lines.forEach(l => { if(l.person || l.how !== "bill") return;
+        const hit = ofPeople().find(p => String(p.name).toLowerCase() === l.name.toLowerCase());
+        if(hit){ l.person = hit.id; return; }
+        const pid = (l.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "p") + "-" + uid().slice(0, 4);
+        ofAll()["person:" + pid] = {type:"person", name:l.name, email:"", role:"agent", commissionPct:0, notes:"Added from an MLS invoice", mlsId:l.memberId || "", active:true, pay:{basis:"none", period:"bi-weekly", amount:0, rate:0}};
+        l.person = pid; });
+      const iid = invId || "mlsinv:" + uid() + uid();
+      const A = ofAll(), mine = ofEntries().filter(e => e.kind === "mls" && e.mlsInv === iid);
+      let made = 0, changed = 0, gone = 0;
+      lines.forEach(l => { const ex = mine.find(e => e.person === l.person), pp = ofPerson(l.person) || {name:l.name};
+        if(l.how !== "bill"){ return; }
+        const desc = `${l.desc || (pp.role === "agent" || !pp.role ? m.label(st.period) : m.asst(st.period))} · ${m.name} invoice #${st.no}`;
+        if(ex){ if(ex.status === "paid" || ex.runId) return;          // already taken out of pay — leave it
+          if(ex.amountC !== l.amountC || ex.desc !== desc || ex.date !== st.date){ A[ex._id] = Object.assign({}, A[ex._id], {amountC:l.amountC, desc, date:st.date}); changed++; } return; }
+        A["entry:" + uid() + uid()] = {type:"entry", kind:"mls", person:l.person, email:pp.email ? String(pp.email).toLowerCase() : "", name:pp.name, date:st.date, amountC:l.amountC, desc,
+          status:"confirmed", mlsInv:iid, by:who, at:now, reviewedBy:who, reviewedAt:now}; made++; });
+      // someone taken off the invoice, or switched to covered: drop their not-yet-paid charge
+      mine.forEach(e => { if(lines.some(l => l.person === e.person && l.how === "bill")) return; if(e.status === "paid" || e.runId) return; A[e._id] = Object.assign({}, A[e._id], {deleted:true}); gone++; });
+      lines.forEach(l => { const k = "person:" + l.person; if(l.memberId && A[k] && !A[k].mlsId) A[k] = Object.assign({}, A[k], {mlsId:l.memberId}); });
+      if(MLSP.img && !cur) MLSP.byInv[iid] = MLSP.img;
+      A[iid] = Object.assign({}, cur || {}, {type:"mlsinv", email:"", mls:st.mls, invoiceNo:st.no, date:st.date, period:st.period, totalC:cents(st.total || 0), lines, by:(cur && cur.by) || who, at:(cur && cur.at) || now, updatedBy:who, updatedAt:now});
+      delete A[iid]._id; delete A[iid].id;
+      commit();
+      if(typeof actLog === "function") actLog("office", `${m.name} invoice #${st.no}: billed ${lines.filter(l => l.how === "bill").map(l => `${l.name} ${usd(l.amountC)}`).join(", ") || "no one"}${lines.some(l => l.how === "cover") ? ` · PHD covers ${lines.filter(l => l.how === "cover").map(l => l.name).join(", ")}` : ""}`);
+      closeSheet(); render();
+      if(made && !cur){ MLSP.img = null; setTimeout(() => ofMlsSendSheet(iid), 50); }
+      toast(cur ? `Saved${made ? ` · ${made} added` : ""}${changed ? ` · ${changed} changed` : ""}${gone ? ` · ${gone} removed` : ""}` : `Billed ${made} ${made === 1 ? "person" : "people"} — it comes out of their next pay run`);
+    };
+  };
+  draw(); openPanel();
+}
+
+/* ---- MLS invoice: paste it, it's read, each person's line is filled in ----
+   The picture or PDF goes to the receipt inbox script (apps-script/Code.gs, action mlsInvoice — version 24), which reads it
+   with Claude and returns the lines as written. Copied text (from the MLS's PDF) is read here without the script. */
+const MLSP = {busy:false, img:null, byInv:{}};
+const ofMlsName = n => { const t = String(n || "").trim(); const m = t.match(/^([^,]+),\s*(.+)$/); return m ? `${m[2].replace(/\s+[A-Z]\.?$/, "").trim()} ${m[1].trim()}` : t; };
+function ofMlsMatch(l, p){
+  if(l.member_id && p.mlsId && String(p.mlsId).trim() === String(l.member_id).trim()) return true;
+  if(!l.name) return false;
+  const want = ofMlsName(l.name).toLowerCase().split(/\s+/).filter(Boolean), have = String(p.name || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if(want.length < 2 || have.length < 2) return false;
+  return want[0] === have[0] && want[want.length - 1] === have[have.length - 1];
+}
+const ofMlsKey = name => /commercial/i.test(name) ? "scc" : /charleston|chs|regional/i.test(name || "") || !name ? "chs" : "other";
+function ofMlsSeed(inv){
+  const per = (inv.lines.map(l => (String(l.description).match(/\b([1-4])(st|nd|rd|th)\s+Qtr\s+(\d{4})/i) || [])).find(m => m.length) || null);
+  return {mls:ofMlsKey(inv.mls), no:inv.invoice_no || "", date:inv.invoice_date || "", total:inv.total, member_no:inv.member_no || "",
+    period:per ? `${per[1]}${per[2].toLowerCase()} Qtr ${per[3]}` : "", lines:inv.lines};
+}
+// copied text: "1 2343 3rd Qtr 2026 CHS MLS Fees / 40474 Demichele, James T 130.000 130.00 …"
+function ofMlsParseText(t){
+  const txt = String(t || ""); if(!/MLS/i.test(txt) || !/Invoice/i.test(txt)) return null;
+  const g = re => (txt.match(re) || [])[1] || "";
+  const d = g(/Invoice Date\s+(\d{1,2}\/\d{1,2}\/\d{2,4})/i), dm = d.match(/(\d+)\/(\d+)\/(\d+)/);
+  const inv = {mls:(txt.split(/\n/).find(x => /MLS|Multiple Listing/i.test(x)) || "").trim(), invoice_no:g(/Invoice #\s*(\d+)/i), member_no:g(/Member #\s*(\d+)/i),
+    invoice_date:dm ? `${dm[3].length === 2 ? "20" + dm[3] : dm[3]}-${dm[1].padStart(2, "0")}-${dm[2].padStart(2, "0")}` : "", total:+(g(/Total\s+([\d,]+\.\d{2})/i).replace(/,/g, "")) || null, lines:[]};
+  const L = txt.split(/\n/).map(x => x.trim()).filter(Boolean); let desc = "";
+  L.forEach(x => { const h = x.match(/^\d+\s+\d{4}\s+(.+?)(?:\s+([\d,]+\.\d{3})\s+([\d,]+\.\d{2}))?$/); 
+    if(h){ desc = h[1].trim(); if(h[3]) inv.lines.push({description:desc, member_id:"", name:"", amount:+h[3].replace(/,/g, "")}); return; }
+    const n = x.match(/^(\d{4,6})\s+(.+?)\s+([\d,]+\.\d{3})\s+([\d,]+\.\d{2})$/); if(n && desc) inv.lines.push({description:desc, member_id:n[1], name:n[2].trim(), amount:+n[4].replace(/,/g, "")}); });
+  return inv.lines.length ? inv : null;
+}
+async function ofMlsRead(file){
+  if(MLSP.busy) return;
+  if(!ofIsAdmin()) return;
+  if(typeof inboxConn !== "function" || !inboxConn()) return toast("Connect the Receipt inbox first — it's what reads the invoice");
+  const mime0 = String(file.type || "").toLowerCase() === "image/jpg" ? "image/jpeg" : String(file.type || "").toLowerCase();
+  if(!/^image\/(png|jpeg|webp|gif)$|^application\/pdf$/.test(mime0)) return toast("Paste a screenshot (PNG or JPG) or a PDF of the MLS invoice");
+  if(IBV.version == null || IBV.version < 24){ try{ const j = await inboxGet({action:"ping"}); IBV.version = Number(j.version) || 0; IBV.checked = Date.now(); }catch(e){} }
+  if(IBV.version != null && IBV.version < 24) return toast("Reading MLS invoices needs the receipt inbox script updated (version 24): paste the new apps-script/Code.gs, then Deploy → Manage deployments → Edit → New version. Or copy the invoice's text and paste that.");
+  MLSP.busy = true; toast("Reading the MLS invoice…");
+  try{
+    const sm = await shrinkPhoto(file, mime0), data = await buBase64(sm.file);
+    const r = await inboxPost({action:"mlsInvoice", mime:sm.mime, data});
+    if(!r.invoice || !(r.invoice.lines || []).length) throw new Error("No lines found — is the whole invoice in the screenshot?");
+    MLSP.img = /^image\//.test(sm.mime) ? `data:${sm.mime};base64,${data}` : null;
+    ofMlsOpenSeed(ofMlsSeed(r.invoice));
+  }catch(e){ toast(/unknown action/i.test(String(e.message)) ? "Update the receipt inbox script first (apps-script/Code.gs, version 24) — then paste again" : "Couldn't read it: " + (e.message || e)); }
+  finally{ MLSP.busy = false; }
+}
+function ofMlsOpenSeed(seed){
+  const dupe = ofMlsInvs().find(i => i.mls === seed.mls && seed.no && String(i.invoiceNo).trim() === String(seed.no).trim());
+  if(dupe){ toast(`Invoice #${seed.no} was already billed on ${fdateS(dupe.date)} — opened it`); return ofMlsBillSheet(dupe._id); }
+  ofMlsBillSheet(null, seed);
+}
+document.addEventListener("paste", e => {
+  if(!(S.ui && S.ui.mode === "office" && S.ui.view === "ofMls") || !ofIsAdmin()) return;
+  const a = document.activeElement; if(a && /input|textarea/i.test(a.tagName) && a.type !== "file") return;
+  const cd = e.clipboardData || window.clipboardData; if(!cd) return;
+  const it = [...(cd.items || [])].find(x => x.kind === "file" && /^image\/|^application\/pdf$/.test(x.type));
+  if(it){ e.preventDefault(); return ofMlsRead(it.getAsFile()); }
+  const inv = ofMlsParseText(cd.getData("text")); if(inv){ e.preventDefault(); MLSP.img = null; ofMlsOpenSeed(ofMlsSeed(inv)); }
+});
+function ofMlsDropZone(v){
+  const z = elm("div", "ts-drop", `<b>Paste an MLS invoice</b><span>Press ${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"}+V on this page (a screenshot, the PDF, or its copied text), drop it here, or <a href="#" data-pick>choose a file</a>. Each person's line is filled in; agents are billed, people PHD covers aren't, and you can email each agent their invoice from billing@.</span><input type="file" accept="image/*,application/pdf" hidden>`);
+  const inp = z.querySelector("input");
+  z.querySelector("[data-pick]").onclick = ev => { ev.preventDefault(); inp.click(); };
+  inp.onchange = () => { if(inp.files[0]) ofMlsRead(inp.files[0]); inp.value = ""; };
+  z.ondragover = ev => { ev.preventDefault(); z.classList.add("on"); };
+  z.ondragleave = () => z.classList.remove("on");
+  z.ondrop = ev => { ev.preventDefault(); z.classList.remove("on"); const f = ev.dataTransfer.files && ev.dataTransfer.files[0]; if(f) ofMlsRead(f); };
+  v.appendChild(z);
+}
+
+/* ---- email each agent their MLS dues invoice from billing@ (PDF attached; the MLS's own page included when it was pasted) ---- */
+function ofMlsInvoiceHTML(inv, e, img){
+  const m = OF_MLS[inv.mls] || OF_MLS.other, p = ofPerson(e.person) || {name:e.name}, no = `MLS-${inv.invoiceNo}-${String(p.name || "").split(/\s+/).map(w => w[0] || "").join("").toUpperCase()}`;
+  const ln = (inv.lines || []).find(l => l.person === e.person) || {};
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(no)}</title><style>body{font:13px/1.45 Arial,sans-serif;color:#222;margin:40px}h1{font-size:20px;margin:0 0 2px}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{padding:8px 6px;border-bottom:1px solid #ddd;text-align:left}td.r,th.r{text-align:right}.muted{color:#666}.pb{page-break-before:always}img{max-width:100%}</style></head><body>
+    <div style="display:flex;justify-content:space-between"><div><h1>PHD Properties</h1><div class="muted">444 Race Street, Charleston SC 29403</div></div><div style="text-align:right"><b>Invoice ${esc(no)}</b><div class="muted">${esc(fdateS(inv.date))}</div></div></div>
+    <p style="margin-top:22px"><b>Bill to:</b> ${esc(p.name || "")}</p>
+    <table><thead><tr><th>Description</th><th>MLS member #</th><th class="r">Amount</th></tr></thead><tbody>
+      <tr><td>${esc(ln.desc || m.label(inv.period))}<div class="muted">${esc(m.name)} invoice #${esc(inv.invoiceNo)}, paid by PHD Properties</div></td><td>${esc(ln.memberId || p.mlsId || "")}</td><td class="r">${usd(e.amountC)}</td></tr>
+      <tr><td colspan="2" style="text-align:right"><b>Total due</b></td><td class="r"><b>${usd(e.amountC)}</b></td></tr></tbody></table>
+    <p class="muted" style="margin-top:18px">PHD Properties paid your MLS dues on the office account. This amount will be taken out of your next pay from PHD unless you pay it directly.</p>
+    ${img ? `<div class="pb"><p class="muted">${esc(m.name)} invoice #${esc(inv.invoiceNo)}</p><img src="${img}"></div>` : ""}</body></html>`;
+}
+function ofMlsSendSheet(iid){
+  const inv = Object.assign({_id:iid}, ofAll()[iid] || {}); if(!inv.invoiceNo) return;
+  const m = OF_MLS[inv.mls] || OF_MLS.other, conn = typeof bmConn === "function" && bmConn();
+  const es = ofEntries().filter(e => e.kind === "mls" && e.mlsInv === iid);
+  if(!es.length) return toast("No one was billed on this invoice");
+  const img = MLSP.byInv[iid] || null;
+  const st = es.map(e => { const p = ofPerson(e.person) || {name:e.name}; return {e, p, to:p.billEmail || p.email || "", on:!e.sentAt}; });
+  const body0 = (p, e) => `Hi ${String(p.name || "").split(/\s+/)[0]},
+
+PHD paid your ${m.name} dues for ${inv.period} (${usd(e.amountC)}) on the office's invoice #${inv.invoiceNo}. Your invoice is attached.
+
+This will be taken out of your next pay from PHD unless you'd rather pay it directly. Let me know if you have any questions.
+
+Thank you,`;
+  const sh = $("#sheet");
+  sh.innerHTML = `<div class="sheet-h"><h3>Email the MLS dues invoices</h3><button class="btn ghost sm" id="shClose" style="margin-left:auto">✕</button></div>
+    <div class="sheet-b">
+      ${conn ? "" : `<p class="help" style="color:var(--red)">billing@ isn't connected on this computer (Rentals → Settings → billing@). You can still save the emails once it is.</p>`}
+      ${st.map((x, i) => `<div class="of-perm" style="margin-bottom:10px">
+        <label class="switchbox"><input type="checkbox" id="msOn${i}" ${x.on ? "checked" : ""}> <b>${esc(x.p.name)}</b> · ${usd(x.e.amountC)}${x.e.sentAt ? ` <span class="muted">· emailed ${esc(fdateS(String(x.e.sentAt).slice(0, 10)))} to ${esc(x.e.sentTo || "")}</span>` : ""}</label>
+        <label class="fld"><span>Email</span><input type="email" id="msTo${i}" value="${esc(x.to)}" placeholder="their email"></label>
+        <label class="fld"><span>Subject</span><input type="text" id="msSu${i}" value="${esc(`PHD Properties – ${m.name} dues ${inv.period}`)}"></label>
+        <label class="fld"><span>Message</span><textarea id="msBo${i}" rows="7">${esc(body0(x.p, x.e))}</textarea></label>
+        <div class="se-att">${icon("file")} <a href="#" data-pdf="${i}">Invoice PDF</a><span class="muted">attached${img ? ", with the MLS's invoice" : ""}</span></div></div>`).join("")}
+    </div>
+    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Not now</button><button class="btn" id="msDraft" ${conn ? "" : "disabled"}>Save as Gmail drafts</button><button class="btn primary" id="msSend" ${conn ? "" : "disabled"}>Send from billing@</button></div>`;
+  $("#shClose").onclick = $("#shCancel").onclick = closeSheet;
+  sh.querySelectorAll("[data-pdf]").forEach(a => a.onclick = ev => { ev.preventDefault(); printDoc(ofMlsInvoiceHTML(inv, st[+a.dataset.pdf].e, img)); });
+  const go = async send => {
+    const pick = st.map((x, i) => Object.assign(x, {on:$(`#msOn${i}`).checked, to:$(`#msTo${i}`).value.trim(), su:$(`#msSu${i}`).value, bo:$(`#msBo${i}`).value})).filter(x => x.on);
+    if(!pick.length) return toast("Tick who to email");
+    const bad = pick.find(x => !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x.to)); if(bad) return toast(`Add ${bad.p.name}'s email`);
+    if(send && !confirm(`Send from billing@?\n\n${pick.map(x => `${x.p.name} · ${usd(x.e.amountC)} → ${x.to}`).join("\n")}`)) return;
+    const b = $(send ? "#msSend" : "#msDraft"); b.disabled = true; b.textContent = send ? "Sending…" : "Saving…";
+    let n = 0;
+    for(const x of pick){
+      try{ await bmCall({action:send ? "send" : "draft", to:x.to, subject:x.su, text:x.bo, html:x.bo.split(/\n{2,}/).map(par => `<p>${esc(par).replace(/\n/g, "<br>")}</p>`).join(""),
+          pdfHtml:ofMlsInvoiceHTML(inv, x.e, img), fileName:`MLS dues ${inv.period} - ${x.p.name}`});
+        snapshot(); const A = ofAll();
+        A[x.e._id] = Object.assign({}, A[x.e._id], {sentTo:x.to, sentAt:new Date().toISOString(), sentHow:send ? "sent" : "draft"});
+        const pk = "person:" + x.e.person; if(A[pk] && !A[pk].email && A[pk].billEmail !== x.to) A[pk] = Object.assign({}, A[pk], {billEmail:x.to});
+        commit(); n++;
+      }catch(err){ toast(`${x.p.name}: ${err.message}`); b.disabled = false; b.textContent = send ? "Send from billing@" : "Save as Gmail drafts"; render(); return; }
+    }
+    closeSheet(); render(); toast(send ? `${n} invoice${n === 1 ? "" : "s"} sent from billing@` : `${n} draft${n === 1 ? "" : "s"} saved in billing@'s Gmail`, true);
+  };
+  $("#msSend").onclick = () => go(true); $("#msDraft").onclick = () => go(false);
+  openPanel();
 }
 
 /* ---- People (admin) ---- */
@@ -18818,6 +19083,8 @@ function ofPersonSheet(id, seed){
       <label class="fld"><span>Pay them from</span><select id="opPf"><option value="">The pay run's account</option>${ofPfOptions(p.payFromId, "", true)}</select>${OF.pf ? "" : `<span class="help">Loading the accounts…</span>`}</label>
       <label class="fld"><span>Year-end tax form</span><select id="opTx"><option value="">1099-NEC — contractor or agent, nothing withheld</option><option value="w2" ${p.taxForm === "w2" ? "selected" : ""}>W-2 — employee on payroll with withholding (no 1099)</option></select></label>
       <label class="fld"><span>When they owe PHD money</span><select id="opOw"><option value="">Take it out of their pay</option><option value="extras" ${p.owedFrom === "extras" ? "selected" : ""}>Work it off — take it only from extra work (lock changes, cleanings…); regular pay is paid in full</option></select></label>
+      <div class="f2"><label class="fld"><span>MLS member #</span><input type="text" id="opMn" value="${esc(p.mlsId || "")}" placeholder="e.g. 40474"></label>
+        <label class="fld"><span>MLS dues</span><select id="opMc"><option value="">Billed back to them</option><option value="1" ${p.mlsCovered ? "selected" : ""}>PHD covers them (not billed)</option></select></label></div>
       <label class="fld"><span>Notes</span><textarea id="opNo" rows="2">${esc(p.notes || "")}</textarea></label>
       <label class="switchbox"><input type="checkbox" id="opA" ${p.active !== false ? "checked" : ""}> Active</label>
       ${(() => { const em = String(p.email || "").toLowerCase(), st = (OF.staff || []).find(x => x.email === em), cloud = typeof Cloud !== "undefined" && Cloud.ready;
@@ -18837,7 +19104,7 @@ function ofPersonSheet(id, seed){
     const email = $("#opE").value.trim().toLowerCase(); if(email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast("That email doesn't look right");
     const b = $("#opB").value, amt = +$("#opAmt").value || 0;
     const next = Object.assign({}, cur || {}, {type:"person", name, email, role:$("#opR").value, commissionPct:+$("#opC").value || 0, notes:$("#opNo").value.trim(), active:$("#opA").checked,
-      pay:{basis:b, period:$("#opPer").value, amount:b === "salary" ? amt : 0, rate:b === "hourly" ? amt : 0}, owedFrom:$("#opOw").value || "", taxForm:$("#opTx").value || "", payFromId:$("#opPf") ? $("#opPf").value || "" : (cur || {}).payFromId || ""});
+      pay:{basis:b, period:$("#opPer").value, amount:b === "salary" ? amt : 0, rate:b === "hourly" ? amt : 0}, owedFrom:$("#opOw").value || "", mlsId:$("#opMn").value.trim(), mlsCovered:$("#opMc").value === "1", taxForm:$("#opTx").value || "", payFromId:$("#opPf") ? $("#opPf").value || "" : (cur || {}).payFromId || ""});
     delete next._id; delete next.id;
     const pid = id || (name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "p") + "-" + uid().slice(0, 4);
     ofPut("person:" + pid, next);
