@@ -21525,6 +21525,9 @@ function pgPayouts(){
   $("#pgCrumb").textContent = "Property management · Money"; $("#pgTitle").textContent = "Owner payouts";
   $("#pgSub").textContent = `${monthLabel(m)} · due the ${pmSettings().payoutDay || 15}th · ${ready.length} ready${notRev.length + noPay.length ? ` · ${notRev.length + noPay.length} not ready` : ""}${held.length ? ` · ${held.length} held` : ""}${done.length ? ` · ${done.length} paid or scheduled` : ""}`;
   const due15 = `${m}-${String(pmSettings().payoutDay || 15).padStart(2, "0")}`, minDate = poBusinessDays(today, 1);
+  // "On a date" only holds while the date picked is still ahead: once it has passed, sending goes as soon as possible again.
+  // It used to stay on "On a date" and quietly pick the next possible day, so late payouts were scheduled for Dec 20 (Dec 18).
+  if(S.ui.poWhen === "date" && !(S.ui.poDate && S.ui.poDate >= minDate)){ S.ui.poWhen = "asap"; S.ui.poDate = ""; persistUi(); }
   const when = S.ui.poWhen || "asap", date = S.ui.poDate && S.ui.poDate >= minDate ? S.ui.poDate : (due15 >= minDate ? due15 : minDate);
   const accts = plan.payFrom || [], a = S.acct || {}, acct = accts.find(x => x.id === (S.ui.poFrom || a.ownerPayFrom || a.nickelPayFrom)) || accts.find(x => x.isDefault) || accts[0];
 
@@ -21544,7 +21547,7 @@ function pgPayouts(){
   v.appendChild(top);
   const rt = top.querySelector("#poRetry"); if(rt) rt.onclick = async e => { e.preventDefault(); await poLoadPlan(ownerIds, true); render(); };
   top.querySelector("#poM").onchange = e => { S.ui.poMonth = e.target.value; S.ui.poSel = {}; persistUi(); render(); };
-  top.querySelectorAll("[data-w]").forEach(b => b.onclick = () => { S.ui.poWhen = b.dataset.w; if(b.dataset.w === "date" && !S.ui.poDate) S.ui.poDate = date; persistUi(); render(); });
+  top.querySelectorAll("[data-w]").forEach(b => b.onclick = () => { S.ui.poWhen = b.dataset.w; if(b.dataset.w === "date") S.ui.poDate = date; persistUi(); render(); });
   const di = top.querySelector("#poD"); if(di) di.onchange = () => { S.ui.poDate = di.value; persistUi(); render(); };
   top.querySelector("#poF").onchange = e => { S.ui.poFrom = e.target.value; snapshot(); S.acct = Object.assign({}, S.acct || {}, {ownerPayFrom:e.target.value}); commit(); };
 
