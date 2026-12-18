@@ -893,6 +893,19 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
       const hist = async (pre: string) => (await readAll("search_invoices", { query: pre }, 3)).filter((x) => S(x.name).toUpperCase().startsWith(pre + "-") && x.customerId);
       let rows = await hist(prefix); const other = rows.length ? [] : await hist(`${comm ? "MLS" : "CMLS"}-${last}`);
       const n = rows.map((x) => Number(S(x.name).slice(prefix.length + 1))).filter((x) => Number.isFinite(x));
+      // already invoiced? the same quarter ("3rd Qtr") at the same amount, dated within a few months of the MLS invoice
+      const q = (S(inv.period).match(/\b[1-4](st|nd|rd|th)\s+Qtr/i) || [""])[0].toLowerCase().replace(/\s+/g, " ");
+      const near = (d: string, days: number) => { const t = Date.parse(S(d).slice(0, 10) + "T12:00:00Z"), b = Date.parse(S(inv.date || today()) + "T12:00:00Z"); return isFinite(t) && t >= b - 45 * 864e5 && t <= b + days * 864e5; };
+      // with the invoice's own text: the same quarter, up to 5 months on; without it (search rows may not carry it): the
+      // same amount within ~2½ months of the MLS invoice, which is before the next quarter's dues are billed
+      const dup = rows.find((x) => { if (S(x.status).toUpperCase() === "CANCELED" || cAmt(x) !== amt) return false;
+        const txt = S(x.memo || x.description || x.customerMessage || x.message || "").toLowerCase().replace(/\s+/g, " "), d = S(x.invoiceDate || x.issuedDate || x.createdAt);
+        return txt && q ? txt.includes(q) && near(d, 150) : near(d, 75); }) || null;
+      if (dup) {
+        const dn = S(dup.name), did = S(dup.id || dup.invoiceId);
+        if (body.linkDup) { nk = { invoiceId: did, number: dn, url: S(dup.url), customerId: S(dup.customerId), linked: true, at: new Date().toISOString(), by }; if (dup.paidStatus || dup.status) nk.status = S(dup.paidStatus || dup.status); await saveNk(nk); return { ok: true, ...nk }; }
+        return { ok: false, dup: { number: dn, invoiceId: did }, error: `${name} was already invoiced for the ${S(inv.period)} as ${dn}. Nothing was created.` };
+      }
       const number = `${prefix}-${String((n.length ? Math.max(...n) : 0) + 1).padStart(3, "0")}`.slice(0, 21);
       if (rows.some((x) => S(x.name).toUpperCase() === number)) throw new Error(`${number} already exists in Nickel`);
       const pool = (rows.length ? rows : other).filter((x) => S(x.status).toUpperCase() !== "CANCELED");

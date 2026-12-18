@@ -18992,7 +18992,7 @@ function ofMlsSendSheet(iid){
       <p class="help" style="margin-top:0">Each agent gets their own Nickel invoice, numbered after their last one (${esc(pre(L[0]))}-###), in QuickBooks with the ${inv.mls === "scc" ? "Commercial MLS Fees" : "MLS Fees Reimbursement"} product, tagged MLS Dues, due in 7 days. Nickel emails it with the pay link.</p>
       ${st.map((x, i) => `<div class="of-perm" style="margin-bottom:10px">
         <label class="switchbox"><input type="checkbox" id="msOn${i}" ${x.on ? "checked" : ""}> <b>${esc(x.p.name)}</b> · ${usd(x.l.amountC)}</label>
-        <div class="item-s" style="margin:2px 0 6px">${x.nk.invoiceId ? `In Nickel as <b>${esc(x.nk.number)}</b>${x.nk.qb ? " · in QuickBooks" : x.nk.qbWhy ? ` · not in QuickBooks (${esc(x.nk.qbWhy)})` : ""}${x.nk.sentAt ? ` · emailed ${esc(fdateS(String(x.nk.sentAt).slice(0, 10)))} to ${esc(x.nk.sentTo)}` : ""}${x.nk.url ? ` · <a href="${esc(x.nk.url)}" target="_blank" rel="noopener">pay link</a>` : ""}` : "Not in Nickel yet"}</div>
+        <div class="item-s" style="margin:2px 0 6px">${x.nk.invoiceId ? `${x.nk.linked ? "Already invoiced as" : "In Nickel as"} <b>${esc(x.nk.number)}</b>${x.nk.qb ? " · in QuickBooks" : x.nk.qbWhy ? ` · not in QuickBooks (${esc(x.nk.qbWhy)})` : ""}${x.nk.sentAt ? ` · emailed ${esc(fdateS(String(x.nk.sentAt).slice(0, 10)))} to ${esc(x.nk.sentTo)}` : ""}${x.nk.url ? ` · <a href="${esc(x.nk.url)}" target="_blank" rel="noopener">pay link</a>` : ""}` : "Not in Nickel yet"}</div>
         <label class="fld"><span>Email</span><input type="email" id="msTo${i}" value="${esc(x.to)}" placeholder="their email"></label></div>`).join("")}
     </div>
     <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Close</button><button class="btn" id="msMake">Create in Nickel only</button><button class="btn primary" id="msSend">Create and email from Nickel</button></div>`;
@@ -19008,6 +19008,10 @@ function ofMlsSendSheet(iid){
       if(x.to && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x.to)){ const k = "person:" + x.l.person, A = ofAll(); if(A[k] && !A[k].email && A[k].billEmail !== x.to){ snapshot(); A[k] = Object.assign({}, A[k], {billEmail:x.to}); commit(); } }
       let r; try{ r = await nkRun("mls.invoice", {invId:iid, person:x.l.person, send, emails:[x.to], email:x.to}, `${x.p.name} · ${m.name} dues ${inv.period} · ${usd(x.l.amountC)}`); }
       catch(e){ toast(`${x.p.name}: ${e.message || e}`); break; }
+      if(r && r.dup && !r.ok){
+        if(confirm(`${r.error}\n\nLink ${x.p.name}'s line to ${r.dup.number} instead? Nothing changes in Nickel.`)){ try{ r = await nkRun("mls.invoice", {invId:iid, person:x.l.person, linkDup:true}, `${x.p.name} · link ${r.dup.number}`); }catch(e){ toast(e.message || e); break; } }
+        else continue;
+      }
       if(!r || !(r.ok || r.already)) break;
       n++;
     }
