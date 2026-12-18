@@ -705,7 +705,9 @@ function ledgerAlloc(body: Obj, accounts: Record<string, string>, from: string) 
     // security deposit takes that money back off the rent side, so it has to be counted
     if (type === "return") continue;                       // the returned payment itself is already left out
     if (type !== "charge" && type !== "lateFee" && !(N(e.amount) > 0)) continue;
-    const kind = type !== "charge" && type !== "lateFee" ? "xfer"
+    // only a move into the security deposit counts as deposit money ("xfer"); money paid back to the tenant (12 Bee #D's
+    // "September Double Pay" refund, Sep 26) is still owed by the tenant but isn't a deposit — it was flagged as a $20 one
+    const kind = type !== "charge" && type !== "lateFee" ? (/security\s*deposit|8191|pet\s*deposit/i.test(acct + " " + S(e.description)) ? "xfer" : "refund")
       : type === "lateFee" || /late/i.test(acct) ? "late"
       : B(e.companyCharge) ? (/filter|hvac|applic|resident benefit/i.test(acct + " " + S(e.description)) ? "fees" : "phd")
       : (S(((e.chartOfAccountIds as unknown[]) || [])[0]) === "410000" || /^rent/i.test(acct) ? "rent" : "other");
