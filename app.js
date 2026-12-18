@@ -21715,7 +21715,11 @@ function poZeroData(m){
   // owners whose charges ran past their rent (vacant rentals, big repairs): their repairs and fees stay on the property
   // until the rent covers them — that part isn't moved to operating now (the rest of the owners' money would pay it)
   const owesBack = [];
-  pmLiveProps().forEach(p => { const r = pmRow(m, p.id); if(!r || r.deleted || r.detailOnly) return; const c = pmCalc(r, p); if(c.payoutC < 0) owesBack.push({p, c:-c.payoutC}); });
+  // only this month's own charges: a balance carried in from last month was held back then (it's not in this month's
+  // income or repairs), so counting it again held $1,582.63 back twice in December
+  pmLiveProps().forEach(p => { const r = pmRow(m, p.id); if(!r || r.deleted || r.detailOnly) return; const c = pmCalc(r, p); if(c.payoutC >= 0) return;
+    const cinC = -(r.adjustments || []).filter(a => a.carryIn).reduce((a, x) => a + cents(x.amount), 0), own = -c.payoutC - Math.max(0, cinC);
+    if(own > 0) owesBack.push({p, c:own, carriedC:Math.max(0, cinC)}); });
   const owesBackC = owesBack.reduce((a, x) => a + x.c, 0);
   const incomeKeptC = Math.min(incomeC, owesBackC), incomeNetC = incomeC - incomeKeptC;
   // money MagicDoor counts as rent that isn't in Rental Income, and deposits that are, over this month and last
