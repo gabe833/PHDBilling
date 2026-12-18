@@ -873,6 +873,81 @@ async function act(op: string, body: Obj, by: string, runId: string, auto = fals
     return { ok: true, nickelId: iid };
   }
 
+  /* ---- MLS dues (Office → MLS dues): one Nickel invoice per agent, numbered like the office does it (MLS-GASKILL-007,
+     CMLS-GASKILL-006), to the customer their earlier MLS invoices went to, in QuickBooks with the MLS product, tagged
+     "MLS Dues", and emailed from Nickel as a payment request. The amount always comes from the saved invoice record. */
+  if (op === "mls.invoice") {
+    if (!(await isOfficeAdmin(by))) throw new Error("Only an office admin can bill MLS dues");
+    const iid = S(body.invId), pid = S(body.person);
+    const inv = await docData("hr", iid); if (!inv || inv.type !== "mlsinv") throw new Error("MLS invoice not found");
+    const line = ((inv.lines || []) as Obj[]).find((l) => l.person === pid && l.how === "bill"); if (!line) throw new Error("That person isn't billed on this invoice");
+    const amt = Number(line.amountC) || 0; if (!(amt > 0)) throw new Error("No amount on this line");
+    const person = (await docData("hr", "person:" + pid)) || {};
+    const name = S(person.name || line.name).trim(), last = (name.split(/\s+/).pop() || "").toUpperCase().replace(/[^A-Z]/g, "");
+    if (!last) throw new Error("No name on this line");
+    const comm = inv.mls === "scc", prefix = `${comm ? "CMLS" : "MLS"}-${last}`;
+    const saveNk = (patch: Obj) => updateDoc("hr", iid, (d) => { const l = ((d.lines || []) as Obj[]).find((x) => x.person === pid && x.how === "bill"); if (!l) return false; l.nickel = { ...(l.nickel || {}), ...patch }; });
+    let nk: Obj = { ...(line.nickel || {}) };
+    if (!nk.invoiceId) {
+      // the agent's earlier MLS invoices: who they went to and the last number used
+      const hist = async (pre: string) => (await readAll("search_invoices", { query: pre }, 3)).filter((x) => S(x.name).toUpperCase().startsWith(pre + "-") && x.customerId);
+      let rows = await hist(prefix); const other = rows.length ? [] : await hist(`${comm ? "MLS" : "CMLS"}-${last}`);
+      const n = rows.map((x) => Number(S(x.name).slice(prefix.length + 1))).filter((x) => Number.isFinite(x));
+      const number = `${prefix}-${String((n.length ? Math.max(...n) : 0) + 1).padStart(3, "0")}`.slice(0, 21);
+      if (rows.some((x) => S(x.name).toUpperCase() === number)) throw new Error(`${number} already exists in Nickel`);
+      const pool = (rows.length ? rows : other).filter((x) => S(x.status).toUpperCase() !== "CANCELED");
+      const cnt: Obj = {}; pool.forEach((x) => { cnt[x.customerId] = (cnt[x.customerId] || 0) + 1; });
+      const top = pool.slice().sort((a, b) => cnt[b.customerId] - cnt[a.customerId] || S(b.createdAt).localeCompare(S(a.createdAt)))[0];
+      const ncs = ((map.nickelCustomers || []) as Obj[]);
+      let cust: Obj = top ? { id: S(top.customerId), synced: !!top.quickBooksSynced || !!ncs.find((x) => x.id === top.customerId && x.synced) } : {};
+      const qb = await qbStatus();
+      if (!cust.id) {
+        const em = S(body.email || person.billEmail || person.email).trim().toLowerCase();
+        const all = await readAll("search_customers", { query: name }, 2);
+        const hit = all.find((x) => em && (x.emails || []).some((e: string) => S(e).toLowerCase() === em)) || all.find((x) => S(x.name).toLowerCase().replace(/\s+customer$/, "").trim() === name.toLowerCase());
+        if (hit) cust = { id: S(hit.id), synced: !!hit.quickBooksSynced };
+        else {
+          if (!isEmail(em)) throw new Error(`${name} isn't a customer in Nickel yet — add their email and try again`);
+          const a: Obj = { name, emails: [em] }; if (qb.connected) a.syncToQbo = true;
+          const c = await tool("create_customer", a, ask(`Add ${name} to Nickel as a customer`)); if (!c.ok) return refused(c, "Adding the customer");
+          cust = { id: newId(c.data, "customerId"), synced: !!a.syncToQbo };
+        }
+      }
+      const mlsName = comm ? "Commercial MLS Fees" : "MLS Fees", memo = `${S(inv.period)} ${mlsName}`.trim();
+      const due = new Date(Date.now() + 7 * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const args: Obj = { customerId: cust.id, invoiceNumber: number, amountInCents: amt, memo, invoiceDate: today(), dueDate: due };
+      let qbWhy = "";
+      if (!qb.connected) qbWhy = "Nickel isn't connected to QuickBooks";
+      else if (!cust.synced) qbWhy = "this customer isn't linked to QuickBooks in Nickel";
+      else {
+        const items = ((await qbLists()).revenueItems || []) as Obj[];
+        const it = items.find((x) => (comm ? /commercial mls/i : /mls fees reimbursement/i).test(S(x.name))) || (comm ? null : items.find((x) => /^mls/i.test(S(x.name)) && !/commercial/i.test(S(x.name))));
+        if (!it) qbWhy = `no "${comm ? "Commercial MLS Fees" : "MLS Fees Reimbursement"}" product in QuickBooks`;
+        else args.lines = { items: [{ id: it.id, quantity: 1, rate: amt / 100, amountCents: amt, description: memo.slice(0, 300) }] };
+      }
+      const r = await tool("create_invoice", args, ask(`Create ${number} for ${name} (${money(amt)}) in Nickel${args.lines ? " and QuickBooks" : ""}`));
+      if (!r.ok) return refused(r, "Creating the invoice");
+      const id = newId(r.data, "invoiceId", "paymentLinkId"); if (!id) throw new Error("Nickel created the invoice but didn't say its id. Find it in Nickel.");
+      let url = S(r.data && r.data.url); if (!url) { try { url = S((await read("get_invoice", { invoiceId: id }) || {}).url); } catch (_) { /* shown as missing */ } }
+      nk = { invoiceId: id, number, url, customerId: cust.id, qb: !!args.lines, qbWhy, at: new Date().toISOString(), by };
+      await saveNk(nk);
+      // the "MLS Dues" tag, when the office has one (best effort — the invoice stands either way)
+      try {
+        const tl = await read("list_tags", {}), tags = (Array.isArray(tl) ? tl : (tl && (tl.tags || tl.items || tl.data)) || []) as Obj[];
+        const tg = tags.find((x) => /^mls dues$/i.test(S(x.name || x.label)));
+        if (tg) { const t = await tool("set_tag", { tagId: S(tg.id || tg.tagId), recordIds: [id], on: true }, ask(`Tag ${number} "MLS Dues"`)); if (t.ok) { nk.tagged = true; await saveNk({ tagged: true }); } }
+      } catch (_) { /* untagged */ }
+    }
+    if (body.send) {
+      const to = ((body.emails || []) as unknown[]).map((e) => S(e).trim()).filter(isEmail).slice(0, 5); if (!to.length) throw new Error(`Add ${name}'s email`);
+      const r = await tool("send_invoice", { invoiceId: nk.invoiceId, recipients: to.map((e) => ({ email: e, name })) }, ask(`Email ${nk.number} to ${name}`));
+      if (!r.ok) return refused(r, "Sending the invoice");
+      nk.sentTo = to.join(", "); nk.sentAt = new Date().toISOString();
+      await saveNk({ sentTo: nk.sentTo, sentAt: nk.sentAt });
+    }
+    return { ok: true, ...nk };
+  }
+
   if (op === "invoice.send") {
     const id = S(body.invoiceId), inv = await docData("pm_invoice", id); if (!inv || !(inv.nickel && inv.nickel.invoiceId)) throw new Error("Create the invoice in Nickel first");
     const o = (await ownersList()).find((x) => x.id === inv.ownerId);
