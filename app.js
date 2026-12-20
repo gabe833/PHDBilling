@@ -1207,7 +1207,8 @@ function invMergeBar(p, unit, invs){
   const bar = elm("div", "card inv-mbar");
   bar.innerHTML = `<div class="inv-mbar-t"><b>Combine invoices</b><span class="muted">Tick the invoices to send as one. They have to be next to each other and not sent yet.</span></div>
     <div class="inv-mbar-r">${c && !c.err ? `<span>Invoices ${c.a}–${c.b} → <b>one invoice of ${usd(c.totalC)}</b></span>` : c && c.err && nos.length >= 2 ? `<span style="color:var(--red)">${esc(c.err)}</span>` : `<span class="muted">${nos.length ? "Pick one more" : "Nothing picked"}</span>`}
-      <button class="btn primary sm" id="invMgo" ${c && !c.err ? "" : "disabled"}>Combine</button></div>`;
+      <button class="btn ghost sm" id="invMx">Cancel</button><button class="btn primary sm" id="invMgo" ${c && !c.err ? "" : "disabled"}>Combine</button></div>`;
+  bar.querySelector("#invMx").onclick = () => { INVM.on = false; render(); };
   const go = bar.querySelector("#invMgo");
   if(go) go.onclick = () => {
     const r = invMergeCheck(p, unit, [...INVM.nos]); if(r.err) return toast(r.err);
@@ -16295,7 +16296,7 @@ function polMore(){
   box._pol = true;
   try{
     const old = box.querySelector(":scope > .more-wrap");
-    if(old){ old.querySelectorAll(".more-menu > *").forEach(x => { x.classList.remove("mi"); box.insertBefore(x, old); }); old.remove(); }
+    if(old){ const om = old._mm || old.querySelector(".more-menu"); if(om){ [...om.children].forEach(x => { x.classList.remove("mi"); box.insertBefore(x, old); }); if(om.parentNode === document.body) om.remove(); } old.remove(); }
     const narrow = window.innerWidth < 760;
     // arrows (‹ ›) and Undo stay where they are
     const sec = [...box.children].filter(x => x.matches(".btn, a.btn") && !x.classList.contains("primary") && !x.hidden && x.style.display !== "none" && x.textContent.trim().length > 1 && !/^undo$/i.test(x.textContent.trim()));
@@ -16312,30 +16313,35 @@ function polMore(){
     box.insertBefore(wrap, primary || null);
     // still too wide for one line? fold the next button in, until it fits
     while(keep.length && polWrapped()){ const x = keep.shift(); x.classList.add("mi"); x.setAttribute("role", "menuitem"); mm.insertBefore(x, mm.firstChild); }
-    const close = () => { wrap.classList.remove("on"); mb.setAttribute("aria-expanded", "false"); };
+    /* the open menu goes to <body>: inside the header it was clipped on iPhones (the header is blurred and its button row
+       scrolls sideways on a phone, so Safari cut the menu off the moment the page moved — Dec 2026 screen recording) */
+    wrap._mm = mm; mm._wrap = wrap;
+    const close = () => { wrap.classList.remove("on"); mb.setAttribute("aria-expanded", "false"); mm.classList.remove("open"); if(mm.parentNode !== wrap) wrap.appendChild(mm); };
+    wrap._close = close;
     // fixed to the screen, so a scrolling header row on phones can't clip it; placed again while the page moves under it
     wrap._place = () => { const r = mb.getBoundingClientRect(), w = mm.offsetWidth, h = mm.offsetHeight;
       mm.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + "px";
       mm.style.top = (r.bottom + h + 12 > window.innerHeight && r.top - h - 6 > 8 ? r.top - h - 6 : r.bottom + 6) + "px"; };
     mb.onclick = e => {
       e.stopPropagation(); const on = !wrap.classList.contains("on");
-      document.querySelectorAll(".more-wrap.on").forEach(w => w.classList.remove("on"));
-      wrap.classList.toggle("on", on); mb.setAttribute("aria-expanded", String(on));
-      if(on){ wrap._openAt = Date.now(); wrap._openY = window.scrollY; wrap._place(); }
+      moreCloseAll();
+      if(on){ wrap.classList.add("on"); mb.setAttribute("aria-expanded", "true"); document.body.appendChild(mm); mm.classList.add("open");
+        wrap._openAt = Date.now(); wrap._openY = window.scrollY; wrap._place(); }
     };
     mm.addEventListener("click", () => setTimeout(close, 0));
   } finally { box._pol = false; if(typeof polMO !== "undefined" && polMO) polMO.takeRecords(); }   // our own moves aren't news
 }
 let polMO = null;
-document.addEventListener("click", e => { if(!e.target.closest || !e.target.closest(".more-wrap")) document.querySelectorAll(".more-wrap.on").forEach(w => { w.classList.remove("on"); const b = w.querySelector(".more-btn"); if(b) b.setAttribute("aria-expanded", "false"); }); });
-document.addEventListener("keydown", e => { if(e.key === "Escape") document.querySelectorAll(".more-wrap.on").forEach(w => w.classList.remove("on")); });
+function moreCloseAll(){ document.querySelectorAll(".more-wrap.on").forEach(w => { if(w._close) w._close(); else w.classList.remove("on"); }); document.querySelectorAll("body > .more-menu.open").forEach(m => { if(!document.querySelector(".more-wrap.on")) m.remove(); }); }
+document.addEventListener("click", e => { if(!e.target.closest || !e.target.closest(".more-wrap, .more-menu")) moreCloseAll(); });
+document.addEventListener("keydown", e => { if(e.key === "Escape") moreCloseAll(); });
 // a real scroll closes it — not the few pixels iPhone Safari scrolls when its toolbar settles after a tap (Dec 2026: More
 // opened and vanished on a phone)
 window.addEventListener("scroll", () => document.querySelectorAll(".more-wrap.on").forEach(w => {
   if(Date.now() - (w._openAt || 0) < 600 || Math.abs(window.scrollY - (w._openY || 0)) < 48){ if(w._place) w._place(); return; }
-  w.classList.remove("on"); const b = w.querySelector(".more-btn"); if(b) b.setAttribute("aria-expanded", "false"); }), {passive:true});
+  if(w._close) w._close(); else w.classList.remove("on"); }), {passive:true});
 { let q = 0; const soon = () => { if(q) return; q = requestAnimationFrame(() => { q = 0; polMore(); }); };
-  const pa = $("#pgActions"); if(pa){ polMO = new MutationObserver(() => { if(!pa._pol) soon(); }); polMO.observe(pa, {childList:true}); }
+  const pa = $("#pgActions"); if(pa){ polMO = new MutationObserver(() => { document.querySelectorAll("body > .more-menu").forEach(m => { if(!m._wrap || !m._wrap.isConnected) m.remove(); }); if(!pa._pol) soon(); }); polMO.observe(pa, {childList:true}); }
   let lw = window.innerWidth; window.addEventListener("resize", () => { if((lw < 760) !== (window.innerWidth < 760)){ lw = window.innerWidth; soon(); } }); }
 
 // the header's buttons dropped below the title instead of sitting beside it

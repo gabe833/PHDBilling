@@ -1606,8 +1606,9 @@ label .hq{vertical-align:-4px}
 .more-btn{gap:4px}
 .more-btn .ic{width:13px;height:13px;opacity:.7;transition:transform .15s var(--ease)}
 .more-wrap.on .more-btn .ic{transform:rotate(180deg)}
+.more-menu.open{z-index:80}
 .more-menu{display:none;position:fixed;min-width:210px;padding:5px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--sh-lift);z-index:60;flex-direction:column;gap:1px}
-.more-wrap.on .more-menu{display:flex;animation:pop .14s var(--ease)}
+.more-wrap.on .more-menu,.more-menu.open{display:flex;animation:pop .14s var(--ease)}
 .more-menu .btn.mi{justify-content:flex-start;width:100%;background:none;border:0;box-shadow:none;padding:7px 10px;font-size:13px;color:var(--ink);border-radius:7px;text-align:left;white-space:nowrap}
 .more-menu .btn.mi:hover{background:var(--sunken)}
 .more-menu .btn.mi:disabled{opacity:.45}
