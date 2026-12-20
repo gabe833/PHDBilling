@@ -3170,3 +3170,11 @@ html:has(.sheet.on), html:has(.sheet.on) body{overflow:hidden}
 }
 
 .inv-amt small{white-space:nowrap}
+
+/* Email owner: "Send later" sits in the bottom bar beside Schedule, always in view */
+.sheet-f.bm-foot{display:flex;flex-direction:column;align-items:stretch;gap:10px}
+.bm-later{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--line-2);font-size:13px;color:var(--ink-2)}
+.bm-later .ic{width:15px;height:15px;color:var(--muted)}
+.bm-later input{height:34px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--panel);font:inherit;color:var(--ink);min-width:0;flex:1 1 190px;max-width:240px}
+.bm-now{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+@media (max-width:760px){ .bm-later input{max-width:none} .bm-later .btn{flex:1 1 auto} .bm-now .btn{flex:1 1 auto} }

@@ -11535,12 +11535,13 @@ function pjEmailSheet(p, unit, inv){
       <div class="bm-prev-h"><b>Preview</b><span class="muted">what ${esc(f.first === "there" ? "the owner" : f.first)} will see</span></div>
       <div class="bm-prev" id="bmPrev"></div>
       <label class="ps-chk"><input type="checkbox" id="bmPdf"> Attach the invoice PDF</label>
-      <label class="fld" style="margin-top:10px;max-width:280px"><span>Send later <span class="muted" style="font-weight:400">· for Schedule</span></span><input type="datetime-local" id="bmAt" value="${esc(bmDefaultAt())}" min="${esc(bmLocal(new Date(Date.now() + 5 * 60000)))}"></label>
       <label class="ps-chk"><input type="checkbox" id="bmTpl"> Use this subject and message for future ${remind ? "reminders" : "invoice emails"}</label>
       <label class="fld" style="margin-top:10px"><span>Always CC on every invoice email <span class="muted" style="font-weight:400">· for the whole office, on top of each owner's own CC</span></span><input type="text" id="bmAlwaysCc" value="${esc((S.billMail || {}).alwaysCc || "")}" placeholder="e.g. gabe@phdproperties.realestate"></label>
       ${c ? `<p class="help">Sent from ${esc(c.mailbox || "billing@")} as “${esc(c.fromName || "PHD Billing")}”${sig ? ", with billing@'s Gmail signature" : ". No Gmail signature was found — add the Gmail API service in the script to include it"}. <a href="#" id="bmDisc">Change connection</a></p>` : ""}
     </div>
-    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn" id="bmDraft" ${c ? "" : "disabled"}>Save as Gmail draft</button><button class="btn" id="bmSched" ${c ? "" : "disabled"}>${icon("clock")} Schedule</button><button class="btn primary" id="bmSend" ${c ? "" : "disabled"}>Send from billing@</button></div>`;
+    <div class="sheet-f bm-foot">
+      <div class="bm-later">${icon("clock")}<span>Send later</span><input type="datetime-local" id="bmAt" value="${esc(bmDefaultAt())}" min="${esc(bmLocal(new Date(Date.now() + 5 * 60000)))}" aria-label="When to send it"><button class="btn" id="bmSched" ${c ? "" : "disabled"}>Schedule</button></div>
+      <div class="bm-now"><button class="btn" id="shCancel">Cancel</button><button class="btn" id="bmDraft" ${c ? "" : "disabled"}>Save as Gmail draft</button><button class="btn primary" id="bmSend" ${c ? "" : "disabled"}>Send from billing@</button></div></div>`;
   $("#shClose").onclick = $("#shCancel").onclick = closeSheet; openPanel();
   const body = $("#bmBody"), sub = $("#bmSub"), prev = $("#bmPrev");
   const us = $("#bmUnsched"); if(us) us.onclick = async () => {
@@ -11600,7 +11601,7 @@ function pjEmailSheet(p, unit, inv){
       if(r.sent && !g.dateSent) g.dateSent = todayISO();
       commit(); closeSheet();
       toast(r.scheduled ? `Scheduled for ${bmWhen(r.sendAt || sendAt)} — to ${to.join(", ")}` : r.sent ? `Emailed to ${to.join(", ")} from ${r.from || "billing@"}` : `Draft saved in ${r.from || "billing@"}'s Gmail`); render();
-    }catch(e){ toast(e.message); btn.disabled = false; btn.innerHTML = later ? `${icon("clock")} Schedule` : send ? "Send from billing@" : "Save as Gmail draft"; }
+    }catch(e){ toast(e.message); btn.disabled = false; btn.innerHTML = later ? "Schedule" : send ? "Send from billing@" : "Save as Gmail draft"; }
   };
   $("#bmSend").onclick = () => go(true);
   $("#bmDraft").onclick = () => go(false);
