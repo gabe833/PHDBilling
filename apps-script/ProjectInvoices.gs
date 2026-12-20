@@ -18,7 +18,14 @@
         Copy the web app URL.
      5. In the console: open a project invoice → Email owner → paste the URL and key.
    If the key is ever exposed, run rotateConsoleKey() and paste the new key.
+
+   Scheduled emails (version 2): "Schedule" in the console saves the email as a
+   billing@ draft right away and remembers when to send it; a timer that runs every
+   5 minutes sends each one once its time has come. After updating this file, run
+   setup() once more (it asks to allow the timer), then Deploy → Manage deployments →
+   Edit → New version.
    ===================================================================== */
+const SCRIPT_VERSION = 2;
 const CFG = {
   FROM_NAME: 'PHD Billing',                   // the name owners see next to billing@'s address
   LABEL: 'Console/Project Invoices',         // every email sent or drafted from the console gets this label
@@ -31,6 +38,7 @@ function setup(){
   if(!props.getProperty('KEY')) props.setProperty('KEY', newKey_());
   GmailApp.getDrafts();                      // asks for Gmail access now, not on the first email
   label_();
+  timer_();
   Logger.log('Emails will be sent from: ' + Session.getEffectiveUser().getEmail());
   Logger.log('Gmail signature found: ' + (signature_() ? 'yes' : 'no (add the Gmail API service to include it)'));
   Logger.log('Console key (paste into the console): ' + props.getProperty('KEY'));
@@ -43,7 +51,7 @@ function newKey_(){ return Utilities.getUuid().replace(/-/g, '') + Utilities.get
 function doGet(e){
   const p = (e && e.parameter) || {};
   if(!keyOk_(p.token)) return json_({ok:false, error:'unauthorized'});
-  if(p.action === 'ping') return json_({ok:true, mailbox:Session.getEffectiveUser().getEmail(), fromName:CFG.FROM_NAME, signature:signature_()});
+  if(p.action === 'ping') return json_({ok:true, version:SCRIPT_VERSION, mailbox:Session.getEffectiveUser().getEmail(), fromName:CFG.FROM_NAME, signature:signature_()});
   return json_({ok:false, error:'unknown action'});
 }
 function doPost(e){
@@ -53,6 +61,9 @@ function doPost(e){
   try{
     if(b.action === 'send' || b.action === 'draft') return json_(mail_(b, b.action === 'send'));
     if(b.action === 'status') return json_({ok:true, results:status_(b.items)});
+    if(b.action === 'schedule') return json_(schedule_(b));
+    if(b.action === 'unschedule') return json_(unschedule_(b.id));
+    if(b.action === 'scheduled') return json_({ok:true, items:queue_()});
   }catch(err){ return json_({ok:false, error:String(err.message || err).slice(0, 300)}); }
   return json_({ok:false, error:'unknown action'});
 }
@@ -97,6 +108,54 @@ function status_(items){
       return {id:it.id, state:ms.length ? 'draft' : 'deleted'};
     }catch(err){ return {id:it.id, state:'unknown'}; }
   });
+}
+
+/* ---------- scheduled emails ----------
+   The email is made as a draft now (so the attachment and wording are fixed and it can be seen in Gmail's Drafts),
+   and the queue keeps {id, draftId, threadId, at, to, subject}. sendScheduled() — run by a 5-minute timer — sends
+   the drafts whose time has come. Deleting the draft in Gmail cancels it. */
+function schedule_(b){
+  const at = new Date(String(b.sendAt || ''));
+  if(isNaN(at.getTime())) throw new Error('Pick when to send it');
+  if(at.getTime() < Date.now() + 60 * 1000) throw new Error('Pick a time in the future');
+  if(at.getTime() > Date.now() + 90 * 864e5) throw new Error('Pick a time within the next 90 days');
+  const d = mail_(b, false);
+  const job = {id:Utilities.getUuid().slice(0, 12), draftId:d.draftId, threadId:d.threadId, at:at.toISOString(), to:list_(b.to).join(', '), subject:String(b.subject || '').slice(0, 200), made:new Date().toISOString()};
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try{ const q = queue_(); q.push(job); save_(q); }finally{ lock.releaseLock(); }
+  timer_();
+  return {ok:true, scheduled:true, id:job.id, draftId:job.draftId, threadId:job.threadId, sendAt:job.at, from:d.from};
+}
+function unschedule_(id){
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try{
+    const q = queue_(), job = q.find(j => j.id === String(id || ''));
+    if(!job) return {ok:true, gone:true};
+    try{ GmailApp.getDraft(job.draftId).deleteDraft(); }catch(e){}
+    save_(q.filter(j => j !== job));
+    return {ok:true, canceled:true};
+  }finally{ lock.releaseLock(); }
+}
+// run by the timer (don't rename: the trigger calls it by name)
+function sendScheduled(){
+  const lock = LockService.getScriptLock(); if(!lock.tryLock(30000)) return;
+  try{
+    const now = Date.now(), keep = [];
+    queue_().forEach(j => {
+      if(new Date(j.at).getTime() > now){ keep.push(j); return; }
+      let d = null; try{ d = GmailApp.getDraft(j.draftId); }catch(e){}
+      if(!d) return;                                   // deleted in Gmail: cancelled
+      try{ count_(); const m = d.send(); try{ m.getThread().addLabel(label_()); }catch(e){} }
+      catch(err){ j.tries = (j.tries || 0) + 1; j.error = String(err.message || err).slice(0, 200); if(j.tries < 12) keep.push(j); }
+    });
+    save_(keep);
+  }finally{ lock.releaseLock(); }
+}
+function queue_(){ try{ return JSON.parse(PropertiesService.getScriptProperties().getProperty('QUEUE') || '[]'); }catch(e){ return []; } }
+function save_(q){ PropertiesService.getScriptProperties().setProperty('QUEUE', JSON.stringify(q.slice(-200))); }
+function timer_(){
+  if(ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'sendScheduled')) return;
+  ScriptApp.newTrigger('sendScheduled').timeBased().everyMinutes(5).create();
 }
 
 /* ---------- helpers ---------- */

@@ -2935,6 +2935,7 @@ function backup(){ const c = Object.assign({}, S); delete c.inboxConn; download(
    ICONS — one stroke set, drawn at 16px
    ===================================================================== */
 const ICON_PATHS = {
+  clock:'<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.5"/>',
   grid:'<rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/>',
   check:'<circle cx="8" cy="8" r="6"/><path d="M5.4 8.2l1.8 1.8 3.4-3.6"/>',
   home:'<path d="M2.5 7.2L8 2.8l5.5 4.4V13a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8z"/><path d="M6.3 13.8V10h3.4v3.8"/>',
@@ -11117,8 +11118,14 @@ function pjQbWhy(p, inv){
   return "";
 }
 // the billing@ email for this invoice: sent, or a draft waiting in Gmail
+// "Mon, Dec 21 at 8:00 AM" (the console's own clock, i.e. Eastern for the office)
+const bmLocal = d => { const z = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
+const bmWhen = iso => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString("en-US", {weekday:"short", month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}).replace(/, (\d{1,2}:\d{2})/, " at $1"); };
+// next weekday morning at 8:00
+const bmDefaultAt = () => { const d = new Date(); d.setDate(d.getDate() + 1); while(d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0); return bmLocal(d); };
 function pjMailLine(reg){
   const m = reg.email; if(!m) return "";
+  if(m.scheduled && !m.sent) return `<p class="help" style="margin:8px 0 0">${icon("clock")} Scheduled to send ${esc(bmWhen(m.sendAt))} to ${esc(m.to)} from billing@ — open Email owner to change or cancel it</p>`;
   return `<p class="help" style="margin:8px 0 0">${m.sent ? `${icon("mail")} Emailed ${esc(fdateS(String(m.at).slice(0, 10)))} to ${esc(m.to)} from billing@` : `${icon("mail")} Draft waiting in billing@'s Gmail (to ${esc(m.to)}) — send it there, or email it from here`}</p>`;
 }
 // a Nickel payment line: amount, how, when, clearing / deposited, receipt
@@ -11518,7 +11525,8 @@ function pjEmailSheet(p, unit, inv){
           <label class="fld"><span>Web app URL</span><input type="text" id="bmUrl" placeholder="https://script.google.com/macros/s/…/exec"></label>
           <label class="fld"><span>Console key</span><input type="password" id="bmTok" autocomplete="off"></label>
           <button class="btn primary sm" id="bmConn" type="button">Connect</button> <span id="bmMsg" class="muted" style="font-size:12.5px;margin-left:8px"></span></div>` : ""}
-      ${prior ? `<div class="pm-banner" style="background:var(--panel-2)">${prior.sent ? "Emailed" : "Draft saved in Gmail"} ${esc(fdateS(String(prior.at).slice(0, 10)))} to ${esc(prior.to)}${prior.by ? " by " + esc(typeof cloudWhoSafe === "function" ? cloudWhoSafe(prior.by) : prior.by) : ""}.</div>` : ""}
+      ${prior && prior.scheduled && !prior.sent ? `<div class="pm-banner" style="background:var(--panel-2);display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 220px">${icon("clock")} Scheduled to send <b>${esc(bmWhen(prior.sendAt))}</b> to ${esc(prior.to)}${prior.by ? " · set by " + esc(typeof cloudWhoSafe === "function" ? cloudWhoSafe(prior.by) : prior.by) : ""}. It's waiting in billing@'s Drafts.</span><button class="btn sm" id="bmUnsched" type="button">Cancel the schedule</button></div>`
+        : prior ? `<div class="pm-banner" style="background:var(--panel-2)">${prior.sent ? "Emailed" : "Draft saved in Gmail"} ${esc(fdateS(String(prior.at).slice(0, 10)))} to ${esc(prior.to)}${prior.by ? " by " + esc(typeof cloudWhoSafe === "function" ? cloudWhoSafe(prior.by) : prior.by) : ""}.</div>` : ""}
       ${!f.url ? `<div class="pm-banner">This invoice has no pay link yet. Create it in QuickBooks + Nickel first, or paste the invoice link on the invoice.</div>` : ""}
       <div class="f2"><label class="fld"><span>To</span><input type="text" id="bmTo" value="${esc(to)}"></label><label class="fld"><span>Cc</span><input type="text" id="bmCc" value="${esc(cc)}"></label></div>
       ${remind && !f.balanceC ? `<div class="pm-banner">This invoice is paid in full — nothing to remind the owner about.</div>` : ""}
@@ -11527,13 +11535,20 @@ function pjEmailSheet(p, unit, inv){
       <div class="bm-prev-h"><b>Preview</b><span class="muted">what ${esc(f.first === "there" ? "the owner" : f.first)} will see</span></div>
       <div class="bm-prev" id="bmPrev"></div>
       <label class="ps-chk"><input type="checkbox" id="bmPdf"> Attach the invoice PDF</label>
+      <label class="fld" style="margin-top:10px;max-width:280px"><span>Send later <span class="muted" style="font-weight:400">· for Schedule</span></span><input type="datetime-local" id="bmAt" value="${esc(bmDefaultAt())}" min="${esc(bmLocal(new Date(Date.now() + 5 * 60000)))}"></label>
       <label class="ps-chk"><input type="checkbox" id="bmTpl"> Use this subject and message for future ${remind ? "reminders" : "invoice emails"}</label>
       <label class="fld" style="margin-top:10px"><span>Always CC on every invoice email <span class="muted" style="font-weight:400">· for the whole office, on top of each owner's own CC</span></span><input type="text" id="bmAlwaysCc" value="${esc((S.billMail || {}).alwaysCc || "")}" placeholder="e.g. gabe@phdproperties.realestate"></label>
       ${c ? `<p class="help">Sent from ${esc(c.mailbox || "billing@")} as “${esc(c.fromName || "PHD Billing")}”${sig ? ", with billing@'s Gmail signature" : ". No Gmail signature was found — add the Gmail API service in the script to include it"}. <a href="#" id="bmDisc">Change connection</a></p>` : ""}
     </div>
-    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn" id="bmDraft" ${c ? "" : "disabled"}>Save as Gmail draft</button><button class="btn primary" id="bmSend" ${c ? "" : "disabled"}>Send from billing@</button></div>`;
+    <div class="sheet-f"><span style="flex:1"></span><button class="btn" id="shCancel">Cancel</button><button class="btn" id="bmDraft" ${c ? "" : "disabled"}>Save as Gmail draft</button><button class="btn" id="bmSched" ${c ? "" : "disabled"}>${icon("clock")} Schedule</button><button class="btn primary" id="bmSend" ${c ? "" : "disabled"}>Send from billing@</button></div>`;
   $("#shClose").onclick = $("#shCancel").onclick = closeSheet; openPanel();
   const body = $("#bmBody"), sub = $("#bmSub"), prev = $("#bmPrev");
+  const us = $("#bmUnsched"); if(us) us.onclick = async () => {
+    if(!confirm(`Cancel the email scheduled for ${bmWhen(prior.sendAt)}? Its draft is deleted from billing@'s Gmail.`)) return;
+    us.disabled = true;
+    try{ await bmCall({action:"unschedule", id:prior.schedId}); snapshot(); const g = P().register[pjKey(unit, inv)]; if(g) delete g.email; commit(); toast("Schedule cancelled — nothing will be sent"); pjEmailSheet(p, unit, inv); }
+    catch(e){ us.disabled = false; toast(e.message); }
+  };
   // the subject/body as typed keep their filled-in words; {link} stays a token so the link is always right
   const draw = () => { prev.innerHTML = `<div class="bm-sub">${esc(sub.value)}</div><div class="bm-from">${esc((c && c.fromName) || "PHD Billing")} &lt;${esc((c && c.mailbox) || "billing@phdproperties.realestate")}&gt; · to ${esc($("#bmTo").value)}</div><div class="bm-body">${bmHTML(body.value, f)}${sig ? `<div class="bm-sig">${sig}</div>` : ""}</div>`;
     prev.querySelectorAll("a").forEach(a => { a.target = "_blank"; a.rel = "noopener"; }); };
@@ -11552,28 +11567,44 @@ function pjEmailSheet(p, unit, inv){
     catch(e){ S.billMail = prevConn; msg.textContent = e.message; }
   };
   const dc = $("#bmDisc"); if(dc) dc.onclick = e => { e.preventDefault(); if(confirm("Disconnect billing@? You can paste a new URL and key afterwards.")){ bmSave({url:"", token:""}); pjEmailSheet(p, unit, inv); } };
-  const go = async send => {
+  const go = async (send, later) => {
     const to = $("#bmTo").value.split(/[,;\s]+/).filter(e => /@/.test(e)), ccs = $("#bmCc").value.split(/[,;\s]+/).filter(e => /@/.test(e));
     if(!to.length) return toast("Add the owner's email");
-    if(send && !f.url && !confirm("This invoice has no pay link. Send it anyway?")) return;
+    let sendAt = "";
+    if(later){
+      const v = $("#bmAt").value, d = v ? new Date(v) : null;
+      if(!d || isNaN(d)) return toast("Pick when to send it");
+      if(d.getTime() < Date.now() + 2 * 60000) return toast("Pick a time at least a few minutes from now");
+      if(d.getTime() > Date.now() + 90 * 864e5) return toast("Pick a time within the next 90 days");
+      sendAt = d.toISOString();
+    }
+    if((send || later) && !f.url && !confirm("This invoice has no pay link. Send it anyway?")) return;
     if(send && !confirm(`Send this email to ${to.join(", ")} from ${(c && c.mailbox) || "billing@"} now?`)) return;
-    const btn = send ? $("#bmSend") : $("#bmDraft"); btn.disabled = true; btn.textContent = send ? "Sending…" : "Saving…";
+    if(later && !confirm(`Schedule this email to ${to.join(", ")} for ${bmWhen(sendAt)}?\n\nIt waits in billing@'s Drafts and goes out within 5 minutes of that time.`)) return;
+    const btn = later ? $("#bmSched") : send ? $("#bmSend") : $("#bmDraft"); btn.disabled = true; btn.textContent = later ? "Scheduling…" : send ? "Sending…" : "Saving…";
     try{
       if($("#bmTpl").checked){ if(remind) bmSave({reminder:Object.assign({}, rt, {subject:bmUnfill(sub.value, f)}, f.paidC ? {bodyPaid:bmUnfill(body.value, f)} : {body:bmUnfill(body.value, f)})}); else bmSave({template:{subject:bmUnfill(sub.value, f), body:bmUnfill(body.value, f)}}); }
       { const ac = splitE($("#bmAlwaysCc").value).join(", "); if(ac !== ((S.billMail || {}).alwaysCc || "")) bmSave({alwaysCc:ac}); }
       // a fresh signature each time (picks up changes made in Gmail)
-      const req = {action:send ? "send" : "draft", to:to.join(","), cc:ccs.join(","), subject:sub.value, html:bmHTML(body.value, f), text:bmText(body.value, f)};
+      const req = {action:later ? "schedule" : send ? "send" : "draft", to:to.join(","), cc:ccs.join(","), subject:sub.value, html:bmHTML(body.value, f), text:bmText(body.value, f)};
+      if(later) req.sendAt = sendAt;
       if($("#bmPdf").checked){ req.pdfHtml = invoiceDocHTML(p, unit, inv); req.fileName = `${f.number} - ${p.name}${f.unit}`; }
-      const r = await bmCall(req);
+      let r;
+      try{ r = await bmCall(req); }
+      catch(e){ if(later && /unknown action/i.test(e.message)) throw new Error("Scheduling needs the billing@ script updated: paste the new apps-script/ProjectInvoices.gs, run setup() once, then Deploy → Manage deployments → Edit → New version."); throw e; }
+      // an earlier schedule for this invoice is replaced by this one
+      if(prior && prior.scheduled && !prior.sent && prior.schedId) try{ await bmCall({action:"unschedule", id:prior.schedId}); }catch(e){}
       snapshot(); const g = P().register[pjKey(unit, inv)] = P().register[pjKey(unit, inv)] || {};
-      g.email = {sent:!!r.sent, drafted:!!r.drafted, to:to.join(", "), cc:ccs.join(", "), subject:sub.value, at:r.at || new Date().toISOString(), by:billWho(), threadId:r.threadId || "", from:r.from || ""};
+      g.email = {sent:!!r.sent, drafted:!!(r.drafted || r.scheduled), to:to.join(", "), cc:ccs.join(", "), subject:sub.value, at:r.at || new Date().toISOString(), by:billWho(), threadId:r.threadId || "", from:r.from || ""};
+      if(r.scheduled) Object.assign(g.email, {scheduled:true, sendAt:r.sendAt || sendAt, schedId:r.id || ""});
       if(r.sent && !g.dateSent) g.dateSent = todayISO();
       commit(); closeSheet();
-      toast(r.sent ? `Emailed to ${to.join(", ")} from ${r.from || "billing@"}` : `Draft saved in ${r.from || "billing@"}'s Gmail`); render();
-    }catch(e){ toast(e.message); btn.disabled = false; btn.textContent = send ? "Send from billing@" : "Save as Gmail draft"; }
+      toast(r.scheduled ? `Scheduled for ${bmWhen(r.sendAt || sendAt)} — to ${to.join(", ")}` : r.sent ? `Emailed to ${to.join(", ")} from ${r.from || "billing@"}` : `Draft saved in ${r.from || "billing@"}'s Gmail`); render();
+    }catch(e){ toast(e.message); btn.disabled = false; btn.innerHTML = later ? `${icon("clock")} Schedule` : send ? "Send from billing@" : "Save as Gmail draft"; }
   };
   $("#bmSend").onclick = () => go(true);
   $("#bmDraft").onclick = () => go(false);
+  $("#bmSched").onclick = () => go(false, true);
 }
 // turn a typed message back into a template (so the next invoice gets its own name, number and link)
 function bmUnfill(text, f){
@@ -11587,11 +11618,13 @@ function bmUnfill(text, f){
 const BM_CHECKED = {};
 function bmCheckDraft(p, unit, inv){
   const g = (inv.reg || {}).email; if(!g || g.sent || !g.threadId || !bmConn() || BM_CHECKED[g.threadId]) return;
-  BM_CHECKED[g.threadId] = true;
+  if(g.scheduled && new Date(g.sendAt).getTime() > Date.now()) return;          // not due yet
+  // a scheduled one can still be waiting for the 5-minute timer: check it again on a later open
+  if(!g.scheduled || Date.now() - new Date(g.sendAt).getTime() > 30 * 60000) BM_CHECKED[g.threadId] = true;
   bmCall({action:"status", items:[{id:"x", threadId:g.threadId}]}).then(r => {
     const s = (r.results || [])[0] || {}; if(s.state !== "sent" && s.state !== "deleted") return;
     snapshot(); const x = P().register[pjKey(unit, inv)]; if(!x || !x.email) return;
-    if(s.state === "sent"){ x.email.sent = true; x.email.drafted = false; x.email.at = s.at || x.email.at; if(!x.dateSent) x.dateSent = String(s.at || todayISO()).slice(0, 10); }
+    if(s.state === "sent"){ x.email.sent = true; x.email.drafted = false; x.email.at = s.at || x.email.at; if(x.email.scheduled) x.email.scheduledSent = true; if(!x.dateSent) x.dateSent = String(s.at || todayISO()).slice(0, 10); }
     else delete x.email;
     commit(); render();
   }).catch(() => {});
