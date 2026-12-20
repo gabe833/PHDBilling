@@ -165,7 +165,7 @@ function packUnit(shares, targetC, rate, frozenMap){
      packer treats those dollars as already spent. */
   Object.keys(frz).map(Number).sort((a,b) => a-b).forEach(no => {
     const f = frz[no], i = at(no);
-    i.expC = f.expC; i.feeBaseC = f.feeBaseC; i.closedShort = !!f.closedShort; i.frozen = true; i.final = !!f.final; i.combined = f.combined || null;
+    i.expC = f.expC; i.feeBaseC = f.feeBaseC; i.closedShort = !!f.closedShort; i.frozen = true; i.final = !!f.final; i.combined = f.combined || null; i.merged = f.merged || null;
     i.lines = (f.lines||[]).map(l => Object.assign({}, l));
   });
   const usedByTxn = {};
@@ -342,7 +342,7 @@ function compute(prop){
       inv.unitId = u.id; inv.unitName = u.name; inv.reg = reg;
       inv.locked = !!reg.frozen;
       inv.status = reg.paid ? "Paid" : reg.dateSent ? "Sent"
-                 : inv.final ? "Ready — final" : inv.full ? "Ready to send" : inv.early ? "Ready — over a month's rent"
+                 : inv.final ? "Ready — final" : inv.merged ? "Ready — combined" : inv.full ? "Ready to send" : inv.early ? "Ready — over a month's rent"
                  : inv.closedShort ? "Ready — closed short" : "Draft";
       inv.lines.forEach(l => {
         l.txn = prop.transactions.find(x => x.id === l.txnId);

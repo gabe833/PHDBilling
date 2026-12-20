@@ -1153,8 +1153,11 @@ function unmatchedSheet(){
 function pgInvoices(){
   const p = P();
   const u = p.units.find(x => x.id === S.ui.unit) || p.units[0];
-  actions([["Expand all", () => { (COMP.units[u.id]||[]).forEach(i => S.ui.open[u.id+"|"+i.no] = true); render(); }, "ghost"],
-           ["Collapse all", () => { S.ui.open = {}; render(); }, "ghost"]]);
+  if(INVM.on && (INVM.pid !== p.id || !u || INVM.unit !== u.id)) INVM.on = false;
+  actions(INVM.on ? [["Cancel", () => { INVM.on = false; render(); }, "ghost"]]
+    : [["Expand all", () => { (COMP.units[u.id]||[]).forEach(i => S.ui.open[u.id+"|"+i.no] = true); render(); }, "ghost"],
+       ["Collapse all", () => { S.ui.open = {}; render(); }, "ghost"],
+       ["Combine invoices", () => { INVM.on = true; INVM.pid = p.id; INVM.unit = u.id; INVM.nos = new Set(); render(); }, "ghost"]]);
   const v = $("#view");
   if(!u){ v.appendChild(elm("div","card",`<div class="empty"><b>No units</b>Add one in Settings.</div>`)); return; }
   if(p.units.length > 1){
@@ -1172,9 +1175,62 @@ function pgInvoices(){
   v.appendChild(head);
   const invs = COMP.units[u.id] || [];
   if(!invs.length){ v.appendChild(elm("div","card",`<div class="empty"><b>Nothing to bill for ${esc(u.name)}</b>Assign billable transactions to this unit and invoices build themselves.</div>`)); return; }
+  if(INVM.on) v.appendChild(invMergeBar(p, u, invs));
   const card = elm("div","card");
   invs.forEach(i => card.appendChild(invoiceBlock(i, u, p)));
   v.appendChild(card);
+}
+
+/* ---- Combine invoices: pick invoices next to each other that haven't gone out, and they become one invoice (over the
+   cap is fine). The combined invoice is locked with all their lines; everything after it moves up, so the next
+   invoice number follows straight on. Unlocking the combined invoice splits it back to the cap. ---- */
+const INVM = {on:false, pid:"", unit:"", nos:new Set()};
+const invIssued = inv => !!(inv.reg && (inv.reg.paid || inv.reg.dateSent || (inv.reg.email && inv.reg.email.sent) || (inv.reg.nickel && inv.reg.nickel.invoiceId && !inv.reg.nickel.canceled)));
+const invMergeable = inv => !invIssued(inv);
+const invMergeWhy = inv => inv.reg && inv.reg.paid ? `Invoice ${inv.no} is paid` : inv.reg && inv.reg.nickel && inv.reg.nickel.invoiceId ? `Invoice ${inv.no} is already in Nickel/QuickBooks — delete it in Nickel first` : `Invoice ${inv.no} was already sent`;
+function invMergeCheck(p, unit, nos){
+  const all = (COMP.units[unit.id] || []), pick = all.filter(i => nos.includes(i.no)).sort((a, b) => a.no - b.no);
+  if(pick.length < 2) return {err:"Pick at least two invoices"};
+  for(let k = 1; k < pick.length; k++) if(pick[k].no !== pick[k - 1].no + 1) return {err:`Pick invoices next to each other (invoice ${pick[k - 1].no + 1} is in between)`};
+  const bad = pick.find(i => !invMergeable(i)); if(bad) return {err:invMergeWhy(bad)};
+  const a = pick[0].no, b = pick[pick.length - 1].no;
+  const later = all.find(i => i.no > b && invIssued(i)); if(later) return {err:`Invoice ${later.no} comes after these and has already gone out, so the numbers can't move up. Combine the ones after it instead.`};
+  const lines = [];
+  pick.forEach(i => i.lines.forEach(l => { const m = !l.credit && lines.find(x => x.txnId === l.txnId && !x.credit && !!x.feeApplies === !!l.feeApplies);
+    if(m){ m.expC += l.expC; m.fullC = Math.max(m.fullC || 0, l.fullC || 0); } else lines.push({txnId:l.txnId, expC:l.expC, feeApplies:!!l.feeApplies, fullC:l.fullC, credit:!!l.credit, pin:l.pin || null}); }));
+  const expC = pick.reduce((t, i) => t + i.expC, 0), feeBaseC = pick.reduce((t, i) => t + i.feeBaseC, 0), feeC = pick.reduce((t, i) => t + i.feeC, 0);   // the fees as each invoice had them, so the total is exactly their sum
+  const count = pick.reduce((t, i) => t + (i.merged ? i.merged[1] - i.merged[0] + 1 : 1), 0);     // how many of the original invoices it holds
+  return {pick, a, b, count, lines, expC, feeBaseC, feeC, totalC:expC + feeC, final:pick.some(i => i.final)};
+}
+function invMergeBar(p, unit, invs){
+  const nos = [...INVM.nos], c = nos.length ? invMergeCheck(p, unit, nos) : null;
+  const bar = elm("div", "card inv-mbar");
+  bar.innerHTML = `<div class="inv-mbar-t"><b>Combine invoices</b><span class="muted">Tick the invoices to send as one. They have to be next to each other and not sent yet.</span></div>
+    <div class="inv-mbar-r">${c && !c.err ? `<span>Invoices ${c.a}–${c.b} → <b>one invoice of ${usd(c.totalC)}</b></span>` : c && c.err && nos.length >= 2 ? `<span style="color:var(--red)">${esc(c.err)}</span>` : `<span class="muted">${nos.length ? "Pick one more" : "Nothing picked"}</span>`}
+      <button class="btn primary sm" id="invMgo" ${c && !c.err ? "" : "disabled"}>Combine</button></div>`;
+  const go = bar.querySelector("#invMgo");
+  if(go) go.onclick = () => {
+    const r = invMergeCheck(p, unit, [...INVM.nos]); if(r.err) return toast(r.err);
+    if(!confirm(`Combine invoices ${r.a}–${r.b} into one invoice ${r.a} of ${usd(r.totalC)}?\n\nIt's locked with all ${r.lines.length} line${r.lines.length === 1 ? "" : "s"}, and the invoices after it move up (invoice ${r.b + 1} becomes invoice ${r.a + 1}). To split it back later, unlock invoice ${r.a}.`)) return;
+    invMergeDo(p, unit, r);
+    INVM.on = false; render();
+    toast(`Combined — invoice ${r.a} is ${usd(r.totalC)}`, true);
+  };
+  return bar;
+}
+function invMergeDo(p, unit, r){
+  snapshot();
+  p.register = p.register || {};
+  const k = n => unit.id + "|" + n, keep = Object.assign({}, p.register[k(r.a)] || {});
+  delete keep.frozen; delete keep.lock;
+  // the invoices folded in go away; everything after moves up by that many
+  const gap = r.b - r.a;
+  for(let n = r.a + 1; n <= r.b; n++) delete p.register[k(n)];
+  const nums = Object.keys(p.register).filter(x => x.startsWith(unit.id + "|")).map(x => Number(x.split("|")[1])).filter(n => n > r.b).sort((x, y) => x - y);
+  nums.forEach(n => { p.register[k(n - gap)] = p.register[k(n)]; delete p.register[k(n)]; });
+  p.register[k(r.a)] = Object.assign(keep, {lock:true, frozen:{expC:r.expC, feeBaseC:r.feeBaseC, feeC:r.feeC, totalC:r.totalC, closedShort:false, final:r.final, combined:null,
+    merged:[r.a, r.a + r.count - 1], at:todayISO(), lines:r.lines}});
+  commit();
 }
 
 /* Credits on a unit that no invoice has taken — e.g. a discount the owner deducted when paying a
@@ -1202,11 +1258,15 @@ function invoiceBlock(inv, unit, p){
   });
   const tagCls = inv.status === "Paid" ? "green" : inv.status === "Sent" ? "gold" : inv.status.startsWith("Ready") ? "acc" : "grey";
   const head = elm("div","inv-head");
-  head.innerHTML = `<span class="chev">›</span><span class="inv-n">Invoice ${inv.no}</span>
+  const mSel = INVM.on && INVM.unit === unit.id, mOk = mSel && invMergeable(inv), mOn = mSel && INVM.nos.has(inv.no);
+  if(mSel){ head.classList.add("inv-pick"); if(mOn) head.classList.add("on"); if(!mOk) head.classList.add("off"); }
+  head.innerHTML = `${mSel ? `<input type="checkbox" class="inv-cb" ${mOn ? "checked" : ""} ${mOk ? "" : "disabled"} aria-label="Pick invoice ${inv.no}">` : `<span class="chev">›</span>`}<span class="inv-n">Invoice ${inv.no}</span>
     <span class="inv-tags"><span class="tag ${tagCls}">${inv.status}</span>${inv.locked?`<span class="mark grey" title="Contents frozen as issued">Locked</span>`:""}</span>
     <span class="fill ${inv.full?"done":""}">${segs}</span>
-    <span class="inv-amt">${usd(inv.totalC)}<small>${inv.final ? (inv.combined ? `final · includes invoice ${inv.combined}` : "final invoice") : inv.full ? "at cap" : usd(COMP.targetC-inv.totalC)+" left"}</small></span>`;
-  head.onclick = () => { S.ui.open[key] = !open; persistUi(); render(); };
+    <span class="inv-amt">${usd(inv.totalC)}<small>${inv.merged ? `combines invoices ${inv.merged[0]}–${inv.merged[1]}${inv.final ? " · final" : ""}` : inv.final ? (inv.combined ? `final · includes invoice ${inv.combined}` : "final invoice") : inv.full ? "at cap" : COMP.targetC > inv.totalC ? usd(COMP.targetC-inv.totalC)+" left" : "over cap"}</small></span>`;
+  head.onclick = () => {
+    if(mSel){ if(!mOk) return toast(invMergeWhy(inv)); INVM.nos.has(inv.no) ? INVM.nos.delete(inv.no) : INVM.nos.add(inv.no); render(); return; }
+    S.ui.open[key] = !open; persistUi(); render(); };
   wrap.appendChild(head);
   if(!open) return wrap;
 
@@ -11895,10 +11955,17 @@ function coOffer(p, unit){
   if(!last || coSent(last.reg) || last.full) return null;
   const next = prev && prev.no === last.no - 1 && !coSent(prev.reg), merged = next && !coInNk(prev.reg) && !coInNk(last.reg);
   if(!merged) return {only:last, blocked:next ? (n => `Invoice ${n} is already in QuickBooks/Nickel — to send them as one, delete it in Nickel first (open invoice ${n}), then close out`)(coInNk(prev.reg) ? prev.no : last.no) : ""};
-  return {into:prev, from:last, totalC:prev.expC + last.expC + Math.round((prev.feeBaseC + last.feeBaseC) * C.rate)};
+  return {into:prev, from:last, totalC:prev.merged ? prev.totalC + last.totalC : prev.expC + last.expC + Math.round((prev.feeBaseC + last.feeBaseC) * C.rate)};
 }
 function coClose(p, unit){
   const o = coOffer(p, unit); if(!o) return null;
+  if(o.into && o.into.merged){       // a combined invoice stays combined: the last one is added to it
+    const r = invMergeCheck(p, unit, [o.into.no, o.from.no]); if(r.err){ toast(r.err); return null; }
+    invMergeDo(p, unit, r);
+    snapshot(); p.closeout = p.closeout || {}; p.closeout[unit.id] = {at:todayISO(), by:typeof billWho === "function" ? billWho() : ""}; commit();
+    toast(`Closed out · invoice ${o.into.no} is the final invoice (${usd(r.totalC)})`, true);
+    return ((ALL[p.id].units[unit.id]) || []).find(i => i.no === o.into.no) || null;
+  }
   snapshot();
   // a locked (not yet sent) invoice is unlocked, combined, and locked again
   const relock = [o.into].filter(i => i && i.locked && !coIssued(i.reg)).map(i => i.no);
