@@ -11503,11 +11503,18 @@ You can pay the remaining balance using the link above. Please let me know if yo
 Sincerely,`
 };
 // the body as an email: paragraphs, and {link} as the invoice number linked to the pay link
+// billing@'s Gmail signature already signs off ("Sincerely, …"): drop the message's own last sign-off line so it isn't said twice
+function bmSignoff(body){
+  const sig = String((bmConn() || {}).signature || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").trim();
+  const m = sig.match(/^(sincerely|best regards|regards|thank you|thanks|best|cheers|respectfully)\b/i); if(!m) return body;
+  return String(body).replace(new RegExp("\\n*\\s*" + m[1] + ",?\\s*$", "i"), "");
+}
 function bmHTML(body, f){
+  body = bmSignoff(body);
   const linkHtml = f.url ? `<a href="${esc(f.url)}">${esc(f.number)}</a>` : esc(f.number);
   return bmFill(body, f).split(/\n{2,}/).map(par => `<p style="margin:0 0 14px">${par.split("{link}").map(x => esc(x).replace(/\n/g, "<br>")).join(linkHtml)}</p>`).join("");
 }
-const bmText = (body, f) => bmFill(body, f).replace(/\{link\}/g, f.url ? `${f.number} (${f.url})` : f.number);
+const bmText = (body, f) => bmFill(bmSignoff(body), f).replace(/\{link\}/g, f.url ? `${f.number} (${f.url})` : f.number);
 
 function pjEmailSheet(p, unit, inv){
   const sh = $("#sheet"), o = ownerRec(p), f = bmFields(p, unit, inv), reg = inv.reg || {}, c = bmConn(), tpl = Object.assign({}, BM_DEFAULT, (S.billMail || {}).template || {});
@@ -11544,10 +11551,33 @@ function pjEmailSheet(p, unit, inv){
       <div class="bm-now"><button class="btn" id="shCancel">Cancel</button><button class="btn" id="bmDraft" ${c ? "" : "disabled"}>Save as Gmail draft</button><button class="btn primary" id="bmSend" ${c ? "" : "disabled"}>Send from billing@</button></div></div>`;
   $("#shClose").onclick = $("#shCancel").onclick = closeSheet; openPanel();
   const body = $("#bmBody"), sub = $("#bmSub"), prev = $("#bmPrev");
+  // what billing@ actually has waiting for this invoice — also when the console never heard back after scheduling
+  // (Dec 2026: an email was scheduled but the answer didn't arrive, so nothing showed it or let you cancel it)
+  if(c) bmCall({action:"scheduled"}).then(r => {
+    const ref = p.id + "|" + pjKey(unit, inv), mine = (r.items || []).filter(j => j.ref ? j.ref === ref : String(j.subject || "").trim() === bmFill(useTpl.subject, f).trim() || (prior && prior.schedId === j.id));
+    const known = prior && prior.scheduled && !prior.sent ? prior.schedId : "";
+    const extra = mine.filter(j => j.id !== known);
+    if(!extra.length && !(known && !mine.some(j => j.id === known))) return;
+    const host = sh.querySelector(".sheet-b"); if(!host || !sh.contains($("#bmSub"))) return;
+    // the console's record says scheduled but billing@ no longer has it (sent or deleted in Gmail): the draft check sorts it out
+    extra.forEach(j => {
+      const box = elm("div", "pm-banner"); box.style.cssText = "background:var(--panel-2);display:flex;gap:10px;align-items:center;flex-wrap:wrap";
+      box.innerHTML = `<span style="flex:1 1 220px">${icon("clock")} billing@ has this email scheduled for <b>${esc(bmWhen(j.at))}</b> to ${esc(j.to)}.</span><button class="btn sm" type="button">Cancel it</button>`;
+      box.querySelector("button").onclick = async ev => {
+        if(!confirm(`Cancel the email scheduled for ${bmWhen(j.at)}? Its draft is deleted from billing@'s Gmail.`)) return;
+        ev.target.disabled = true;
+        try{ await bmCall({action:"unschedule", id:j.id}); box.remove(); toast("Cancelled — nothing will be sent"); }catch(e){ ev.target.disabled = false; toast(e.message); }
+      };
+      host.insertBefore(box, host.firstChild);
+      // keep a record on the invoice, so the invoice shows it's scheduled
+      if(!(prior && prior.scheduled)){ snapshot(); const g = p.register[pjKey(unit, inv)] = p.register[pjKey(unit, inv)] || {};
+        g.email = {sent:false, drafted:true, scheduled:true, sendAt:j.at, schedId:j.id, threadId:j.threadId || "", to:j.to, subject:j.subject, at:j.made || new Date().toISOString(), by:billWho()}; commit(); }
+    });
+  }).catch(() => {});
   const us = $("#bmUnsched"); if(us) us.onclick = async () => {
     if(!confirm(`Cancel the email scheduled for ${bmWhen(prior.sendAt)}? Its draft is deleted from billing@'s Gmail.`)) return;
     us.disabled = true;
-    try{ await bmCall({action:"unschedule", id:prior.schedId}); snapshot(); const g = P().register[pjKey(unit, inv)]; if(g) delete g.email; commit(); toast("Schedule cancelled — nothing will be sent"); pjEmailSheet(p, unit, inv); }
+    try{ await bmCall({action:"unschedule", id:prior.schedId}); snapshot(); const g = p.register[pjKey(unit, inv)]; if(g) delete g.email; commit(); toast("Schedule cancelled — nothing will be sent"); pjEmailSheet(p, unit, inv); }
     catch(e){ us.disabled = false; toast(e.message); }
   };
   // the subject/body as typed keep their filled-in words; {link} stays a token so the link is always right
@@ -11588,14 +11618,14 @@ function pjEmailSheet(p, unit, inv){
       { const ac = splitE($("#bmAlwaysCc").value).join(", "); if(ac !== ((S.billMail || {}).alwaysCc || "")) bmSave({alwaysCc:ac}); }
       // a fresh signature each time (picks up changes made in Gmail)
       const req = {action:later ? "schedule" : send ? "send" : "draft", to:to.join(","), cc:ccs.join(","), subject:sub.value, html:bmHTML(body.value, f), text:bmText(body.value, f)};
-      if(later) req.sendAt = sendAt;
+      if(later){ req.sendAt = sendAt; req.ref = p.id + "|" + pjKey(unit, inv); }
       if($("#bmPdf").checked){ req.pdfHtml = invoiceDocHTML(p, unit, inv); req.fileName = `${f.number} - ${p.name}${f.unit}`; }
       let r;
       try{ r = await bmCall(req); }
       catch(e){ if(later && /unknown action/i.test(e.message)) throw new Error("Scheduling needs the billing@ script updated: paste the new apps-script/ProjectInvoices.gs, run setup() once, then Deploy → Manage deployments → Edit → New version."); throw e; }
       // an earlier schedule for this invoice is replaced by this one
       if(prior && prior.scheduled && !prior.sent && prior.schedId) try{ await bmCall({action:"unschedule", id:prior.schedId}); }catch(e){}
-      snapshot(); const g = P().register[pjKey(unit, inv)] = P().register[pjKey(unit, inv)] || {};
+      snapshot(); const g = p.register[pjKey(unit, inv)] = p.register[pjKey(unit, inv)] || {};
       g.email = {sent:!!r.sent, drafted:!!(r.drafted || r.scheduled), to:to.join(", "), cc:ccs.join(", "), subject:sub.value, at:r.at || new Date().toISOString(), by:billWho(), threadId:r.threadId || "", from:r.from || ""};
       if(r.scheduled) Object.assign(g.email, {scheduled:true, sendAt:r.sendAt || sendAt, schedId:r.id || ""});
       if(r.sent && !g.dateSent) g.dateSent = todayISO();

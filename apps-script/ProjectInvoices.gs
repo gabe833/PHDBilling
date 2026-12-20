@@ -120,7 +120,7 @@ function schedule_(b){
   if(at.getTime() < Date.now() + 60 * 1000) throw new Error('Pick a time in the future');
   if(at.getTime() > Date.now() + 90 * 864e5) throw new Error('Pick a time within the next 90 days');
   const d = mail_(b, false);
-  const job = {id:Utilities.getUuid().slice(0, 12), draftId:d.draftId, threadId:d.threadId, at:at.toISOString(), to:list_(b.to).join(', '), subject:String(b.subject || '').slice(0, 200), made:new Date().toISOString()};
+  const job = {id:Utilities.getUuid().slice(0, 12), draftId:d.draftId, threadId:d.threadId, at:at.toISOString(), to:list_(b.to).join(', '), subject:String(b.subject || '').slice(0, 200), ref:String(b.ref || '').slice(0, 80), made:new Date().toISOString()};
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try{ const q = queue_(); q.push(job); save_(q); }finally{ lock.releaseLock(); }
   timer_();
