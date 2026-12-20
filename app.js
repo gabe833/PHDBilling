@@ -1304,7 +1304,7 @@ function invoiceBlock(inv, unit, p){
       ${inv.reg.paid||inv.reg.dateSent
         ? `Frozen as issued${inv.reg.frozen && inv.reg.frozen.at?` on ${esc(inv.reg.frozen.at)}`:""}.`
         : `Locked${inv.reg.frozen && inv.reg.frozen.at?` on ${esc(inv.reg.frozen.at)}`:""} before sending.`}
-      These ${inv.lines.length} line${inv.lines.length===1?"":"s"} stay put no matter how transactions are reordered. Correct anything wrong with a credit.
+      ${inv.lines.length === 1 ? "This line stays" : `These ${inv.lines.length} lines stay`} put no matter how transactions are reordered. Correct anything wrong with a credit.
       ${inv.reg.paid||inv.reg.dateSent?`<button class="btn sm" data-x="unlock" style="margin-left:8px">Unlock</button>`:""}
       ${(() => { const c = payCredits(inv, unit, p), paidC = invPaidC(inv), gap = paidC != null && inv.reg.paid ? inv.totalC - paidC : 0;
         return (gap > 0 ? `<div style="margin-top:8px;color:var(--text)">The owner paid ${usd(paidC)} — ${usd(gap)} less than this invoice.${c.length ? " If they took a credit when they paid, apply it here:" : " Add the credit as a transaction on this unit, then apply it here."}</div>` : c.length ? `<div style="margin-top:8px">Credits on this unit that no invoice has taken yet:</div>` : "")
@@ -12044,7 +12044,7 @@ function coStrip(p, unit){
       box.innerHTML = `<span><b>Finishing the job?</b> Costs on hold for final billing are only invoiced once you bill them.</span><span style="flex:1"></span>${helpQ("closeout")}`;
     } else box.innerHTML = o.into
       ? `<span><b>Last invoice?</b> If no more work is coming, close out ${coUnitWord(p, unit)}: invoice ${o.from.no} (${usd(o.from.totalC)}) is added to invoice ${o.into.no}, and you send one final invoice of <b>${usd(o.totalC)}</b>.</span><span style="flex:1"></span>${helpQ("closeout")}<button class="btn sm" data-co="close">Close out &amp; combine</button>`
-      : `<span><b>Last invoice?</b> If no more work is coming, mark invoice ${o.only.no} (${usd(o.only.totalC)}) as the final invoice — it's ready to send even though it's under the cap.${o.blocked ? ` <span class="muted">${esc(o.blocked)}, so they can't be combined.</span>` : ""}</span><span style="flex:1"></span>${helpQ("closeout")}<button class="btn sm" data-co="close">Mark as final invoice</button>`;
+      : `<span><b>Last invoice?</b> If no more work is coming, mark invoice ${o.only.no} (${usd(o.only.totalC)}) as the final invoice${o.only.totalC < COMP.targetC ? " — it's ready to send even though it's under the cap" : ", so no new charges are added to it"}.${o.blocked ? ` <span class="muted">${esc(o.blocked)}, so they can't be combined.</span>` : ""}</span><span style="flex:1"></span>${helpQ("closeout")}<button class="btn sm" data-co="close">Mark as final invoice</button>`;
   }
   // costs parked for final billing would never be invoiced after the last invoice — offer to bill them now
   const held = coHeld(p, unit);

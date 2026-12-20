@@ -3168,3 +3168,5 @@ html:has(.sheet.on), html:has(.sheet.on) body{overflow:hidden}
   .more-menu{max-width:calc(100vw - 16px);max-height:70vh;overflow-y:auto}
   .more-menu .btn.mi{white-space:normal;padding:11px 12px;font-size:14px}   /* finger-sized rows */
 }
+
+.inv-amt small{white-space:nowrap}
