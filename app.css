@@ -3142,3 +3142,28 @@ html:has(.sheet.on), html:has(.sheet.on) body{overflow:hidden}
   .co-strip .btn{margin-left:auto}
 }
 @media (max-width:380px){ .inv-head .inv-tags .tag{font-size:11px} .inv-body .reg{grid-template-columns:1fr} }
+
+/* ---- phones: nothing wider than the screen (Dec 2026 sweep at 390px) ----
+   Grid and flex children default to their content's width, so one long table or no-wrap row pushed whole pages
+   (Owner payouts: 657px) off a phone. Columns may shrink; tables scroll inside their card instead. */
+@media (max-width:760px){
+  html.ux2 .ux-batch{grid-template-columns:minmax(0,1fr)}
+  .ux-batch > *, .ux-batch-main, .ux-batch-side, .card, .content, #view{min-width:0}
+  .card{max-width:100%}
+  .tbl-wrap, .card > table, .card .lines{max-width:100%}
+  .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .sc-bar, .sc-head{flex-wrap:wrap;gap:8px}
+  .sc-q{margin-left:0;flex:1 1 100%;min-width:0}
+  .sc-q input{width:100%}
+  .seg-ctl, .sc-seg{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;flex-wrap:nowrap;scrollbar-width:none}
+  .seg-ctl::-webkit-scrollbar, .sc-seg::-webkit-scrollbar{display:none}
+  .seg-ctl button, .sc-seg button{flex:none;white-space:nowrap}
+  .po-bar{flex-wrap:wrap}
+  .po-bar .btn{flex:1 1 auto}
+  .sheet-f{flex-wrap:wrap;gap:8px}
+  .sheet-f .btn{flex:1 1 auto}
+  .f2, .f3, .f4{grid-template-columns:minmax(0,1fr)}
+  input, select, textarea{font-size:16px}          /* under 16px, iPhone Safari zooms the page on every tap into a field */
+  .more-menu{max-width:calc(100vw - 16px);max-height:70vh;overflow-y:auto}
+  .more-menu .btn.mi{white-space:normal;padding:11px 12px;font-size:14px}   /* finger-sized rows */
+}

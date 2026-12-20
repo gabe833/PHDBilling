@@ -6856,8 +6856,13 @@ function pmWireAlerts(root, list){
 // close every open snooze menu and put it back in its row (or drop it, if the row was redrawn meanwhile)
 function alMenusClose(){ document.querySelectorAll(".al-menu.on").forEach(x => { x.classList.remove("on"); if(x._home && x._home.isConnected) x._home.appendChild(x); else if(x.parentNode === document.body) x.remove(); }); }
 document.addEventListener("click", alMenusClose);
-window.addEventListener("scroll", e => { if(!(e.target && e.target.closest && e.target.closest(".al-menu"))) alMenusClose(); }, true);
-window.addEventListener("resize", alMenusClose);
+/* Phones: a tap makes Safari scroll a few pixels and resize the window (its toolbar shows or hides), which used to shut a
+   menu the moment it opened. Only a real scroll (48px+, after the tap settles) or a change of WIDTH closes one. */
+const TAPJ = {at:0, y:0};
+document.addEventListener("click", () => { TAPJ.at = Date.now(); TAPJ.y = window.scrollY; }, true);
+const tapJitter = () => Date.now() - TAPJ.at < 600 || Math.abs(window.scrollY - TAPJ.y) < 48;
+window.addEventListener("scroll", e => { if(e.target && e.target.closest && e.target.closest(".al-menu")) return; if(e.target === document || e.target === window ? tapJitter() : false) return; alMenusClose(); }, true);
+{ let aw = window.innerWidth; window.addEventListener("resize", () => { if(window.innerWidth !== aw){ aw = window.innerWidth; alMenusClose(); } }); }
 
 /* ====================================================================
    OVERVIEW — every property at a glance, and what needs doing
@@ -16180,8 +16185,8 @@ document.addEventListener("keydown", e => {
     e.preventDefault(); const k = helpPageKey() || "start"; helpOpen(k, $("#pgHelp") && !$("#pgHelp").hidden ? $("#pgHelp") : null);
   }
 }, true);
-window.addEventListener("resize", helpClose);
-window.addEventListener("scroll", () => { if(HELPPOP.el && !HELPPOP.el.classList.contains("hp-dock")) helpClose(); }, {passive:true});
+{ let hw = window.innerWidth; window.addEventListener("resize", () => { if(window.innerWidth !== hw){ hw = window.innerWidth; helpClose(); } }); }
+window.addEventListener("scroll", () => { if(HELPPOP.el && !HELPPOP.el.classList.contains("hp-dock") && !tapJitter()) helpClose(); }, {passive:true});
 /* keep the ?s in place as pages and sheets redraw */
 (function(){
   const base = render;
@@ -16279,7 +16284,7 @@ renderNav = function(){
       else { m.style.top = "auto"; m.style.bottom = (window.innerHeight - r.top + 4) + "px"; m.style.maxHeight = (r.top - 16) + "px"; }
     }
   };
-  window.addEventListener("resize", () => { const m = $("#propMenu"); if(m) m.classList.remove("on"); });
+  { let pw = window.innerWidth; window.addEventListener("resize", () => { if(window.innerWidth === pw) return; pw = window.innerWidth; const m = $("#propMenu"); if(m) m.classList.remove("on"); }); }
   const nav = $("#nav"); if(nav) nav.addEventListener("scroll", () => { const m = $("#propMenu"); if(m) m.classList.remove("on"); }, {passive:true});
 })();
 
@@ -16308,15 +16313,15 @@ function polMore(){
     // still too wide for one line? fold the next button in, until it fits
     while(keep.length && polWrapped()){ const x = keep.shift(); x.classList.add("mi"); x.setAttribute("role", "menuitem"); mm.insertBefore(x, mm.firstChild); }
     const close = () => { wrap.classList.remove("on"); mb.setAttribute("aria-expanded", "false"); };
+    // fixed to the screen, so a scrolling header row on phones can't clip it; placed again while the page moves under it
+    wrap._place = () => { const r = mb.getBoundingClientRect(), w = mm.offsetWidth, h = mm.offsetHeight;
+      mm.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + "px";
+      mm.style.top = (r.bottom + h + 12 > window.innerHeight && r.top - h - 6 > 8 ? r.top - h - 6 : r.bottom + 6) + "px"; };
     mb.onclick = e => {
       e.stopPropagation(); const on = !wrap.classList.contains("on");
       document.querySelectorAll(".more-wrap.on").forEach(w => w.classList.remove("on"));
       wrap.classList.toggle("on", on); mb.setAttribute("aria-expanded", String(on));
-      if(on){   // fixed to the screen, so a scrolling header row on phones can't clip it
-        const r = mb.getBoundingClientRect(), w = mm.offsetWidth, h = mm.offsetHeight;
-        mm.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + "px";
-        mm.style.top = (r.bottom + h + 12 > window.innerHeight && r.top - h - 6 > 8 ? r.top - h - 6 : r.bottom + 6) + "px";
-      }
+      if(on){ wrap._openAt = Date.now(); wrap._openY = window.scrollY; wrap._place(); }
     };
     mm.addEventListener("click", () => setTimeout(close, 0));
   } finally { box._pol = false; if(typeof polMO !== "undefined" && polMO) polMO.takeRecords(); }   // our own moves aren't news
@@ -16324,7 +16329,11 @@ function polMore(){
 let polMO = null;
 document.addEventListener("click", e => { if(!e.target.closest || !e.target.closest(".more-wrap")) document.querySelectorAll(".more-wrap.on").forEach(w => { w.classList.remove("on"); const b = w.querySelector(".more-btn"); if(b) b.setAttribute("aria-expanded", "false"); }); });
 document.addEventListener("keydown", e => { if(e.key === "Escape") document.querySelectorAll(".more-wrap.on").forEach(w => w.classList.remove("on")); });
-window.addEventListener("scroll", () => document.querySelectorAll(".more-wrap.on").forEach(w => w.classList.remove("on")), {passive:true});
+// a real scroll closes it — not the few pixels iPhone Safari scrolls when its toolbar settles after a tap (Dec 2026: More
+// opened and vanished on a phone)
+window.addEventListener("scroll", () => document.querySelectorAll(".more-wrap.on").forEach(w => {
+  if(Date.now() - (w._openAt || 0) < 600 || Math.abs(window.scrollY - (w._openY || 0)) < 48){ if(w._place) w._place(); return; }
+  w.classList.remove("on"); const b = w.querySelector(".more-btn"); if(b) b.setAttribute("aria-expanded", "false"); }), {passive:true});
 { let q = 0; const soon = () => { if(q) return; q = requestAnimationFrame(() => { q = 0; polMore(); }); };
   const pa = $("#pgActions"); if(pa){ polMO = new MutationObserver(() => { if(!pa._pol) soon(); }); polMO.observe(pa, {childList:true}); }
   let lw = window.innerWidth; window.addEventListener("resize", () => { if((lw < 760) !== (window.innerWidth < 760)){ lw = window.innerWidth; soon(); } }); }
