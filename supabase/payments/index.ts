@@ -72,8 +72,12 @@ async function updateDoc(kind: string, id: string, fn: (d: Obj) => unknown, crea
     }
     const data = structuredClone(d.data || {});
     if (fn(data) === false) return data;
-    const r = await rest(`docs?kind=eq.${kind}&id=eq.${encodeURIComponent(id)}&version=eq.${d.version}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ data, deleted: false }) });
-    if ((await r.json()).length) { C().touched.add(kind + "/" + id); return data; }
+    // nothing changed: no save (each save went to every open console tab — the Nickel record had 8,800 of them)
+    if (!d.deleted && JSON.stringify(data) === JSON.stringify(d.data || {})) return data;
+    // count, not the record back: the record is up to half a megabyte and every byte read back is egress
+    const r = await rest(`docs?kind=eq.${kind}&id=eq.${encodeURIComponent(id)}&version=eq.${d.version}`, { method: "PATCH", headers: { Prefer: "return=minimal,count=exact" }, body: JSON.stringify({ data, deleted: false }) });
+    const n = Number(String(r.headers.get("content-range") || "").split("/")[1]) || 0; await r.body?.cancel();
+    if (n > 0) { C().touched.add(kind + "/" + id); return data; }
   }
   throw new Error("Someone kept editing this record — try again in a moment");
 }

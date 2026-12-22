@@ -1004,15 +1004,17 @@ async function applyToConsole(snap: Obj) {
     const [kind, ...rest2] = key.split("/"), id = rest2.join("/"), old = before.get(key);
     if (!old) ops.push(async () => { await rest("docs", { method: "POST", headers: srvHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ kind, id, data }) }); return "added"; });
     else if (JSON.stringify(old.data) !== JSON.stringify(data)) ops.push(async () => {
-      const r = await rest(`docs?kind=eq.${kind}&id=eq.${encodeURIComponent(id)}&version=eq.${old.version}`, { method: "PATCH", headers: srvHeaders({ Prefer: "return=representation" }), body: JSON.stringify({ data }) });
-      return (await r.json() as unknown[]).length ? "updated" : "skipped";      // someone saved it a moment ago: next sync
+      const r = await rest(`docs?kind=eq.${kind}&id=eq.${encodeURIComponent(id)}&version=eq.${old.version}`, { method: "PATCH", headers: srvHeaders({ Prefer: "return=minimal,count=exact" }), body: JSON.stringify({ data }) });
+      const n = Number(String(r.headers.get("content-range") || "").split("/")[1]) || 0; await r.body?.cancel();
+      return n > 0 ? "updated" : "skipped";      // someone saved it a moment ago: next sync
     });
   }
   for (const [key, old] of before) {
     if (after.has(key) || !/^pm_/.test(old.kind)) continue;
     ops.push(async () => {
-      const r = await rest(`docs?kind=eq.${old.kind}&id=eq.${encodeURIComponent(old.id)}&version=eq.${old.version}`, { method: "PATCH", headers: srvHeaders({ Prefer: "return=representation" }), body: JSON.stringify({ deleted: true }) });
-      return (await r.json() as unknown[]).length ? "removed" : "skipped";
+      const r = await rest(`docs?kind=eq.${old.kind}&id=eq.${encodeURIComponent(old.id)}&version=eq.${old.version}`, { method: "PATCH", headers: srvHeaders({ Prefer: "return=minimal,count=exact" }), body: JSON.stringify({ deleted: true }) });
+      const n = Number(String(r.headers.get("content-range") || "").split("/")[1]) || 0; await r.body?.cancel();
+      return n > 0 ? "removed" : "skipped";
     });
   }
   const tally: Record<string, number> = {};

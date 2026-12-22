@@ -15355,12 +15355,14 @@ async function cloudCatchUp(){
   Cloud.catchingUp = true;
   try{
     const since = new Date(new Date(Cloud.maxAt).getTime() - 2 * 60 * 1000).toISOString();     // a little overlap: clocks and slow commits
-    const {data, error} = await Cloud.sb.from("docs").select("kind,id,version,updated_at").gt("updated_at", since).limit(1000);
+    let {data, error} = await Cloud.sb.from("doc_events").select("kind,id,version,deleted,updated_at,bytes").gt("updated_at", since).limit(1000);
+    if(error){ ({data, error} = await Cloud.sb.from("docs").select("kind,id,version,updated_at").gt("updated_at", since).limit(1000)); }   // before the doc_events table existed
     if(error || !data) return;
     for(const r of data){
       cloudSeen(r.updated_at);
       const s = Cloud.synced.get(r.kind + "/" + r.id);
-      if(!s || r.version > s.version) await cloudFetchDoc(r.kind, r.id);
+      if(s && r.version <= s.version) continue;
+      if(r.bytes != null) cloudEvent(r); else await cloudFetchDoc(r.kind, r.id);
     }
   }catch(e){ console.warn("catch-up", e); }
   finally{ Cloud.catchingUp = false; }
@@ -15384,8 +15386,30 @@ function cloudShowing(kind, id, data){
   if(kind === "pm_bill") return !!data && w.key === "pm_property/" + data.propertyId;
   return false;
 }
+/* Which record changed comes from doc_events (no contents). Small records are read at once; the big shared ones
+   (MagicDoor, QuickBooks, Nickel: up to 1.4 MB each, rewritten by the hourly syncs) are read only while this tab is
+   on screen, at most every 15 s — a tab left in the background or a phone in a pocket catches up when it's looked
+   at. (Dec 2026: pushing whole records to every open tab used up the plan's monthly egress.) */
+const CLOUD_HEAVY = 150 * 1024;
+Cloud.pend = new Map(); Cloud.pendT = null;
+function cloudHeavy(r){ return (r.bytes || 0) > CLOUD_HEAVY || (r.kind === "shared" && /^(magicdoor|qbo|nickel|ledger|vendors)$/.test(r.id)); }
+function cloudEvent(r){
+  if(!r || !r.kind) return;
+  const ev = {kind:r.kind, id:r.id, version:r.version, deleted:!!r.deleted, updated_at:r.updated_at};
+  const s = Cloud.synced.get(r.kind + "/" + r.id); if(s && r.version <= s.version){ cloudSeen(r.updated_at); return; }
+  if(!cloudHeavy(r) || r.deleted){ Cloud.onRemote(ev); return; }
+  Cloud.pend.set(r.kind + "/" + r.id, ev);
+  if(!document.hidden && !Cloud.pendT) Cloud.pendT = setTimeout(cloudFlush, 15000);
+}
+function cloudFlush(){
+  clearTimeout(Cloud.pendT); Cloud.pendT = null;
+  if(document.hidden) return;
+  const evs = [...Cloud.pend.values()]; Cloud.pend.clear();
+  evs.forEach(ev => Cloud.onRemote(ev));
+}
+document.addEventListener("visibilitychange", () => { if(!document.hidden && Cloud.pend && Cloud.pend.size && !Cloud.pendT) Cloud.pendT = setTimeout(cloudFlush, 800); });
 function cloudLive(){
-  const ch = Cloud.sb.channel("docs-live").on("postgres_changes", {event:"*", schema:"public", table:"docs"}, p => Cloud.onRemote(p.new));
+  const ch = Cloud.sb.channel("docs-live").on("postgres_changes", {event:"*", schema:"public", table:"doc_events"}, p => cloudEvent(p.new));
   let joined = false;
   ch.subscribe(st => {
     Cloud.liveState = st;
