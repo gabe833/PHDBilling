@@ -10159,6 +10159,7 @@ function pgPmBills(){
   v.appendChild(tiles);
   tiles.querySelectorAll("[data-bf]").forEach(c => { c.style.cursor = "pointer"; c.onclick = () => { S.ui.billF = c.dataset.bf; render(); }; });
   tiles.querySelectorAll("[data-go]").forEach(c => { c.style.cursor = "pointer"; c.onclick = () => go(c.dataset.go); });
+  window.officeReview?.show("patterns",v);
   mdMissingCard(v);
 
   /* ---- quick add ---- */
@@ -10747,6 +10748,7 @@ function pgPmVendors(){
       toast(`${n ? `Added ${n} from Nickel · ` : ""}${r.vendorsMatched || 0} of ${pmVendors().length} vendors linked to Nickel`); render(); }catch(e){ toast(e.message); } }, "ghost"], ["Add vendor", () => vendorSheet(null), "primary"]]);
   payStatusThenRedraw("pmVendors"); nkMatchSoon("pmVendors");
   const v = $("#view"), yr = todayISO().slice(0, 4);
+  window.officeReview?.show("vendors",v);
   if(allV.length){
     const bar = elm("div","sc-bar");
     bar.innerHTML = `<div class="sc-seg">${VF.map(([k, l, fn]) => `<button data-f="${k}" class="${vf === k ? "on" : ""}">${l} <span>${allV.filter(fn).length}</span></button>`).join("")}</div>
@@ -14104,6 +14106,7 @@ function pgBusiness(){
   bar.innerHTML = `<div class="sc-seg">${BIZ_TABS.map(([k, l]) => `<button data-t="${k}" class="${tab === k ? "on" : ""}">${l}${k === "unpaid" && due ? ` <span>${due} due</span>` : k === "budgets" && al ? ` <span>${al} over</span>` : ""}</button>`).join("")}</div>`;
   bar.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { S.ui.bizTab = b.dataset.t; persistUi(); render(); });
   v.appendChild(bar);
+  if(tab==="profit" || tab==="unpaid") window.officeReview?.show("outlook",v);
   ({profit:bizProfitTab, budgets:bizBudgetsTab, contractors:bizContractorsTab, unpaid:bizUnpaidTab}[tab] || bizProfitTab)(v);
 }
 
@@ -14817,6 +14820,7 @@ function todayProjects(v){
     {label:`Paid · ${monthLabel(today.slice(0, 7)).split(" ")[0]}`, v:usd(paidM.reduce((a, x) => a + (x.inv.totalC || 0), 0)), cls:"g", note:paidM.length ? tdPlural(paidM.length, "invoice") : "None yet this month", fn:() => go("portfolio")},
     {label:"Active projects", v:String(live().length), note:"Open the portfolio", fn:() => go("portfolio")}
   ]);
+  window.officeReview?.show("quick",v,"projects");
   const [left, right] = tdCols(v);
   const openInv = (p, u, inv) => () => { go("invoices", p.id); S.ui.unit = u.id; S.ui.open = S.ui.open || {}; S.ui.open[u.id + "|" + inv.no] = true; persistUi(); render(); };
   const label = ({p, u, inv}) => `${esc(p.name)}${p.units.length > 1 ? " · " + esc(u.name) : ""} · invoice ${inv.no}`;
@@ -14877,6 +14881,7 @@ function todayPm(v){
     {label:"Payouts to send", v:String(payouts.length), style:payouts.length ? "color:var(--gold)" : "", note:(payouts.length ? usd(payouts.reduce((a, x) => a + x.c.payoutC, 0)) : "None waiting") + (ach.length ? ` · ${ach.length} awaiting ACH` : "") + (held.length ? ` · ${held.length} on hold` : ""), fn:toPm("pmMonth", () => S.ui.pmMonth = monthOn)},
     {label:"Owed by owners", v:usd(unpaid.reduce((a, x) => a + invTotals(x).dueC, 0)), cls:"a", note:unpaid.length ? `${unpaid.length} unpaid${overdue.length ? `, ${overdue.length} overdue` : ""}` : toInv.length ? `${tdPlural(toInv.length, "bill")} to invoice` : "All paid", fn:toPm("pmInvoices")}
   ]);
+  window.officeReview?.show("quick",v,"pm");
   window.rentalInsights?.cash(v);
   const hasReview = window.rentalReview?.mount(v, monthOn);
   const [left, right] = tdCols(v);
@@ -20709,19 +20714,24 @@ function pgApprovals(){
   if(!APV.list && !APV.busy) apvRefresh();
   const L = APV.list || [], open = L.filter(a => a.status === "open" && !a.expired), since = Date.now() - 30 * 864e5;
   const done = L.filter(a => !(a.status === "open" && !a.expired) && Date.parse(a.updatedAt || a.createdAt) > since);
-  $("#pgSub").textContent = APV.list ? `${open.length} waiting in Google Chat · ${usd(open.reduce((n, a) => n + (a.items || []).filter(x => ["pending", "needs-bank", "approving"].includes(x.state)).reduce((m, x) => m + x.amountC, 0), 0))}` : "Loading…";
+  const awaiting = x => ["pending","needs-bank","nickel-approval"].includes(x.state);
+  const amountLabel = lines => lines.every(x=>Number.isSafeInteger(x.amountC)) ? usd(lines.reduce((n,x)=>n+x.amountC,0)) : "Check amounts";
+  const openLines = open.flatMap(a=>a.items || []);
+  const deciding = openLines.filter(awaiting), processing = openLines.filter(x=>["approving","paying"].includes(x.state));
+  $("#pgSub").textContent = APV.list ? `${open.length} open cards · ${deciding.length} awaiting action (${amountLabel(deciding)}) · ${processing.length} processing (${amountLabel(processing)})` : "Loading…";
   const all = unpaidAll("both").map(x => Object.assign(x, {key:x.kind === "bill" ? x.id : "pj:" + x.pid + ":" + x.id})).filter(x => !x.paying && !apvFor(x.key));
   actions([["Refresh", apvRefresh, "ghost"], ["Unpaid bills", () => go("unpaid"), "ghost"], ...(typeof nickelOn === "function" && nickelOn() ? [["Send bills for approval", () => apSendSheet(all.map(unpApItem), "Unpaid bills — rentals and projects"), "primary"]] : [])]);
   const v = $("#view");
   if(APV.err) v.appendChild(elm("div", "pm-banner", `Couldn't load the cards: ${esc(APV.err)}`));
   if(!APV.list){ v.appendChild(elm("div", "card", `<div class="empty"><p class="muted">Loading the approval cards…</p></div>`)); return; }
   const st = s => ({pending:["grey", "Waiting"], "needs-bank":["gold", "Needs bank details"], approving:["green", "Approved · paying"], paying:["green", "Paid · on its way"], paid:["green", "Paid"], "nickel-approval":["gold", "Approve in Nickel too"], declined:["red", "Declined"], failed:["red", "Didn't go through"], changed:["red", "Changed — not paid"], removed:["grey", "Taken off"], expired:["grey", "Expired"]})[s] || ["grey", s];
-  const cardHTML = (a, live) => { const its = a.items || [], left = its.filter(x => ["pending", "needs-bank", "approving"].includes(x.state)), tot = (live ? left : its).reduce((n, x) => n + x.amountC, 0);
+  if(!APV.err) window.officeReview?.show("approvalPanel",v,L);
+  const cardHTML = (a, live) => { const its = a.items || [], left = its.filter(awaiting);
     return `<div class="card apv-c" data-apv="${esc(a.id)}"><div class="apv-h"><div><b>${its.length === 1 ? esc(its[0].vendor) : `${its.length} bills · ${esc([...new Set(its.map(x => x.vendor))].slice(0, 3).join(", "))}`}</b>
-        <div class="muted" style="font-size:12.5px">${usd(tot)} · to ${esc(apvWho(a))} · sent ${esc(fdateS(String(a.createdAt).slice(0, 10)))} by ${esc(a.byName || a.by)}${a.fromLabel ? " · pays from " + esc(a.fromLabel) : ""}${live && a.expiresAt ? " · expires " + esc(fdateS(String(a.expiresAt).slice(0, 10))) : ""}</div></div>
+        <div class="muted" style="font-size:12.5px">${live ? amountLabel(left)+" awaiting action" : amountLabel(its)} · to ${esc(apvWho(a))} · sent ${esc(fdateS(String(a.createdAt).slice(0, 10)))} by ${esc(a.byName || a.by)}${a.fromLabel ? " · pays from " + esc(a.fromLabel) : ""}${live && a.expiresAt ? " · expires " + esc(fdateS(String(a.expiresAt).slice(0, 10))) : ""}</div></div>
         ${live ? `<div class="apv-a"><button class="btn sm" data-ars>Post again</button><button class="btn sm ghost" data-awd>Withdraw</button></div>` : `<span class="tag ${a.status === "done" ? "green" : "grey"}">${a.status === "done" ? "Finished" : a.status === "cancelled" ? "Withdrawn" : a.expired ? "Expired" : esc(a.status)}</span>`}</div>
       <div class="apv-l">${its.map(x => { const [c, t] = st(x.state); return `<div class="apv-r"><span>${esc(x.vendor)}<em>${esc(x.property || "PHD Property Management")}${x.memo ? " · " + esc(x.memo) : ""}${x.due ? " · due " + esc(fdateS(x.due)) : ""}</em></span><b class="num">${usd(x.amountC)}</b><span class="tag ${c}" ${x.why ? `title="${esc(x.why)}"` : ""}>${t}</span>${live && ["pending", "needs-bank"].includes(x.state) ? `<a href="#" data-aoff="${esc(x.billId)}">Take off</a>` : `<span></span>`}<a href="#" data-aopen="${esc(x.billId)}">Open</a></div>`; }).join("")}</div></div>`; };
-  v.appendChild(elm("div", "sectl", `Waiting in Google Chat · ${open.length}`));
+  v.appendChild(elm("div", "sectl", `Open approval cards · ${open.length}`));
   if(!open.length) v.appendChild(elm("div", "card", `<div class="empty"><b>No cards waiting</b><p class="muted">Tick bills on Unpaid bills (or use a vendor's page) and press Send for approval.</p></div>`));
   open.forEach(a => v.insertAdjacentHTML("beforeend", cardHTML(a, true)));
   if(done.length){ v.appendChild(elm("div", "sectl", `Finished · last 30 days · ${done.length}`)); done.slice(0, 30).forEach(a => v.insertAdjacentHTML("beforeend", cardHTML(a, false))); }
