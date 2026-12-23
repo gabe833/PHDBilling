@@ -8462,17 +8462,33 @@ const stmtGroupKey = xs => "g:" + xs.map(x => x.p.id).sort().join("+");
    numbers it was checked against: if a statement's money changes afterwards it shows "Changed since review". */
 const stmtRevKey = xs => xs.length > 1 ? stmtGroupKey(xs) : "p:" + xs[0].p.id;
 const stmtRevSig = (m, xs) => xs.map(x => { const c = pmCalc(x.row, x.p); return [c.recv, c.repairsC, c.adminC, c.pmFeeC, c.leasingC, c.adjC, c.otherC, c.payoutC].join("."); }).join("|");
-function stmtReview(m, xs){
+// Keep the existing financial review intact. Only newly reviewed statements
+// have evidence of which recipients and repair details were checked.
+function stmtDeliveryKey(m, xs){
+  const c = stmtComposeGroup(m, xs);
+  const details = JSON.stringify([m,c.to,c.cc,c.subject,c.body,stmtAttachOn(),xs.map(x =>
+    [x.p.id,x.p.ownerId,x.p.name,x.toList,x.cc,x.row.repairItems || []])]);
+  // Change detector only. Do not duplicate addresses, text or receipts in month metadata.
+  let a = 2166136261, b = 5381;
+  for(let i=0; i<details.length; i++){
+    const n = details.charCodeAt(i);
+    a = Math.imul(a ^ n, 16777619);
+    b = Math.imul(b,33) ^ n;
+  }
+  return "v1-"+details.length+"-"+(a>>>0).toString(36)+"-"+(b>>>0).toString(36);
+}
+function stmtReview(m, xs, financialOnly = false){
   const r = (((pmState().meta[m] || {}).reviewed) || {})[stmtRevKey(xs)];
-  return r ? Object.assign({}, r, {stale:r.sig !== stmtRevSig(m, xs)}) : null;
+  return r ? Object.assign({}, r, {stale:r.sig !== stmtRevSig(m, xs) ||
+    (!financialOnly && !xs.every(x => x.done?.state === "sent") && (!r.deliveryKey || r.deliveryKey !== stmtDeliveryKey(m,xs))), needsDeliveryReview:!r.deliveryKey}) : null;
 }
 function stmtSetReview(m, xs, on){
   snapshot(); const mm = pmState().meta[m] = pmState().meta[m] || {month:m, deductions:[], withdrawals:[]}; mm.reviewed = mm.reviewed || {};
-  if(on) mm.reviewed[stmtRevKey(xs)] = {by:(typeof Cloud !== "undefined" && (Cloud.name || Cloud.email)) || "", at:new Date().toISOString(), sig:stmtRevSig(m, xs)};
+  if(on) mm.reviewed[stmtRevKey(xs)] = {by:(typeof Cloud !== "undefined" && (Cloud.name || Cloud.email)) || "", at:new Date().toISOString(), sig:stmtRevSig(m, xs), deliveryKey:stmtDeliveryKey(m,xs)};
   else delete mm.reviewed[stmtRevKey(xs)];
   commit();
 }
-const stmtRevTag = rv => rv ? (rv.stale ? `<span class="tag gold" title="${esc("Reviewed by " + (rv.by || "someone") + " — the numbers changed after that")}">Changed since review</span>`
+const stmtRevTag = rv => rv ? (rv.stale ? `<span class="tag gold" title="${esc("Reviewed by " + (rv.by || "someone") + " — the statement or recipients changed after that")}">Changed since review</span>`
   : `<span class="tag green" title="${esc("Reviewed by " + (rv.by || "someone") + " · " + fdateS(String(rv.at).slice(0, 10)))}">✓ Reviewed</span>`) : "";
 // one box per address, with a button to add another
 function stmtAddrBoxes(host, list, onChange){
@@ -8792,9 +8808,12 @@ async function stmtMakeDrafts(m, list, opts){
   for(let i = 0; i < groups.length; i += step){
     const batch = groups.slice(i, i + step).map(g => g[0]);
     if(opts.progress) opts.progress(i, groups.length);
-    const items = [];
+    const items = [], deliveryChecks = [], amountChecks = [];
     for(const gi in batch){
       const xs = groups[i + Number(gi)], x = xs[0], c = xs.length > 1 ? stmtComposeGroup(m, xs) : stmtCompose(m, x);
+      if(opts.requireCurrentReview){
+        deliveryChecks.push(stmtDeliveryKey(m,xs)); amountChecks.push(stmtRevSig(m,xs));
+      }
       let extra = [];
       if(attach) for(const y of xs) extra = extra.concat(await stmtInvoiceFiles(y.row));
       // the other properties' statements: the pm@ script (v2) makes their PDFs too; an older script gets them made here
@@ -8808,8 +8827,24 @@ async function stmtMakeDrafts(m, list, opts){
       items.push({id:x.p.id, to:toL[0] || "", toAll:toL.join(","), cc:ccL.join(","), subject:c.subject, body:out.text, bodyHtml:out.html, html:pmStatementPdfHTML(m, x.p.id, {attach:extra.length > 0}), fileName:stmtFileName(x.p, m), statements:v2 ? more : [], extra:extra.slice(0, 6 + (v2 ? 0 : more.length)), expectStatements:xs.length});
     }
     let res;
+    // Building PDFs can take time. Recheck current groups immediately before automatic delivery.
+    if(opts.requireCurrentReview){
+      const candidates = stmtCandidates(m);
+      for(let j=items.length-1; j>=0; j--){
+        const original = groups[i+j], first = candidates.find(y => y.p.id === items[j].id);
+        const fresh = first && stmtGroupFor(m,first,candidates);
+        const review = fresh && stmtReview(m,fresh);
+        if(!review || review.stale || review.needsDeliveryReview ||
+           fresh.some(y => y.why || y.done?.state === "sent") ||
+           review.deliveryKey !== deliveryChecks[j] || review.sig !== amountChecks[j]){
+          original.forEach(x => failed.push({x,error:"Statement or recipients need review. No email sent."}));
+          items.splice(j,1);
+        }
+      }
+      if(!items.length) continue;
+    }
     try{ res = await stmtCall({action:opts.send ? "send" : "drafts", items}); }
-    catch(e){ groups.slice(i, i + step).flat().forEach(x => failed.push({x, error:e.message})); if(/Connect|key|answer/.test(e.message)) break; continue; }
+    catch(e){ groups.slice(i, i + step).filter(g => items.some(it => it.id === g[0].p.id)).flat().forEach(x => failed.push({x, error:e.message})); if(/Connect|key|answer/.test(e.message)) break; continue; }
     (res.results || []).forEach(r => { const gi = batch.findIndex(b => b.p.id === r.id); if(gi < 0) return;
       const want = (items.find(it => it.id === r.id) || {}).extra || [];
       if(r.ok && want.length && r.attached == null) r.note = "the pm@ script needs updating to attach invoices";
@@ -9001,7 +9036,7 @@ function stmtUnrevAsk(m, gs, un){
     const wrap = elm("div", "se-ask");
     wrap.innerHTML = `<div class="se-ask-box" role="alertdialog" aria-modal="true" aria-labelledby="seAskH">
       <h3 id="seAskH">${un.length} of ${gs.length} email${gs.length === 1 ? "" : "s"} ${un.length === 1 ? "hasn't" : "haven't"} been reviewed</h3>
-      <p class="muted">These haven't been marked reviewed${un.some(g => stmtReview(m, g)) ? ", or their numbers changed after they were" : ""}:</p>
+      <p class="muted">These haven't been marked reviewed${un.some(g => stmtReview(m, g)) ? ", or the statement or recipients changed after review" : ""}:</p>
       <ul class="se-ask-l">${un.map(g => { const r = stmtReview(m, g); return `<li><span>${name(g)}</span>${r && r.stale ? `<span class="tag gold">Changed since review</span>` : `<span class="muted">Not reviewed</span>`}</li>`; }).join("")}</ul>
       <div class="se-ask-f">
         <button class="btn ghost" type="button" data-k="back">Go back</button><span style="flex:1"></span>
@@ -9297,9 +9332,10 @@ function stmtEmailSheet(m, pid){
   [sub, body].forEach(i => i.oninput = draw); draw();
   // reviewed: checked and good to send
   const revDraw = () => { const rv = stmtReview(m, xs), bx = $("#seRevBox"); if(!bx) return;
-    bx.innerHTML = rv && !rv.stale ? `<button class="btn se-rev on" type="button" title="${esc("Reviewed by " + (rv.by || "someone") + " · " + fdateS(String(rv.at).slice(0, 10)) + " — click to undo")}">${icon("check")} Reviewed</button>`
-      : `<button class="btn se-rev" type="button">${rv ? "Changed since review · mark reviewed again" : "Mark reviewed"}</button>`;
-    bx.querySelector("button").onclick = () => { stmtSetReview(m, xs, !(rv && !rv.stale)); revDraw(); }; };
+    const current = rv && !rv.stale;
+    bx.innerHTML = current ? `<button class="btn se-rev on" type="button" title="${esc("Reviewed by " + (rv.by || "someone") + " · " + fdateS(String(rv.at).slice(0, 10)) + " — click to undo")}">${icon("check")} Reviewed</button>`
+      : `<button class="btn se-rev" type="button">${rv?.needsDeliveryReview ? "Verify recipients and renew review" : rv ? "Changed since review · mark reviewed again" : "Mark reviewed"}</button>`;
+    bx.querySelector("button").onclick = () => { stmtSetReview(m, xs, !current); revDraw(); }; };
   revDraw();
   sh.querySelectorAll("[data-sepdf]").forEach(a => a.onclick = e => { e.preventDefault(); const id = a.dataset.sepdf; downloadPdf(pmStatementPdfHTML(m, id, {attach:!!($("#seAttach") && $("#seAttach").checked)}), stmtFileName(pmProp(id), m)); });
   stmtWireLines(sh, m);
@@ -9600,7 +9636,7 @@ function pgPmStatements(){
     tr.innerHTML = `<td><div class="item-t">${esc(x.p.name)}</div><div class="item-s">${x.o ? esc(ownerLabel(x.o)) : `<span style="color:var(--red)">No owner on file</span>`}</div></td>
       <td>${to}</td>
       <td class="r num"><b${c.payoutC < 0 ? ' style="color:var(--red)"' : ""}>${usd(c.payoutC)}</b></td>
-      <td>${status}${(r => r ? (r.stale ? `<span class="st-rev stale" title="${esc("Reviewed by " + (r.by || "someone") + " — the numbers changed after that")}">Changed since review</span>`
+      <td>${status}${(r => r ? (r.stale ? `<span class="st-rev stale" title="${esc("Reviewed by " + (r.by || "someone") + " — the statement or recipients changed after that")}">Changed since review</span>`
         : `<span class="st-rev" title="${esc("Reviewed by " + (r.by || "someone") + " · " + fdateS(String(r.at).slice(0, 10)))}">${icon("check")} Reviewed</span>`) : "")(revOf.get(x.p.id))}</td>
       <td class="st-acts">${x.o ? `<button class="btn sm ghost" data-strc="${x.o.id}" type="button">Recipients</button>` : `<button class="btn sm" data-pp="${x.p.id}" type="button">Add owner</button>`}
         <button class="btn sm" data-pv="${x.p.id}" type="button" ${x.why ? "disabled" : ""}>${st === "sent" ? "View" : "Preview & send"}</button>
@@ -9696,6 +9732,10 @@ const billWho = () => (typeof Cloud !== "undefined" && Cloud.email) || "";
 const billFeeC = b => { if(!b || b.recover === "phd" || b.feeMode === "none") return 0; const p = pmProp(b.propertyId); return Math.round(cents(b.amount) * Number(p && p.adminRate != null ? p.adminRate : 10) / 100); };
 const billPaid = b => b.status === "paid";
 const billDays = iso => iso ? PMCore.dayNum(iso) - PMCore.dayNum(todayISO()) : null;
+function billDueSoon(b){
+  const days = billDays(b.due);
+  return b.status === "open" && days != null && days <= 7;
+}
 function billStatus(b){
   if(b.status === "void") return {k:"void", label:"Void", cls:"grey"};
   if(b.status === "paid") return {k:"paid", label:`Paid ${b.pay && b.pay.date ? fdateS(b.pay.date) : ""}`.trim(), cls:"green"};
@@ -10102,7 +10142,7 @@ function pgPmBills(){
   const v = $("#view");
 
   /* ---- numbers ---- */
-  const dueSoon = open.filter(b => { const d = billDays(b.due); return d != null && d <= 7; });
+  const dueSoon = open.filter(billDueSoon);
   const paidM = all.filter(b => b.status === "paid" && b.pay && String(b.pay.date || "").slice(0, 7) === curM);
   const toInv = all.filter(b => b.status !== "void" && b.recover === "invoice" && !b.invoiceId);
   const unpaidInv = invList().filter(x => x.status === "sent");
@@ -10110,7 +10150,7 @@ function pgPmBills(){
   const tiles = elm("div","card pf-hero");
   tiles.innerHTML = `
     <div class="pf-cell" data-bf="open"><div class="label">To pay</div><div class="pf-v">${usd(open.reduce((a, b) => a + cents(b.amount), 0))}</div><div class="pf-note">${open.length} bill${open.length === 1 ? "" : "s"}${paying.length ? ` · ${paying.length} processing` : ""}</div></div>
-    <div class="pf-cell" data-bf="due"><div class="label">Due in 7 days</div><div class="pf-v"${dueSoon.length ? ' style="color:var(--gold)"' : ""}>${dueSoon.length}</div><div class="pf-note">${dueSoon.length ? usd(dueSoon.reduce((a, b) => a + cents(b.amount), 0)) : "Nothing due this week"}</div></div>
+    <div class="pf-cell" data-bf="due"><div class="label">Due within 7 days or overdue</div><div class="pf-v"${dueSoon.length ? ' style="color:var(--gold)"' : ""}>${dueSoon.length}</div><div class="pf-note">${dueSoon.length ? usd(dueSoon.reduce((a, b) => a + cents(b.amount), 0)) : "Nothing due this week"}</div></div>
     <div class="pf-cell" data-bf="paid"><div class="label">Paid · ${esc(monthLabel(curM).split(" ")[0])}</div><div class="pf-v g">${usd(paidM.reduce((a, b) => a + cents(b.amount), 0))}</div><div class="pf-note">${paidM.length} bill${paidM.length === 1 ? "" : "s"}</div></div>
     <div class="pf-cell" data-go="pmInvoices"><div class="label">Owed by owners</div><div class="pf-v a">${usd(owedC)}</div><div class="pf-note">${toInv.length ? `${toInv.length} to invoice` : "Nothing to invoice"}${unpaidInv.length ? ` · ${unpaidInv.length} invoice${unpaidInv.length === 1 ? "" : "s"} unpaid` : ""}</div></div>`;
   v.appendChild(tiles);
@@ -10154,7 +10194,7 @@ function pgPmBills(){
 
   /* ---- list ---- */
   const f = S.ui.billF || "open", q = (S.ui.billQ || "").toLowerCase();
-  const FILT = [["open","To pay", b => b.status === "open"], ["due","Due soon", b => b.status === "open" && billDays(b.due) != null && billDays(b.due) <= 7],
+  const FILT = [["open","To pay", b => b.status === "open"], ["due","Due within 7 days or overdue", billDueSoon], ["undated","Needs due date", b => b.status === "open" && !b.due],
     ["nonk","Not in Nickel", b => billNkAddable(b)], ["phd","PHD expenses", b => b.status !== "void" && b.recover === "phd" && !b.propertyId], ["paying","Processing", b => b.status === "paying"], ["paid","Paid", b => b.status === "paid"], ["invoice","To invoice", b => b.status !== "void" && b.recover === "invoice" && !b.invoiceId],
     ["all","All", b => b.status !== "void"]];
   const bar = elm("div","sc-bar"); bar.style.marginTop = "16px";
@@ -14821,7 +14861,7 @@ function todayPm(v){
   const pct = dueC ? Math.round(recvC / dueC * 100) : 0;
   // bills
   const bills = billList(), open = bills.filter(b => b.status === "open"), paying = bills.filter(b => b.status === "paying");
-  const dueSoon = open.filter(b => (b.due || b.date || "") <= soon), lateB = open.filter(b => b.due && b.due < today);
+  const dueSoon = open.filter(billDueSoon), undated = open.filter(b => !b.due), lateB = open.filter(b => b.due && b.due < today);
   const paidWk = bills.filter(b => b.status === "paid" && b.pay && b.pay.date && PMCore.dayNum(today) - PMCore.dayNum(String(b.pay.date).slice(0, 10)) <= 7);
   // owner invoices
   const toInv = bills.filter(b => b.status !== "void" && b.recover === "invoice" && !b.invoiceId);
@@ -14830,7 +14870,7 @@ function todayPm(v){
 
   tdHero(v, [
     {label:`Rent · ${monthLabel(monthOn).split(" ")[0]}`, v:`${pct}%`, meter:pct, note:`${usd(recvC)} of ${usd(dueC)}${late.length ? ` · ${late.length} late` : ""}`, fn:toPm("pmMonth", () => S.ui.pmMonth = monthOn)},
-    {label:"Bills to pay", v:usd(open.reduce((a, b) => a + cents(b.amount), 0)), style:lateB.length ? "color:var(--red)" : "", note:open.length ? `${tdPlural(open.length, "bill")}${dueSoon.length ? `, ${dueSoon.length} due this week` : ""}` : "Nothing waiting", fn:toPm("pmBills", () => S.ui.billF = "open")},
+    {label:"Bills to pay", v:usd(open.reduce((a, b) => a + cents(b.amount), 0)), style:lateB.length ? "color:var(--red)" : "", note:open.length ? `${tdPlural(open.length, "bill")}${dueSoon.length ? `, ${dueSoon.length} due within 7 days or overdue` : ""}${undated.length ? `, ${undated.length} need a due date` : ""}` : "Nothing waiting", fn:toPm("pmBills", () => S.ui.billF = "open")},
     {label:"Payouts to send", v:String(payouts.length), style:payouts.length ? "color:var(--gold)" : "", note:(payouts.length ? usd(payouts.reduce((a, x) => a + x.c.payoutC, 0)) : "None waiting") + (ach.length ? ` · ${ach.length} awaiting ACH` : "") + (held.length ? ` · ${held.length} on hold` : ""), fn:toPm("pmMonth", () => S.ui.pmMonth = monthOn)},
     {label:"Owed by owners", v:usd(unpaid.reduce((a, x) => a + invTotals(x).dueC, 0)), cls:"a", note:unpaid.length ? `${unpaid.length} unpaid${overdue.length ? `, ${overdue.length} overdue` : ""}` : toInv.length ? `${tdPlural(toInv.length, "bill")} to invoice` : "All paid", fn:toPm("pmInvoices")}
   ]);
@@ -14849,7 +14889,7 @@ function todayPm(v){
   const billRows = open.slice().sort((a, b) => String(a.due || a.date).localeCompare(String(b.due || b.date))).map(b => {
     const st = billStatus(b), p = pmProp(b.propertyId);
     return {t:esc(b.vendor || "Vendor"), s:`${esc(p ? p.name : "")}${b.due ? ` · due ${fdateS(b.due)}` : ""}${b.memo ? ` · ${esc(b.memo)}` : ""}`, cls:st.k === "overdue" || st.k === "failed" ? "late" : "",
-      amt:usd(cents(b.amount)), btn:typeof nickelOn === "function" && nickelOn() ? (billNkAddable(b) ? "Add to Nickel" : "Pay") : "Open", primary:b.due && b.due <= soon,
+      amt:usd(cents(b.amount)), btn:typeof nickelOn === "function" && nickelOn() ? (billNkAddable(b) ? "Add to Nickel" : "Pay") : "Open", primary:billDueSoon(b),
       fn:() => typeof nickelOn === "function" && nickelOn() ? (billNkAddable(b) ? billAddToNickel([b.id]) : billPaySheet([b.id])) : billSheet(b.id)};
   });
   tdSection(left, "Bills to pay", billRows, "No bills waiting. Drop a vendor's invoice here to add one.", ["Upload invoice", () => billUploadSheet()]);
@@ -21913,7 +21953,7 @@ function pgPayouts(){
   // only a payout whose owner statement was marked reviewed (and hasn't changed since) is ready; it's locked at that amount
   const sc = typeof stmtCandidates === "function" ? stmtCandidates(m) : [];
   const revOf = x => { if(x.split){ const rs = x.rows.map(r => revOf(r)); return rs.every(r => r && !r.stale) ? rs[0] : (rs.find(r => r && r.stale) || null); }
-    const cx = sc.find(c => c.p.id === x.p.id); return cx && !cx.why ? stmtReview(m, stmtGroupFor(m, cx, sc)) : null; };
+    const cx = sc.find(c => c.p.id === x.p.id); return cx && !cx.why ? stmtReview(m, stmtGroupFor(m, cx, sc), true) : null; };
   // the owner statement was emailed: the owner has seen this amount, so it's ready to pay too
   const sentOf = x => { if(x.split) return x.rows.every(r => sentOf(r)) ? sentOf(x.rows[0]) : null;
     const cx = sc.find(c => c.p.id === x.p.id); return cx && cx.done && cx.done.state === "sent" ? cx.done : null; };
@@ -22340,12 +22380,13 @@ async function poAutoStatements(list){
       const rv = stmtReview(m, xs), sentAlready = xs.some(y => y.done && y.done.state === "sent");
       if(sentAlready) return;
       if(xs.some(y => y.why)) return skipped.push(`${cx.p.name} (no owner email)`);
+      if(rv?.needsDeliveryReview) return skipped.push(cx.p.name + " (verify recipients and renew review)");
       if(!rv || rv.stale) return skipped.push(`${cx.p.name} (statement ${rv && rv.stale ? "changed since review" : "not reviewed"})`);
       if(!xs.every(paid)) return skipped.push(`${cx.p.name} (another rental in the same email isn't paid yet)`);
       go.push(...xs);
     });
     if(go.length){
-      const {done, failed, portal} = await stmtMakeDrafts(m, go, {send:true});
+      const {done, failed, portal} = await stmtMakeDrafts(m, go, {send:true, requireCurrentReview:true});
       const n = done.filter(d => d.r && d.r.sent).length;
       actLog("rentals", `${monthLabel(m)}: ${n} owner statement${n === 1 ? "" : "s"} sent automatically after the payout${portal ? " · " + stmtPortalMsg(portal) : ""}${failed.length ? ` · ${failed.length} didn't send: ${failed[0].error}` : ""}`, {side:"pm"});
       msgs.push(`${n} statement${n === 1 ? "" : "s"} sent${portal && (portal.done.length || portal.failed.length) ? " · " + stmtPortalMsg(portal) : ""}${failed.length ? ` · ${failed.length} didn't send` : ""}`);
