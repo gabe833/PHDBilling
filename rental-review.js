@@ -125,6 +125,10 @@ window.rentalReview = (() => {
       panel.className="card rental-review";
       const sections=monthPage ? [["close","Month checks",closing]] :
         [["alerts","Exceptions",exceptions],["cost","Expense recovery",costRows],["close","Month checks",closing]];
+      if(!monthPage && window.rentalInsights && typeof Cloud!=="undefined" && Cloud?.email && typeof tkSheet==="function"){
+        sections.push(["mine","My tasks",()=>window.rentalInsights.tasks(S.tasks,Cloud.email,todayISO())]);
+      }
+      if(!sections.some(([id])=>id===pref.tab)) pref.tab=sections[0][0];
       const data=new Map();
       for(const [id,name,fn] of sections){
         try{ data.set(id,fn(m).sort((a,b)=>a.rank-b.rank || (b.age||0)-(a.age||0))); }
@@ -142,10 +146,10 @@ window.rentalReview = (() => {
         const query=pref.query.trim().toLowerCase();
         const results=(rows || []).filter(x=>(pref.all || x.rank<2) && [x.title,x.detail,x.tag].join(" ").toLowerCase().includes(query));
         const visible=results.slice(0,pref.limit);
-        find(".rr-desc").textContent=pref.tab==="cost" ? "All paid rental bills eligible for recovery. Amounts are vendor costs, not balances owed." :
+        find(".rr-desc").textContent=pref.tab==="mine" ? "Open tasks assigned to you, earliest due first." : pref.tab==="cost" ? "All paid rental bills eligible for recovery. Amounts are vendor costs, not balances owed." :
           pref.tab==="alerts" ? "Open money alerts and overdue or undated bills across periods." :
           monthLabel(m)+" · "+(pmState().meta[m]?.closed?"Closed period · ":"")+"Rent, payout and statement checks by rental.";
-        check.parentElement.hidden=pref.tab==="alerts";
+        check.parentElement.hidden=pref.tab==="alerts" || pref.tab==="mine";
         check.checked=pref.all;
         for(const button of tabs.children)button.setAttribute("aria-pressed",String(button.dataset.id===pref.tab));
         list.replaceChildren();
