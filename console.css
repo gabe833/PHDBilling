@@ -1,0 +1,138 @@
+/* Screen presentation only. The existing New look switch owns .ux2. */
+@media screen {
+  html.ux2 .app {
+    --ds-line:#dce5e3;
+    --ds-line-2:#e8eeed;
+    --ds-r:16px;
+    --ds-shadow:0 2px 5px #102e2810;
+    --ds-head:#edf3f2;
+    --ds-hover:color-mix(in srgb,var(--accent) 7%,white);
+    --tint:color-mix(in srgb,var(--dock-mint) 24%,white);
+    --muted:#526763;
+  }
+  html.ux2 .app > .main {background:#f4f7f7;min-width:0}
+  html.ux2 .topbar {background:var(--panel);border-bottom:1px solid var(--ds-line)}
+  html.ux2 .page-title {font-weight:680;letter-spacing:-.035em}
+  html.ux2 .crumb {color:var(--accent);font-size:11px;font-weight:650;letter-spacing:.09em;text-transform:uppercase}
+  html.ux2 .cmd-trigger {background:#f4f7f7;border:1px solid var(--ds-line);box-shadow:none}
+
+  /* Keep workspace colors, labels and menu positions. */
+  html.ux2 .rail {background:linear-gradient(160deg,var(--dock-2),var(--dock) 46%);border:0}
+  html.ux2 .brand .mk {background:var(--dock-mint);color:var(--dock);border-radius:11px 11px 11px 3px;font-size:19px}
+  html.ux2 .brand .wm b {font-size:16px;letter-spacing:-.03em}
+  html.ux2 .brand .wm span {color:var(--dock-muted)}
+  html.ux2 .mode-sw {background:#0003;border-radius:10px!important}
+  html.ux2 .mode-sw button {border-radius:7px!important;color:var(--dock-ink)}
+  html.ux2 .mode-sw button[aria-pressed=true] {background:#fff!important;color:var(--dock)!important}
+  html.ux2 .rail .nav-head {font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dock-muted);padding:15px 10px 6px}
+  html.ux2 .rail .nav button {color:var(--dock-ink);min-height:32px;opacity:1}
+  html.ux2 .rail .nav button .ic {color:var(--dock-muted)}
+  html.ux2 .rail .nav button:hover {background:var(--dock-3)}
+  html.ux2 .rail .nav button[aria-current=true] {background:var(--dock-mint);color:var(--dock);font-weight:650}
+  html.ux2 .rail .nav button[aria-current=true] .ic {color:inherit}
+  html.ux2 .rail .nav button[aria-current=true] .badge:not(.alert) {background:var(--dock);color:white}
+  html.ux2 .rail .nav button[aria-current=true]::before {display:none}
+  html.ux2 .rail :focus-visible {outline:2px solid white;outline-offset:-2px}
+
+  /* One summary with a leading figure. Never crop currency amounts. */
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger).pf-hero {
+    display:grid;grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));
+    gap:1px;background:var(--ds-line);border:1px solid var(--ds-line);
+    border-radius:var(--ds-r);overflow:hidden;box-shadow:var(--ds-shadow)
+  }
+  html.ux2 #view .ux-month-top .ux-ledger.pf-hero {grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr))}
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) > .pf-cell {
+    border:0;border-radius:0;background:white;padding:18px;box-shadow:none;
+    min-width:0;transform:none;overflow-wrap:anywhere
+  }
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) .pf-v {
+    font:650 clamp(21px,2vw,30px)/1.18 var(--sans);font-variant-numeric:tabular-nums;
+    letter-spacing:-.035em;margin:9px 0 6px;white-space:normal
+  }
+  html.ux2 #view .ux-ledger .pf-v {font-size:20px}
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) .label {font-weight:600;color:var(--ink-2)}
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) .pf-note {white-space:normal;line-height:1.45}
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) > .pf-cell:first-child {
+    background:repeating-radial-gradient(circle at 110% -20%,transparent 0 13px,#ffffff0a 14px 15px),
+      linear-gradient(130deg,var(--dock),var(--accent));color:white
+  }
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) > .pf-cell:first-child :is(.label,.pf-note,.pf-v) {color:white}
+  html.ux2 #view .td-hero .pm-meter {background:#ffffff38;margin:10px 0 7px}
+  html.ux2 #view .td-hero .pm-meter i {background:var(--dock-mint)}
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) > .pf-cell:is([role=button],[data-c]):hover {background-color:var(--tint);box-shadow:inset 0 0 0 2px var(--dock-mint)}
+  html.ux2 #view .ux-lanes > .pf-cell.is-on {box-shadow:inset 0 -4px var(--dock-mint)}
+  html.ux2 #view .ux-lanes > .is-on:not(:first-child) {background:var(--tint);box-shadow:inset 0 -4px var(--accent)}
+
+  /* Group shortcuts and separate interactive reviews from the task lists. */
+  html.ux2 .or-shortcuts {margin:0;gap:6px}
+  html.ux2 .or-shortcuts .btn {border-radius:20px;padding:8px 14px;box-shadow:none}
+  html.ux2 .or-shortcuts .btn:not([aria-pressed=true]) {background:var(--tint);color:var(--dock);border:1px solid transparent}
+  html.ux2 .or-shortcuts .btn:hover {border-color:var(--accent)}
+  html.ux2 .or-quick .or-review {margin:12px 0 0}
+  html.ux2 #view :is(.ri-cash,.ri-history,.or-review) summary {padding:15px 20px;color:var(--dock)}
+  html.ux2 #view :is(.ri-cash,.ri-history,.or-review) summary::marker {color:var(--accent)}
+  html.ux2 #view :is(.ri-cash,.ri-history,.or-review) summary:hover {background:var(--ds-hover)}
+  html.ux2 .rr-head strong,html.ux2 .td-card .card-h h3 {font-size:16px;letter-spacing:-.025em}
+  html.ux2 .rr-tabs button[aria-pressed=true] {background:var(--dock);border-color:var(--dock);color:white}
+  html.ux2 .rr-tools,html.ux2 .td-card .card-h {background:#f8fbfa}
+  html.ux2 .td-n {padding:3px 8px;border-radius:20px;color:var(--dock);background:var(--tint);font-weight:600}
+  html.ux2 .td-r,html.ux2 .rr-row {padding:15px 18px}
+  html.ux2 :is(.td-r,.rr-row):hover {background:var(--ds-hover)}
+  html.ux2 .td-t :is(b,span) {white-space:normal;overflow-wrap:anywhere}
+  html.ux2 .td-t span {margin-top:3px}
+  html.ux2 .td-col {min-width:0}
+
+  /* Keep scroll containers, sticky columns and colored status rows intact. */
+  html.ux2 #view table.tbl th {background:var(--ds-head);color:#405955;font-size:12px;font-weight:650;padding-block:13px}
+  html.ux2 #view table.tbl td {padding-block:14px;line-height:1.45}
+  html.ux2 #view table.tbl :is(.num,.r) {font-variant-numeric:tabular-nums lining-nums}
+  html.ux2 #view table.tbl td.r {font-weight:550}
+  html.ux2 #view table.tbl .item-t {font-weight:620}
+  html.ux2 #view table.tbl tbody tr:nth-child(even):not([class],[style]) {background:#f8fbfa}
+  html.ux2 #view table.tbl tbody tr:is(:hover,:focus-within) td {background:var(--ds-hover)}
+  html.ux2 #view table.tbl tbody tr:focus-within {outline:2px solid var(--accent);outline-offset:-2px}
+}
+@media screen and (min-width:901px) {
+  html.ux2 .page-title {font-size:30px}
+  html.ux2 .content,html.ux2 .topbar {padding-inline:clamp(22px,2.4vw,40px)}
+  html.ux2 .content {padding-top:22px}
+  html.ux2 .app {--ds-gap:20px}
+}
+@media screen and (max-width:1100px) {
+  html.ux2 #view :is(.td-hero,.ux-lanes).pf-hero {grid-template-columns:repeat(2,minmax(0,1fr))}
+  html.ux2 #view :is(.td-hero,.ux-lanes,.ux-ledger) > .pf-cell {padding:14px}
+}
+@media screen and (max-width:660px) {
+  html.ux2 .app {--ds-gap:12px}
+  html.ux2 .rail .nav button,html.ux2 .mode-sw button {min-height:42px}
+  html.ux2 .rr-head strong {width:100%}
+  html.ux2 .rr-tabs {display:grid;grid-template-columns:1fr 1fr;width:100%}
+  html.ux2 .rr-tabs button {padding:6px 4px}
+  html.ux2 #view :is(.ri-cash,.or-review,.ri-history) summary {padding:14px}
+  html.ux2 .ri-cash summary :is(span,b) {display:block;float:none;margin:5px 0 0}
+  html.ux2 .td-r,html.ux2 .rr-row {padding:12px}
+  html.ux2 .or-shortcuts .btn {padding:7px 9px}
+}
+@media screen {
+  html.ux2 #view .ux-ledger > .pf-cell:first-child {--gold:#ffe597}
+  html.ux2 #view :is(.ux-sec-in,.ux-sec-b,.tbl-wrap) {min-width:0}
+  html.ux2 #view .ux-sec-b {grid-template-columns:minmax(0,1fr)}
+  html.ux2 #view .tbl-wrap {max-width:100%;overflow-x:auto}
+  html.ux2 #view .bl-q > * {min-width:0}
+  html.ux2 #view .bl-qh {flex-wrap:wrap}
+  html.ux2 #view .bl-quick {container-type:inline-size}
+  @container (max-width: 1050px) and (min-width: 620px) {
+    html.ux2 #view .bl-q {grid-template-columns:1.25fr 1.2fr minmax(145px,1fr) 145px}
+    html.ux2 #view .bl-q #bqM {grid-column:span 2}
+  }
+  @container (width < 620px) {
+    html.ux2 #view .bl-q {grid-template-columns:repeat(2,minmax(0,1fr))}
+    html.ux2 #view .bl-q :is(#bqM,#bqP,#bqR,#bqGo) {grid-column:1/-1}
+  }
+}
+@media screen and (min-width:901px) and (max-width:1450px) {
+  html.ux2 #view table.pm-tbl :is(th,td) {padding-inline:8px}
+  html.ux2 #view table.pm-tbl td:first-child {min-width:150px}
+  html.ux2 #view table.pm-tbl .item-t {white-space:normal;overflow-wrap:anywhere}
+  html.ux2 #view table.pm-tbl .pm-in {width:104px}
+}
