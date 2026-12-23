@@ -37,7 +37,16 @@ const brAcct = k => BR_ACCTS.find(a => a.key === k) || BR_ACCTS[0];
 const brTx = k => Object.values(((BR().accts[k] || {}).txns) || {}).sort((a, b) => String(a.posted || a.date).localeCompare(String(b.posted || b.date)) || (a.seq || 0) - (b.seq || 0));
 const brMonthTx = (k, m) => brTx(k).filter(t => String(t.date).slice(0, 7) === m);
 const brNoteKey = (k, id) => k + "|" + id;
-const C = n => Math.round(Number(String(n == null ? "" : n).replace(/[$,\s]/g, "")) * 100) || 0;
+function brMoney(value, row){
+  const raw = String(value ?? "").trim();
+  const accounting = raw.startsWith("(") && raw.endsWith(")");
+  const v = accounting ? raw.slice(1,-1).trim() : raw;
+  const m = /^(-?\$?|\$-)(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(v);
+  if(!m || (accounting && m[1].includes("-"))) throw new Error("Check amount or balance on CSV row " + row);
+  const n = Number(m[2].replace(/,/g,"")) * 100 + Number((m[3] || "").padEnd(2,"0"));
+  if(!Number.isSafeInteger(n)) throw new Error("Amount too large on CSV row " + row);
+  return accounting || m[1].includes("-") ? -n : n;
+}
 
 /* ---------- CSV import ---------- */
 function brCsv(text){
@@ -51,6 +60,7 @@ function brCsv(text){
     else if(ch === "\n" || ch === "\r"){ if(ch === "\r" && text[i + 1] === "\n") i++; row.push(f); f = ""; if(row.some(x => x !== "")) rows.push(row); row = []; }
     else f += ch;
   }
+  if(q) throw new Error("Unclosed quote in bank CSV");
   row.push(f); if(row.some(x => x !== "")) rows.push(row);
   return rows;
 }
@@ -64,25 +74,66 @@ function brParse(text){
   if(iD < 0 || (iA < 0 && iDr < 0 && iCr < 0)) throw new Error("Couldn't find the Date and Amount columns — export the bank's CSV with those headers");
   const iso = d => { const s = String(d || "").trim(); let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if(m) return `${m[1]}-${m[2]}-${m[3]}`;
     m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/); if(m) return `${m[3].length === 2 ? "20" + m[3] : m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`; return ""; };
-  const out = [];
+  const out = [], occurrences = new Map();
   rows.slice(1).forEach((r, n) => {
-    const date = iso(r[iD]); if(!date) return;
-    let amtC = iA >= 0 ? C(r[iA]) : C(r[iCr]) - Math.abs(C(r[iDr]));
+    const row = n + 2, date = iso(r[iD]);
+    if(r.length !== H.length || !date || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date)
+      throw new Error("Check date or column count on CSV row " + row);
+    const cr = (r[iCr] || "").trim(), dr = (r[iDr] || "").trim();
+    let amtC;
+    if(iA >= 0) amtC = brMoney(r[iA], row);
+    else {
+      const credit = cr ? brMoney(cr,row) : 0, debit = dr ? brMoney(dr,row) : 0;
+      if((!cr && !dr) || (credit && debit)) throw new Error("Check debit and credit on CSV row " + row);
+      amtC = credit - Math.abs(debit);
+    }
     const t = {date, posted:iP >= 0 ? String(r[iP] || "").trim() : "", desc:String(r[iDesc] || "").trim(), ref:iRef >= 0 ? String(r[iRef] || "").trim() : "",
-      cp:iCp >= 0 ? String(r[iCp] || "").trim() : "", amtC, balC:iBal >= 0 && String(r[iBal]).trim() !== "" ? C(r[iBal]) : null, type:iT >= 0 ? String(r[iT] || "").trim() : "", seq:n};
+      cp:iCp >= 0 ? String(r[iCp] || "").trim() : "", amtC, balC:iBal >= 0 && String(r[iBal]).trim() !== "" ? brMoney(r[iBal],row) : null, type:iT >= 0 ? String(r[iT] || "").trim() : "", seq:n};
     t.id = iId >= 0 && String(r[iId] || "").trim() ? String(r[iId]).trim() : "h_" + brHash([t.date, t.posted, t.desc, t.ref, t.amtC, t.balC].join("|"));
+    if(iId < 0 || !String(r[iId] || "").trim()){
+      const base = t.id, occurrence = (occurrences.get(base) || 0) + 1;
+      occurrences.set(base, occurrence);
+      if(occurrence > 1) t.id += "_" + occurrence;
+      t.syntheticId = true;
+    }
+    if(t.id in Object.prototype) throw new Error("Invalid transaction ID on CSV row " + row);
     out.push(t);
   });
   if(!out.length) throw new Error("No dated transactions in the file");
   return out;
 }
-function brImport(k, text, fileName){
-  const list = brParse(text), B = BR(), A = B.accts[k] = B.accts[k] || {txns:{}, files:[]};
-  let added = 0, same = 0;
+function brImport(k, text, fileName, preview = false){
+  const list = brParse(text), B = BR(), current = B.accts[k] || {txns:{}, files:[]};
+  const pending = new Map(), repeats = [], overlaps = [];
+  let credits = 0, debits = 0;
+  const core = t => JSON.stringify([t.date, t.amtC, t.balC, t.ref, t.desc, t.cp, t.posted, t.type]);
+  for(const t of list){
+    const old = pending.get(t.id) || current.txns[t.id];
+    if(old){
+      if(core(old) !== core(t)) throw new Error("Conflicting transaction ID on CSV row " + (t.seq + 2) + ". Nothing imported.");
+      if(t.syntheticId) overlaps.push(t.seq + 2);
+      continue;
+    }
+    const m = t.date.slice(0,7);
+    if(B.recs[k+"|"+m]?.status === "final") throw new Error("Reopen " + m + " before importing new lines. Nothing imported.");
+    if(t.syntheticId && /_\d+$/.test(t.id.slice(2))) repeats.push(t.seq + 2);
+    pending.set(t.id,t);
+    if(t.amtC < 0) debits -= t.amtC; else credits += t.amtC;
+  }
+  const ds = list.map(t => t.date).sort(), added = pending.size, same = list.length - added;
+  const result = {added,same,from:ds[0],to:ds[ds.length-1]};
+  const summary = [brAcct(k).name, fileName, ds[0]+" to "+result.to,
+    list.length+" rows, "+added+" new, "+same+" already present",
+    "New debits "+usd(debits)+" / credits "+usd(credits)];
+  if(repeats.length) summary.push("Identical lines without bank IDs will be kept separately. Verify rows "+repeats.slice(0,10).join(", "));
+  if(overlaps.length) summary.push("Possible overlaps without IDs skipped on rows "+overlaps.slice(0,10).join(", ")+". Use a bank export with IDs if these are separate payments.");
+  if(!added){ if(preview && overlaps.length) alert(summary.join("\n")); return result; }
+  if(preview && !confirm(summary.join("\n")+"\n\nImport these new lines?")) return null;
   snapshot();
-  list.forEach(t => { if(A.txns[t.id]) same++; else { A.txns[t.id] = Object.assign(t, {at:new Date().toISOString()}); added++; } });
-  const ds = list.map(t => t.date).sort();
-  A.files = (A.files || []).concat([{name:String(fileName || "CSV").slice(0, 120), at:new Date().toISOString(), by:(typeof billWho === "function" ? billWho() : ""), rows:list.length, added, from:ds[0], to:ds[ds.length - 1]}]).slice(-40);
+  const at = new Date().toISOString();
+  const A = B.accts[k] = current;
+  pending.forEach(t => { A.txns[t.id] = {...t, at, sourceFile:String(fileName || "CSV").slice(0,120)}; });
+  A.files = (A.files || []).concat([{name:String(fileName || "CSV").slice(0, 120), at, by:(typeof billWho === "function" ? billWho() : ""), rows:list.length, ...result}]).slice(-40);
   commit();
   actLog("finance", `Bank reconciliation · ${brAcct(k).name}: imported ${fileName || "a CSV"} — ${added} new transaction${added === 1 ? "" : "s"}${same ? `, ${same} already here` : ""} (${fdateS(ds[0])} – ${fdateS(ds[ds.length - 1])})`, {side:"pm"});
   return {added, same, from:ds[0], to:ds[ds.length - 1]};
@@ -110,30 +161,71 @@ function brCat(k, t){
 function brMatchAll(k, txs){
   const res = new Map(), note = id => BR().notes[brNoteKey(k, id)];
   const refIx = typeof finRefIndex === "function" ? finRefIndex() : new Map();
-  // owner payouts: by reference; a payment and its own cancellation (same reference, opposite amount) cancel out
-  const byRef = new Map();
-  txs.forEach(t => { const c = brCat(k, t); if(c !== "owner_payout" && c !== "owner_return" && c !== "vendor" && c !== "vendor_return") return; const r = String(t.ref || "").toUpperCase(); if(!r) return; (byRef.get(r) || byRef.set(r, []).get(r)).push(t); });
-  const all = brTx(k);
-  byRef.forEach((list, ref) => {
-    const every = all.filter(t => String(t.ref || "").toUpperCase() === ref);          // the whole history, not just this month
-    every.filter(t => t.amtC > 0).forEach(ret => { const pay = every.find(p => p.amtC === -ret.amtC && !res.has(p.id + "#pair") && String(p.date) <= String(ret.date));
-      if(pay){ res.set(pay.id + "#pair", ret.id); res.set(ret.id, {st:"reversed", why:`Cancelled — returns the ${usd(-pay.amtC)} payment of ${fdateS(pay.date)} (same reference ${ref})`, pair:pay.id}); res.set(pay.id, {st:"reversed", why:`Cancelled on ${fdateS(ret.date)} — the money came back (same reference ${ref})`, pair:ret.id}); } });
-  });
+  // Pair reversals in the same account before counting competing debits.
+  const all = brTx(k), refs = new Map(), vendors = new Map(), claims = new Map();
+  const refOf = t => String(t.ref || "").trim().toUpperCase();
+  const bills = typeof billList === "function" ? billList().filter(b => b.status !== "void") : [];
+  const byAmount = new Map();
+  for(const b of bills){
+    const amount = cents(b.amount);
+    if(!byAmount.has(amount)) byAmount.set(amount, []);
+    byAmount.get(amount).push(b);
+  }
+  for(const account of new Set([k,...Object.keys(BR().accts)])){
+    const lines = account === k ? all : brTx(account), buckets = new Map(), pairs = new Map();
+    for(const t of lines){
+      const cat = brCat(account,t), ref = refOf(t);
+      if(!ref || !["owner_payout","owner_return","vendor","vendor_return"].includes(cat)) continue;
+      if(!buckets.has(ref)) buckets.set(ref,[]);
+      buckets.get(ref).push(t);
+    }
+    for(const [ref, linesForRef] of buckets){
+      for(const ret of linesForRef.filter(t => t.amtC > 0)){
+        const pay = linesForRef.find(t => t.amtC === -ret.amtC && !pairs.has(t.id) && t.date <= ret.date &&
+          ((brCat(account,t) === "vendor" && brCat(account,ret) === "vendor_return") ||
+           (brCat(account,t) === "owner_payout" && brCat(account,ret) === "owner_return")));
+        if(!pay) continue;
+        pairs.set(pay.id,ret.id); pairs.set(ret.id,pay.id);
+        if(account === k){
+          res.set(ret.id,{st:"reversed",why:"Returned payment from "+fdateS(pay.date),pair:pay.id});
+          res.set(pay.id,{st:"reversed",why:"Cancelled on "+fdateS(ret.date),pair:ret.id});
+        }
+      }
+      if(account === k) refs.set(ref,linesForRef.filter(t => !pairs.has(t.id)));
+    }
+    for(const t of lines){
+      if(t.amtC >= 0 || pairs.has(t.id) || brCat(account,t) !== "vendor") continue;
+      const no = (refOf(t).match(/\d{2,}/) || [])[0];
+      const candidates = (byAmount.get(-t.amtC) || []).filter(b =>
+        (no && String(b.billNo || "").replace(/\D/g,"") === no) ||
+        (t.cp && vendorKey(b.vendor) === vendorKey(t.cp)));
+      if(account === k) vendors.set(t.id,candidates);
+      for(const b of candidates) claims.set(b.id,(claims.get(b.id) || 0)+1);
+    }
+  }
   txs.forEach(t => {
     if(res.has(t.id)) return;
-    const c = brCat(k, t), ref = String(t.ref || "").toUpperCase(), n = note(t.id);
+    const c = brCat(k, t), ref = refOf(t), n = note(t.id);
     let out = null;
     if(c === "owner_payout"){
-      const rows = refIx.get(ref) || [], o = typeof finOwnRef === "function" ? finOwnRef(ref) : null;
+      const rows = [...new Set(refIx.get(ref) || [])], o = typeof finOwnRef === "function" ? finOwnRef(ref) : null;
       if(rows.length){
-        const recC = rows.reduce((a, r) => a + cents(r.paidOut.amount || 0), 0), grp = rows[0].paidOut.group;
-        const recs = rows.map(r => ({label:`${(pmProp(r.propertyId) || {}).name || "?"} · ${monthLabel(r.month)}`, pid:r.propertyId, m:r.month}));
-        const amtOk = grp ? true : Math.abs(recC + t.amtC) <= 1;
-        // the same reference paid twice in the bank (neither cancelled) is a duplicate
-        const live = all.filter(x => String(x.ref || "").toUpperCase() === ref && x.amtC < 0 && !(res.get(x.id) || {}).pair);
-        out = live.length > 1 ? {st:"review", why:`Paid ${live.length} times under ${ref} — check it isn't a duplicate payout`, recs, dup:true}
-          : amtOk ? {st:"matched", why:`Owner payout recorded in the console (${ref})${grp ? " — one of a group payout" : ""}`, recs}
-          : {st:"review", why:`The console recorded ${usd(recC)} under ${ref}; the bank shows ${usd(-t.amtC)}`, recs, amt:true};
+        const recC = rows.reduce((a,r) => a + cents(r.paidOut.amount || 0),0);
+        const recs = rows.map(r => ({label:(pmProp(r.propertyId) || {}).name || "?", pid:r.propertyId, m:r.month}));
+        const legs = r => [...new Set((r.paidOut.group?.refs || [ref]).map(x => String(x).trim().toUpperCase()))].sort();
+        const group = rows.some(r => r.paidOut.group), expected = legs(rows[0]);
+        const inconsistent = !expected.includes(ref) || rows.some(r =>
+          JSON.stringify(legs(r)) !== JSON.stringify(expected) ||
+          (r.paidOut.group?.totalC != null && r.paidOut.group.totalC !== recC));
+        const parts = expected.map(id => refs.get(id) || []);
+        const duplicate = parts.some(xs => xs.filter(t => t.amtC < 0).length > 1);
+        const incomplete = parts.some(xs => xs.length !== 1 || xs[0].amtC >= 0 || brCat(k,xs[0]) !== "owner_payout");
+        const actual = parts.flat().reduce((a,t) => a-t.amtC,0);
+        if(duplicate) out = {st:"review",dup:true,why:"Multiple debits for a payout reference. Check for duplicate payment.",recs};
+        else if(inconsistent || incomplete || actual !== recC)
+          out = {st:"review",amt:true,why:(inconsistent ? "Conflicting payout records. " : incomplete ? "Missing or returned payout. " : "")+
+            "Expected "+usd(recC)+", bank "+usd(actual)+", difference "+usd(Math.abs(actual-recC)),recs};
+        else out = {st:"matched",why:(group ? "Group payout" : "Owner payout")+" reconciled: "+usd(actual),recs};
       } else if(o && o.props.length){
         out = {st:"review", why:`Looks like ${o.props.map(p => p.name).join(" / ")} · ${monthLabel(o.month)}, but no payout is recorded under ${ref} in the console`, recs:o.props.map(p => ({label:`${p.name} · ${monthLabel(o.month)}`, pid:p.id, m:o.month}))};
       } else out = {st:"unmatched", why:`No owner payout in the console has the reference ${ref || "on this line"}`};
@@ -146,9 +238,11 @@ function brMatchAll(k, txs){
         : {st:"review", why:rows.length ? `MagicDoor-paid payouts that week add up to ${usd(sumC)}, not ${usd(-t.amtC)}` : "No owner payouts recorded as paid by MagicDoor within 10 days"};
     }
     else if(c === "vendor" || c === "vendor_return"){
-      const no = (String(t.ref || "").match(/\d{2,}/) || [])[0], amt = Math.abs(t.amtC);
-      const bills = billList().filter(b => b.status !== "void" && Math.abs(cents(b.amount) - amt) <= 1 && ((no && String(b.billNo || "").replace(/\D/g, "") === no) || (t.cp && vendorKey(b.vendor) === vendorKey(t.cp))));
-      out = bills.length === 1 ? {st:"matched", why:`Bill ${bills[0].billNo || ""} — ${bills[0].vendor} ${usd(cents(bills[0].amount))}`, recs:[{label:`${bills[0].vendor} · ${usd(cents(bills[0].amount))}`, bill:bills[0].id}]}
+      const bills = vendors.get(t.id) || [];
+      out = c === "vendor_return" ? {st:"review",why:"Return without a matching debit",amt:true}
+        : bills.length === 1 && claims.get(bills[0].id) > 1 ?
+          {st:"review",dup:true,why:"Several bank debits could pay this bill. Check for a duplicate.",recs:[{label:bills[0].vendor,bill:bills[0].id}]}
+        : bills.length === 1 ? {st:"matched", why:`Bill ${bills[0].billNo || ""} — ${bills[0].vendor} ${usd(cents(bills[0].amount))}`, recs:[{label:`${bills[0].vendor} · ${usd(cents(bills[0].amount))}`, bill:bills[0].id}]}
         : bills.length ? {st:"review", why:`${bills.length} bills could be this one`, recs:bills.map(b => ({label:`${b.vendor} · ${fdateS(b.date)}`, bill:b.id}))}
         : {st:"unmatched", why:"No bill in the console for this payment"};
     }
@@ -157,7 +251,7 @@ function brMatchAll(k, txs){
     else if(c === "transfer_out" || c === "transfer_in") out = {st:n && n.note ? "explained" : "classified", why:t.ref ? `Transfer: ${t.ref}` : "Transfer between accounts"};
     else if(c === "payroll") out = {st:"classified", why:"Staff pay run"};
     else out = {st:"unmatched", why:c === "owner_in" ? "Money from an owner — say what it's for" : "Nothing in the console explains this line yet"};
-    if(n && n.note && (out.st === "unmatched" || out.st === "review")) out = Object.assign({}, out, {st:"explained", why:n.note, was:out.why});
+    if(n && n.note && !out.dup && !out.amt && (out.st === "unmatched" || out.st === "review")) out = Object.assign({}, out, {st:"explained", why:n.note, was:out.why});
     res.set(t.id, out);
   });
   return res;
@@ -169,7 +263,7 @@ function brMonth(k, m){
   // opening: the balance just before the month's first line (bank's own running balance)
   const before = all.filter(t => String(t.date).slice(0, 7) < m), first = txs[0], last = txs[txs.length - 1];
   const openC = first && first.balC != null ? first.balC - first.amtC : before.length && before[before.length - 1].balC != null ? before[before.length - 1].balC : null;
-  const closeC = last && last.balC != null ? last.balC : openC;
+  const closeC = last && last.balC != null ? last.balC : null;
   let inC = 0, outC = 0, xferC = 0;
   txs.forEach(t => { const c = brCat(k, t), dir = (BR_CATS[c] || [])[1]; if(dir === "xfer") xferC += t.amtC; else if(t.amtC > 0) inC += t.amtC; else outC += t.amtC; });
   const netC = txs.reduce((a, t) => a + t.amtC, 0);
@@ -178,14 +272,29 @@ function brMonth(k, m){
   // owner payouts the console has as sent from this account in the month that the bank doesn't show yet
   const outstanding = [];
   if(brAcct(k).key === "nk-6588"){
-    const refs = new Set(all.filter(t => t.amtC < 0).map(t => String(t.ref || "").toUpperCase()));
+    const refs = new Set(all.filter(t => t.amtC < 0 && !(M.get(t.id) || {}).pair).map(t => String(t.ref || "").toUpperCase()));
     Object.values(pmState().rows).forEach(r => { const po = r.paidOut; if(!po || po.by !== "Nickel" || !po.date || String(po.date).slice(0, 7) !== m) return;
       // a group payout's ref is its bill numbers joined ("OWN-…-JOINT + OWN-…-SUSAN + …"): each one is its own bank line
       const rs = [...new Set([po.ref, ...((po.group || {}).refs || [])].filter(Boolean).flatMap(x => String(x).split(/\s*[+,]\s*/)).map(x => x.trim().toUpperCase()).filter(Boolean))];
       rs.forEach(ref => { if(!refs.has(ref) && !outstanding.some(o => o.ref === ref)) outstanding.push({ref, row:r, amtC:po.group ? null : cents(po.amount || 0)}); }); });
   }
   const ex = txs.filter(t => { const s = (M.get(t.id) || {}).st; return s === "unmatched" || s === "review"; });
-  return {k, m, txs, M, openC, closeC, inC, outC, xferC, netC, gapC, outstanding, ex, rec:BR().recs[k + "|" + m] || null};
+  const rec = BR().recs[k+"|"+m];
+  let balance = openC;
+  const broken = txs.some(t => {
+    balance += t.amtC;
+    return t.balC != null && t.balC !== balance;
+  });
+  const priorKey = new Date(Date.UTC(Number(m.slice(0,4)), Number(m.slice(5,7))-2, 1)).toISOString().slice(0,7);
+  const prior = BR().recs[k+"|"+priorKey];
+  const blocked = prior?.status === "final" && prior.closeC != null && prior.closeC !== openC
+    ? "Opening balance differs from the prior finalized close." :
+    gapC == null ? "Import a statement with running balances." :
+    gapC !== 0 || broken ? "Check running balances and transaction order." :
+    ex.length || outstanding.length ? "Resolve the open exceptions first." : "";
+  const signature = brHash(JSON.stringify(txs.map(t => [t.id,t.date,t.amtC,t.balC,t.ref,brCat(k,t),M.get(t.id)?.st,BR().notes[brNoteKey(k,t.id)]?.note])));
+  const stale = rec?.status === "final" && !!(blocked || rec.openC !== openC || rec.closeC !== closeC || (rec.signature && rec.signature !== signature));
+  return {blocked,signature,stale,k, m, txs, M, openC, closeC, inC, outC, xferC, netC, gapC, outstanding, ex, rec:BR().recs[k + "|" + m] || null};
 }
 
 /* ---------- rent allocation (MagicDoor) ---------- */
@@ -225,7 +334,7 @@ function pgBankRec(){
   $("#pgSub").textContent = `${A.name} ····${A.last4} · ${monthLabel(m)} · bank lines matched to the console's records; nothing here moves money`;
   const pick = document.createElement("input"); pick.type = "file"; pick.accept = ".csv,text/csv"; pick.style.display = "none"; document.body.appendChild(pick);
   pick.onchange = () => { const f = pick.files && pick.files[0]; if(!f) return; const r = new FileReader();
-    r.onload = () => { try{ const x = brImport(k, r.result, f.name); toast(`${x.added} new line${x.added === 1 ? "" : "s"}${x.same ? ` · ${x.same} already imported` : ""}`, true); if(x.to) ui.brMonth = String(x.to).slice(0, 7); render(); }catch(e){ toast(e.message); } pick.remove(); };
+    r.onload = () => { try{ const x = brImport(k, r.result, f.name, true); if(!x){ pick.remove(); return; } toast(`${x.added} new line${x.added === 1 ? "" : "s"}${x.same ? ` · ${x.same} already imported` : ""}`, true); if(x.to) ui.brMonth = String(x.to).slice(0, 7); render(); }catch(e){ toast(e.message); } pick.remove(); };
     r.readAsText(f); };
   actions([["Import bank CSV", () => pick.click(), "primary"]]);
   const v = $("#view");
@@ -246,24 +355,29 @@ function pgBankRec(){
     const c = elm("div", "card");
     c.innerHTML = `<div class="empty"><b>No bank lines for ${esc(monthLabel(m))} yet</b>
       <p>${A.key.startsWith("nk") ? `In Nickel: Banking → ${esc(A.name.replace("Nickel ", ""))} → Export → <b>Balance transactions</b> (CSV) for the month, then press <b>Import bank CSV</b>.` : "Download the account's transactions as CSV from the bank's website (Date, Description, Amount and Balance columns), then press Import bank CSV."}
-      Importing the same file again adds nothing — every line is kept once by the bank's own ID.</p>
+      Importing the same file again adds nothing — use bank IDs and running balances for reliable matching.</p>
       ${files.length ? `<p class="muted">Last import: ${esc(files[files.length - 1].name)} · ${esc(fdateS(String(files[files.length - 1].at).slice(0, 10)))} · covers ${esc(fdateS(files[files.length - 1].from))} – ${esc(fdateS(files[files.length - 1].to))}</p>` : ""}</div>`;
     v.appendChild(c); return;
   }
 
   // summary strip
-  const fin = D.rec && D.rec.status === "final";
+  const fin = D.rec && D.rec.status === "final" && !D.stale;
   const sum = elm("div", "br-sum");
   const box = (l, c, sub, cls) => `<div class="br-box ${cls || ""}"><span>${l}</span><b class="num">${c == null ? "—" : (c < 0 ? "−" : "") + usd(Math.abs(c))}</b>${sub ? `<em>${sub}</em>` : ""}</div>`;
   sum.innerHTML = box("Opening balance", D.openC, "from the bank's running balance")
     + box("Money in", D.inC, `${D.txs.filter(t => t.amtC > 0 && (BR_CATS[brCat(k, t)] || [])[1] !== "xfer").length} lines`)
     + box("Money out", D.outC, `${D.txs.filter(t => t.amtC < 0 && (BR_CATS[brCat(k, t)] || [])[1] !== "xfer").length} lines`)
     + box("Transfers", D.xferC, "between PHD's accounts")
-    + box("Closing balance", D.closeC, D.gapC == null ? "" : Math.abs(D.gapC) <= 1 ? "opening + lines = closing ✓" : `${usd(Math.abs(D.gapC))} the import doesn't explain`, D.gapC != null && Math.abs(D.gapC) > 1 ? "bad" : "")
-    + box(fin ? "Finalized" : "Left to explain", fin ? null : D.ex.length + D.outstanding.length, fin ? `by ${esc(String(D.rec.by || "").split("@")[0])} · ${esc(fdateS(String(D.rec.at).slice(0, 10)))}` : D.ex.length + D.outstanding.length ? "see Exceptions" : "everything is explained", fin ? "ok" : D.ex.length + D.outstanding.length ? "warn" : "ok");
+    + box("Closing balance", D.closeC, D.gapC == null ? "" : D.gapC === 0 ? "opening + lines = closing ✓" : `${usd(Math.abs(D.gapC))} the import doesn't explain`, D.gapC != null && D.gapC !== 0 ? "bad" : "")
+    + box(fin ? "Finalized" : D.blocked || D.stale ? "Review required" : "Left to explain", fin ? null : D.ex.length + D.outstanding.length, fin ? `by ${esc(String(D.rec.by || "").split("@")[0])} · ${esc(fdateS(String(D.rec.at).slice(0, 10)))}` : D.ex.length + D.outstanding.length ? "see Exceptions" : D.blocked || D.stale ? "see report" : "everything is explained", fin ? "ok" : D.blocked || D.stale || D.ex.length + D.outstanding.length ? "warn" : "ok");
   // the count box shows a number, not money
   sum.lastElementChild.querySelector("b").textContent = fin ? "✓" : String(D.ex.length + D.outstanding.length);
   v.appendChild(sum);
+  if(D.blocked || D.stale){
+    const banner = elm("div", "pm-banner");
+    banner.textContent = (D.stale ? "Previously finalized. Reopen to review changes. " : "") + D.blocked;
+    v.appendChild(banner);
+  }
 
   if(tab === "cash") brCashTab(v, D);
   else if(tab === "ex") brExTab(v, D);
@@ -301,7 +415,7 @@ function brCashTab(v, D){
 function brExTab(v, D){
   const c = elm("div", "card");
   const groups = [
-    ["Duplicate payouts to check", D.ex.filter(t => (D.M.get(t.id) || {}).dup)],
+    ["Possible duplicate payments", D.ex.filter(t => (D.M.get(t.id) || {}).dup)],
     ["Amounts that differ from the console", D.ex.filter(t => (D.M.get(t.id) || {}).amt)],
     ["Likely matches to confirm", D.ex.filter(t => { const x = D.M.get(t.id) || {}; return x.st === "review" && !x.dup && !x.amt; })],
     ["Bank lines nothing explains", D.ex.filter(t => (D.M.get(t.id) || {}).st === "unmatched")]
@@ -315,7 +429,7 @@ function brExTab(v, D){
     h += `<div class="br-exh">Owner payouts the console has as sent that the bank doesn't show · ${D.outstanding.length}</div><div class="tbl-wrap"><table class="tbl"><tbody>${D.outstanding.map(o => `<tr><td><div class="item-t">${esc((pmProp(o.row.propertyId) || {}).name || "")} · ${esc(monthLabel(o.row.month))}</div><div class="item-s mono-s">${esc(o.ref)} · recorded ${esc(fdateS(o.row.paidOut.date))}${o.row.paidOut.pending ? " · pending" : ""}</div></td>
       <td class="muted">Not in this import yet — still processing, sent from another account, or missing from the CSV</td><td class="r num">${o.amtC == null ? "group" : usd(o.amtC)}</td></tr>`).join("")}</tbody></table></div>`;
   }
-  if(D.gapC != null && Math.abs(D.gapC) > 1) h = `<div class="pm-banner">The bank's balances don't add up across this import: opening ${usd(D.openC)} plus the lines doesn't reach the closing ${usd(D.closeC)} (${usd(Math.abs(D.gapC))} apart). Some lines are missing — import the full month again.</div>` + h;
+  if(D.gapC != null && D.gapC !== 0) h = `<div class="pm-banner">The bank's balances don't add up across this import: opening ${usd(D.openC)} plus the lines doesn't reach the closing ${usd(D.closeC)} (${usd(Math.abs(D.gapC))} apart). Some lines are missing — import the full month again.</div>` + h;
   c.innerHTML = h || `<div class="empty"><b>Nothing to explain</b><p>Every bank line in ${esc(monthLabel(D.m))} matches a record, is explained by its type, or has a note.</p></div>`;
   v.appendChild(c); brWire(c, D);
 }
@@ -326,30 +440,34 @@ function brReportTab(v, D){
   const fin = D.rec && D.rec.status === "final", open = D.ex.length + D.outstanding.length;
   const c = elm("div", "card br-rep");
   const row = (l, cv, sub, cls) => `<tr class="${cls || ""}"><td>${l}${sub ? `<div class="item-s">${sub}</div>` : ""}</td><td class="r num">${cv == null ? "—" : (cv < 0 ? "−" : "") + usd(Math.abs(cv))}</td></tr>`;
-  c.innerHTML = `<div class="card-h"><h3>${esc(A.name)} ····${A.last4} · ${esc(monthLabel(D.m))}</h3>${fin ? `<span class="tag green">Finalized ${esc(fdateS(String(D.rec.at).slice(0, 10)))}</span>` : `<span class="tag gold">Open</span>`}</div>
+  c.innerHTML = `<div class="card-h"><h3>${esc(A.name)} ····${A.last4} · ${esc(monthLabel(D.m))}</h3>${D.stale ? `<span class="tag gold">Review required</span>` : fin ? `<span class="tag green">Finalized ${esc(fdateS(String(D.rec.at).slice(0, 10)))}</span>` : `<span class="tag gold">Open</span>`}</div>
     <div class="tbl-wrap"><table class="tbl"><tbody>
       ${row("<b>Opening balance</b>", D.openC)}
       ${Object.entries(cats).sort((a, b) => b[1].c - a[1].c).map(([cat, x]) => row(esc((BR_CATS[cat] || [cat])[0]), x.c, `${x.n} line${x.n === 1 ? "" : "s"}`)).join("")}
       ${row("<b>Closing balance (bank)</b>", D.closeC, "", "due")}
-      ${row("Opening + lines", D.openC == null ? null : D.openC + D.netC, D.gapC == null ? "" : Math.abs(D.gapC) <= 1 ? "agrees with the bank's closing balance" : `${usd(Math.abs(D.gapC))} short of the bank's closing — lines missing from the import`)}
+      ${row("Opening + lines", D.openC == null ? null : D.openC + D.netC, D.gapC == null ? "" : D.gapC === 0 ? "agrees with the bank's closing balance" : `${usd(Math.abs(D.gapC))} short of the bank's closing — lines missing from the import`)}
       ${row("Owner payouts recorded but not in the bank yet", -outC, D.outstanding.length ? `${D.outstanding.length} payment${D.outstanding.length === 1 ? "" : "s"} still processing or from another account` : "None")}
       ${row("Adjusted balance", D.closeC == null ? null : D.closeC - outC, "closing less what's still on its way out")}
       ${row("Unmatched lines", D.ex.reduce((a, t) => a + t.amtC, 0), `${D.ex.length} line${D.ex.length === 1 ? "" : "s"} to explain`)}
     </tbody></table></div>
     <div class="card-b"><p class="help" style="margin-top:0">This is the bank side only. Which month's rent each deposit pays is on <b>Rent allocation</b>; whether the account should end the month at $0 is on Owner payouts → “Rental income account → $0”.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${fin ? `<button class="btn" id="brReopen">Reopen</button>` : `<button class="btn primary" id="brFin">${open ? `Finalize with ${open} open item${open === 1 ? "" : "s"}…` : "Finalize this month"}</button>`}
+        ${fin ? `<button class="btn" id="brReopen">Reopen</button>` : `<button class="btn primary" id="brFin" ${D.blocked ? "disabled" : ""}>Finalize this month</button>`}
         <button class="btn ghost" id="brCsvOut">Download CSV</button></div>
       ${(D.rec && D.rec.history || []).length ? `<div class="item-s" style="margin-top:8px">${D.rec.history.slice(-5).map(h => `${esc(h.what)} · ${esc(String(h.by || "").split("@")[0])} · ${esc(fdateS(String(h.at).slice(0, 10)))}`).join("<br>")}</div>` : ""}</div>`;
   v.appendChild(c);
   const fb = c.querySelector("#brFin"); if(fb) fb.onclick = () => {
-    if(open && !confirm(`${open} item${open === 1 ? " is" : "s are"} still unexplained. Finalize ${monthLabel(D.m)} anyway? They stay listed as exceptions.`)) return;
+    const live = brMonth(D.k,D.m);
+    if(live.blocked || live.signature !== D.signature || live.rec?.status === "final"){
+      toast(live.blocked || "The report changed. Review it again."); render(); return;
+    }
+    if(!confirm("Confirm the full bank statement for " + monthLabel(D.m) + " shows opening " + usd(D.openC) + " and closing " + usd(D.closeC) + ".")) return;
     snapshot(); const B = BR(), key = D.k + "|" + D.m, who = billWho(), prev = B.recs[key] || {};
-    B.recs[key] = {status:"final", at:new Date().toISOString(), by:who, openC:D.openC, closeC:D.closeC, open, history:(prev.history || []).concat([{what:`Finalized (${open} open)`, by:who, at:new Date().toISOString()}])};
+    B.recs[key] = {...prev,status:"final", signature:D.signature, at:new Date().toISOString(), by:who, openC:D.openC, closeC:D.closeC, open, history:(prev.history || []).concat([{what:`Finalized (${open} open)`, by:who, at:new Date().toISOString()}])};
     commit(); actLog("finance", `Bank reconciliation · ${A.name}: ${monthLabel(D.m)} finalized${open ? ` with ${open} open item${open === 1 ? "" : "s"}` : ""} · closing ${usd(D.closeC || 0)}`, {side:"pm"}); render(); };
   const rb = c.querySelector("#brReopen"); if(rb) rb.onclick = () => { const why = prompt("Why reopen it?"); if(!why) return;
     snapshot(); const B = BR(), key = D.k + "|" + D.m, who = billWho(), prev = B.recs[key] || {};
-    B.recs[key] = Object.assign({}, prev, {status:"open", history:(prev.history || []).concat([{what:"Reopened: " + why.slice(0, 200), by:who, at:new Date().toISOString()}])});
+    B.recs[key] = Object.assign({}, prev, {status:"open", history:(prev.history || []).concat([{what:"Reopened: " + why.slice(0, 200), previousClose:{openC:prev.openC,closeC:prev.closeC,at:prev.at,by:prev.by,signature:prev.signature}, by:who, at:new Date().toISOString()}])});
     commit(); actLog("finance", `Bank reconciliation · ${A.name}: ${monthLabel(D.m)} reopened — ${why}`, {side:"pm"}); render(); };
   c.querySelector("#brCsvOut").onclick = () => {
     const q = s => `"${String(s == null ? "" : s).replace(/"/g, '""')}"`;
@@ -412,6 +530,7 @@ function brLineSheet(k, id){
   $("#shClose").onclick = $("#shCancel").onclick = closeSheet; openPanel();
   const bt = $("#brTask"); if(bt) bt.onclick = () => tkSheet(null, {title:`Explain ${t.amtC < 0 ? "−" : ""}${usd(Math.abs(t.amtC))} on ${fdateS(t.date)} — ${String(t.desc || t.ref).slice(0, 60)}`, link:{t:"bank", id:key, k, m:String(t.date).slice(0, 7), label:`${brAcct(k).name} · ${fdateS(t.date)} ${usd(t.amtC)}`}, assignee:$("#brWho").value.trim().toLowerCase() || undefined});
   $("#brSave").onclick = () => {
+    if(BR().recs[k+"|"+D.m]?.status === "final") return toast("Reopen this month before editing bank lines.");
     const B = BR(), who = billWho(), now = new Date().toISOString(), newCat = $("#brCat").value, note = $("#brNote").value.trim(), as = $("#brWho").value.trim(), done = !!$("#brDone").value;
     snapshot();
     if(newCat !== autoCat) B.cats[key] = {cat:newCat, by:who, at:now}; else delete B.cats[key];
@@ -436,7 +555,7 @@ if(typeof cloudLabel === "function"){ const l0 = cloudLabel; cloudLabel = functi
 if(typeof ACT_PM_DOCS !== "undefined") ACT_PM_DOCS.add("bank");
 // the menu badge: lines still to explain in the latest imported month of the rental income account
 window.brNavBadge = () => { try{ const k = "nk-6588", ms = [...new Set(brTx(k).map(t => String(t.date).slice(0, 7)))].sort(), m = ms[ms.length - 1]; if(!m) return null;
-  const D = brMonth(k, m); if(D.rec && D.rec.status === "final") return null; const n = D.ex.length + D.outstanding.length; return n ? navBadge(n, null, `${n} to explain · ${monthLabel(m)}`) : null; }catch(e){ return null; } };
+  const D = brMonth(k, m); const n = D.ex.length + D.outstanding.length || (D.blocked || D.stale ? 1 : 0); return n ? navBadge(n, null, `${n} to explain · ${monthLabel(m)}`) : null; }catch(e){ return null; } };
 // the bank line(s) for a payout's references, from every imported account: {date, amtC, desc, reversed, why} or null
 window.brFindRef = refs => { try{
   const want = new Set((refs || []).map(r => String(r || "").toUpperCase()).filter(Boolean)); if(!want.size) return null;
