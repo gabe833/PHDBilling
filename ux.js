@@ -358,8 +358,61 @@
     V.classList.add("ux-arch-out");
   };
 
+  // Use the same monthly rows as Month close. An absent row is not zero rent.
+  function collectionSeries(props, end, getRow, calc){
+    return Array.from({length:6}, (_,i) => {
+      const m = PMCore.monthAdd(end, i-5);
+      let due = 0, collected = 0, count = 0;
+      for(const p of props){
+        const row = getRow(m,p.id);
+        if(!row || row.detailOnly) continue;
+        const c = calc(row,p);
+        due += c.dueC; collected += c.recv; count++;
+      }
+      return {m,due,collected,count};
+    });
+  }
+  function collectionPanel(anchor, props, end, single){
+    if(!anchor || !props.length || !/^\d{4}-\d{2}$/.test(end)) return;
+    const data = collectionSeries(props,end,pmRow,pmCalc);
+    if(!data.some(d => d.count)) return;
+    const max = Math.max(1,...data.flatMap(d=>[Math.abs(d.due), Math.abs(d.collected)]));
+    const tip = single ? "Last six months · select a recorded month for details" : "Current rentals grouped by month · ownership may have changed";
+    const panel = h("section","card ux-rents",
+      '<div class="card-h"><h3>Rent collection</h3><small>'+tip+'</small></div><div class="ux-series"></div>');
+    const chart = qs(panel,".ux-series");
+    data.forEach(({m,due,collected,count})=>{
+      const title = monthLabel(m), partial = count < props.length;
+      const note = !count ? "No record" : usd(due)+" due";
+      const label = title + (count ? ", "+usd(collected)+" collected, "+note+", "+count+" of "+props.length+" rentals recorded" : ", no record");
+      const el = h(single && count ? "button":"div","ux-period",
+        '<span>'+esc(title.slice(0,3)+" "+m.slice(0,4))+'</span><b>'+ (count ? esc(usd(collected)) : "—")+'</b>'+
+        '<i aria-hidden="true"><i style="width:'+100*Math.abs(collected)/max+'%"></i></i><small>'+esc(note)+'</small>'+
+        (partial && count ? '<small>'+count+' of '+props.length+' recorded</small>':''));
+      el.title = label;
+      if(collected < due) el.classList.add("below");
+      if(collected < 0) el.classList.add("negative");
+      if(single && count){
+        el.type = "button"; el.setAttribute("aria-label",label);
+        el.setAttribute("aria-pressed",String(m === S.ui.pmPropM));
+        el.onclick = () => { S.ui.pmPropM = m; render(); };
+      }
+      chart.appendChild(el);
+    });
+    anchor.after(panel);
+  }
+  PAGES.pmProperty = V => {
+    const p = pmProp(S.ui.pmPropId);
+    if(p) collectionPanel(qs(V,".pph"),[p],thisMonth(),true);
+  };
+
   /* ---------- Owners: a directory ---------- */
   PAGES.owners = V => {
+    if(S.ui.mode === "pm" && S.ui.ownerId && qs(V,"[data-pmp]")){
+      const owner = ownerById(S.ui.ownerId);
+      if(owner) collectionPanel(qs(V,"[data-pmp]").closest(".card"),ownerPmProps(owner),thisMonth(),false);
+      return;
+    }
     const grid = qs(V, ":scope > .ow-cards"); if(!grid) return;
     const cards = qsa(grid, ":scope > .ow-card"); if(!cards.length) return;
     const info = cards.map(c => { const name = ((qs(c, ".ow-card-h b") || {}).textContent || "").trim(), mail = ((qs(c, ".ow-card-h span:not(.tag)") || {}).textContent || "").trim();
