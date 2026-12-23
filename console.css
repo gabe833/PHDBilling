@@ -136,3 +136,66 @@
   html.ux2 #view table.pm-tbl .item-t {white-space:normal;overflow-wrap:anywhere}
   html.ux2 #view table.pm-tbl .pm-in {width:104px}
 }
+
+/* Rental and owner history, bank review and portfolio reporting */
+@media screen {
+  html.ux2 #view :is(.pph,.an-top .an-kpis,.br-sum) {
+    background:var(--ds-line);gap:1px;overflow:hidden;border-radius:15px
+  }
+  html.ux2 #view :is(.pph-cell,.br-box,.an-top .an-kpis>div) {
+    padding:16px;min-width:0;background:white;border:0;border-radius:0;overflow-wrap:anywhere
+  }
+  html.ux2 #view :is(.pph-main,.br-box:first-child,.an-top .an-kpis>div:last-child) {
+    background:linear-gradient(125deg,var(--dock),var(--accent));color:white
+  }
+  html.ux2 #view :is(.pph-main,.br-box:first-child,.an-top .an-kpis>div:last-child) :is(.pph-rent,.pph-rent span,small,em,b,span:not(.tag)) {color:white}
+  html.ux2 #view :is(.pph-cell>b,.br-box b,.an-kpis b,.an-readout b,.ux-period b) {
+    font-variant-numeric:tabular-nums;letter-spacing:-.025em;line-height:1.35
+  }
+  html.ux2 #view .ux-rents .card-h,html.ux2 #view .oh-health .card-h,html.ux2 #view .an-detail .card-h {flex-wrap:wrap}
+  html.ux2 #view .ux-rents .card-h small {color:var(--muted);margin-left:auto}
+  html.ux2 #view .ux-series {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;padding:12px}
+  html.ux2 #view .ux-period {font:inherit;min-width:0;text-align:left;display:grid;align-content:start;gap:6px;background:#f5f8f8;color:var(--ink);padding:12px;border:1px solid transparent;border-radius:10px;overflow-wrap:anywhere}
+  html.ux2 #view button.ux-period {cursor:pointer}
+  html.ux2 #view button.ux-period:is(:hover,:focus-visible,[aria-pressed=true]) {background:var(--tint);border-color:var(--accent)}
+  html.ux2 #view .ux-period :is(span,small) {font-size:12px;color:var(--muted)}
+  html.ux2 #view .ux-period b {font-size:16px}
+  html.ux2 #view .ux-period i {display:block;background:#dae4e2;height:6px;border-radius:5px}
+  html.ux2 #view .ux-period i i {background:var(--accent)}
+  html.ux2 #view .ux-period.below i i {background:var(--gold)}
+  html.ux2 #view .ux-period.negative i i {background:var(--red)}
+  html.ux2 #view .ux-period.negative b {color:var(--red)}
+  html.ux2 #view :is(.oh-grid,.an-grid,.owner-grid,.pp-grid)>* {min-width:0}
+  html.ux2 #view .oh-ev {padding:13px 18px;border-color:var(--ds-line-2)}
+  html.ux2 #view .oh-ev.k-payout {border-left:3px solid var(--accent)}
+  html.ux2 #view .oh-ev:hover {background:var(--ds-hover)}
+  html.ux2 #view :is(.oh-health,.oh-grid,.pp-month,.an-grid) .card-h {background:#f7faf9}
+  html.ux2 #view .br-box em {white-space:normal;line-height:1.4}
+  html.ux2 #view .br-box.warn {background:#fff7e6}
+  html.ux2 #view .br-box.bad {background:var(--red-soft)}
+  html.ux2 #view .br-progress {display:flex;gap:14px;padding:16px 20px;align-items:center;flex-wrap:wrap}
+  html.ux2 #view .br-progress div {flex:1 1 270px}
+  html.ux2 #view .br-progress span {display:block;color:var(--muted);font-size:13px;margin-top:5px}
+  html.ux2 #view .br-progress progress {display:block;width:100%;height:10px;accent-color:var(--accent);margin-top:8px}
+  html.ux2 #view :is(.br-tabs,.an-leg,.br-bar .sc-seg) {flex-wrap:wrap;max-width:100%}
+  html.ux2 #view .an-top {padding:14px}
+  html.ux2 #view .an-top .an-kpis {grid-template-columns:repeat(5,minmax(0,1fr));border:1px solid var(--ds-line)}
+  html.ux2 #view .an-kpis em {line-height:1.45}
+  html.ux2 #view .an-ax {font-size:14px;fill:#415b56}
+  html.ux2 #view .an-b.an-picked {stroke:var(--dock);stroke-width:2px}
+  html.ux2 #view .an-leg {gap:6px 14px;margin-top:10px}
+  html.ux2 #view .an-detail select {width:auto;margin-left:auto}
+  html.ux2 #view .an-readout {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;padding:16px 20px;background:#f5faf9;color:var(--muted);font-size:12px}
+  html.ux2 #view .an-readout b {display:block;font-size:17px;color:var(--ink);margin-top:6px;overflow-wrap:anywhere}
+}
+@media screen and (max-width:1190px) {
+  html.ux2 #view :is(.ux-series,.br-sum,.an-top .an-kpis,.an-readout) {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media screen and (max-width:680px) {
+  html.ux2 #view :is(.ux-series,.br-sum,.an-top .an-kpis,.an-readout) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  html.ux2 #view :is(.an-top .an-kpis,.an-readout)>div:last-child {grid-column:1/-1}
+  html.ux2 #view .ux-rents .card-h small,html.ux2 #view .an-detail select {margin-left:0}
+  html.ux2 #view :is(.an-grid,.oh-grid) .card-h {flex-wrap:wrap}
+  html.ux2 #view :is(.oh-health,.oh-grid) .card-h span {flex-wrap:wrap}
+  html.ux2 #view :is(.br-sel,.br-sel input,.br-sel select) {min-width:0;max-width:100%}
+}
