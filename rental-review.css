@@ -1,0 +1,27 @@
+.rental-review {margin:0 0 18px; color:var(--ink); background:var(--panel); min-width:0}
+.rental-review .rr-head,.rental-review .rr-tools,.rental-review .rr-foot {
+  display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;padding:12px 18px
+}
+.rental-review .rr-head {justify-content:space-between;border-bottom:1px solid var(--line)}
+.rental-review .rr-head strong {font-size:15px;letter-spacing:-.02em}
+.rental-review .rr-tabs {display:flex;gap:4px;flex-wrap:wrap}
+.rental-review .rr-tabs button {border:1px solid transparent;background:transparent;border-radius:7px;padding:7px 10px;color:var(--ink-2);cursor:pointer;font:inherit;font-size:13px}
+.rental-review .rr-tabs button:hover {background:var(--sunken)}
+.rental-review .rr-tabs button[aria-pressed=true] {color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line);font-weight:600}
+.rental-review .rr-tools,.rental-review .rr-foot {background:var(--panel-2);color:var(--ink-2);font-size:12px;justify-content:space-between}
+.rental-review .rr-desc {flex:1 1 220px;line-height:1.45}
+.rental-review input[type=search] {border:1px solid var(--line-3);background:var(--panel);color:var(--ink);border-radius:8px;font:inherit;padding:8px 10px;width:195px;max-width:100%}
+.rental-review input[type=checkbox] {width:auto;vertical-align:middle;accent-color:var(--accent)}
+.rental-review .rr-row {display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;padding:13px 18px;border-top:1px solid var(--line-2);font-size:13px;line-height:1.4;overflow-wrap:anywhere}
+.rental-review .rr-row small {display:block;font-size:12px;margin-top:3px;color:var(--ink-2)}
+.rental-review .rr-row[data-rank="0"] {box-shadow:inset 3px 0 var(--red)}
+.rental-review .rr-row[data-rank="0"] span {color:var(--red)}
+.rental-review .rr-foot {border-top:1px solid var(--line)}
+.rental-review [hidden] {display:none!important}
+@media(max-width:680px){
+  .rental-review .rr-row {grid-template-columns:minmax(0,1fr) auto;padding:12px}
+  .rental-review .rr-row div {grid-column:1/-1}
+  .rental-review .rr-head,.rental-review .rr-tools,.rental-review .rr-foot {padding:12px}
+  .rental-review input[type=search] {width:100%;font-size:16px}
+  .rental-review .rr-tabs button,.rental-review .rr-row button {min-height:40px}
+}
