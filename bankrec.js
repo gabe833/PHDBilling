@@ -379,6 +379,16 @@ function pgBankRec(){
     v.appendChild(banner);
   }
 
+  if(tab === "cash" && document.documentElement.classList.contains("ux2")){
+    const review = elm("section", "card br-progress");
+    const total = D.txs.length, open = D.ex.length;
+    const pending = D.outstanding.length;
+    review.innerHTML = '<div><strong>Bank line review</strong><span>'+(total-open)+' of '+total+' lines explained · '+open+' to review · '+pending+' outstanding payout references</span>'+
+      '<progress aria-label="Bank lines without an open exception" max="'+total+'" value="'+(total-open)+'"></progress></div>'+
+      '<button class="btn sm" type="button">View exceptions</button>';
+    review.querySelector("button").onclick = () => bar.querySelector('[data-t="ex"]').click();
+    v.appendChild(review);
+  }
   if(tab === "cash") brCashTab(v, D);
   else if(tab === "ex") brExTab(v, D);
   else if(tab === "report") brReportTab(v, D);
