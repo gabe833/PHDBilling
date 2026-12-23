@@ -5223,6 +5223,7 @@ function pgPmMonth(){
     <div class="pf-cell"><div class="label">PHD income</div><div class="pf-v a">${usd(R.netC)}</div><div class="pf-note">${usd(R.pmFeeC)} PM fees${R.deductC ? ` · ${usd(-R.deductC)} deductions` : ""}</div></div>
     <div class="pf-cell"><div class="label">Needs a look</div><div class="pf-v"${R.flags ? ' style="color:var(--gold)"' : ""}>${R.flags}</div><div class="pf-note">${R.flags ? "rows with a warning" : "Everything adds up"}</div></div>`;
   v.appendChild(tiles);
+  window.rentalReview?.mount(v, m, true);
   { const rc = tiles.children[1]; if(rc){ rc.style.cursor = "pointer"; rc.title = "See every repair this month"; rc.onclick = () => pmRepairsSheet(m); } }
 
   /* ---- filters ---- */
@@ -14874,9 +14875,10 @@ function todayPm(v){
     {label:"Payouts to send", v:String(payouts.length), style:payouts.length ? "color:var(--gold)" : "", note:(payouts.length ? usd(payouts.reduce((a, x) => a + x.c.payoutC, 0)) : "None waiting") + (ach.length ? ` · ${ach.length} awaiting ACH` : "") + (held.length ? ` · ${held.length} on hold` : ""), fn:toPm("pmMonth", () => S.ui.pmMonth = monthOn)},
     {label:"Owed by owners", v:usd(unpaid.reduce((a, x) => a + invTotals(x).dueC, 0)), cls:"a", note:unpaid.length ? `${unpaid.length} unpaid${overdue.length ? `, ${overdue.length} overdue` : ""}` : toInv.length ? `${tdPlural(toInv.length, "bill")} to invoice` : "All paid", fn:toPm("pmInvoices")}
   ]);
+  const hasReview = window.rentalReview?.mount(v, monthOn);
   const [left, right] = tdCols(v);
   // money problems first: the same critical and to-act-on list as the Money page, nothing it has marked understood
-  if(typeof finExceptions === "function"){ try{
+  if(!hasReview && typeof finExceptions === "function"){ try{
     const ex = finExceptions().filter(x => !x.ack && x.tier !== "notice");
     if(ex.length) tdSection(left, "Money needs you", ex.map(x => ({t:esc(x.title), s:esc(x.detail), cls:x.tier === "critical" ? "late" : "", btn:x.actLabel || "Review", primary:x.tier === "critical", fn:x.act})), "", ["Money", () => go("money")]);
   }catch(e){ /* Today still works without it */ } }
