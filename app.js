@@ -3656,6 +3656,7 @@ function cmdItems(q){
       `${e.propName} · ${e.vendor || "—"}${e.date ? " · " + fdateS(e.date) : ""}${e.reconciled ? " · reconciled" : ""}`,
       usd(cents(e.amount)), () => { go("txns", e.propId); openSheet(e.txnId); }));
   if(money) txnRows();
+  try{ window.rentalInsights?.search(qq,push); }catch(err){ console.warn("Rental search unavailable",err); }
   (S.owners||[]).filter(o => ownerLabel(o) && `${o.name} ${o.company} ${o.email}`.toLowerCase().includes(qq))
     .forEach(o => { const ps = ownerProps(o); push("Owners", "user", ownerLabel(o), ps.map(p => p.name).join(" · ") || "no properties", "", () => openOwner(o.id)); });
   pmState().properties.filter(x => !x.deleted && `${x.name} ${x.address} ${ownerLabel(ownerById(x.ownerId))}`.toLowerCase().includes(qq)).slice(0, 8)
@@ -7102,6 +7103,7 @@ function pgPmProperty(){
     al.forEach(a => { if(a.action === "openProp"){ const b = c.querySelector(`[data-aact="${CSS.escape(a.key)}"]`); if(b) b.remove(); } });   // already on this page
     v.appendChild(c); }
 
+  try{ window.rentalInsights?.timeline(v,p); }catch(err){ console.warn("Timeline unavailable",err); }
   const grid = elm("div","pp-grid"); v.appendChild(grid);
 
   /* ---------- the month (this month by default) ---------- */
@@ -14875,6 +14877,7 @@ function todayPm(v){
     {label:"Payouts to send", v:String(payouts.length), style:payouts.length ? "color:var(--gold)" : "", note:(payouts.length ? usd(payouts.reduce((a, x) => a + x.c.payoutC, 0)) : "None waiting") + (ach.length ? ` · ${ach.length} awaiting ACH` : "") + (held.length ? ` · ${held.length} on hold` : ""), fn:toPm("pmMonth", () => S.ui.pmMonth = monthOn)},
     {label:"Owed by owners", v:usd(unpaid.reduce((a, x) => a + invTotals(x).dueC, 0)), cls:"a", note:unpaid.length ? `${unpaid.length} unpaid${overdue.length ? `, ${overdue.length} overdue` : ""}` : toInv.length ? `${tdPlural(toInv.length, "bill")} to invoice` : "All paid", fn:toPm("pmInvoices")}
   ]);
+  window.rentalInsights?.cash(v);
   const hasReview = window.rentalReview?.mount(v, monthOn);
   const [left, right] = tdCols(v);
   // money problems first: the same critical and to-act-on list as the Money page, nothing it has marked understood
@@ -17138,7 +17141,7 @@ function pgMoney(){
   const cur = pmCurrentMonth(), prev = monthAdd(cur, -1);
   const rec = [...(pmMonthRows(prev).length ? finRecon(prev) : []), ...finRecon(cur)];
   const by = k => rec.filter(r => finDist(r) === k), sumC = a => a.reduce((x, r) => x + r.owedC, 0);
-  const bal = (S.ledger && S.ledger.balances) || [], nkC = bal.reduce((a, b) => a + (b.balanceC || 0), 0);
+  const bal = (S.ledger && S.ledger.balances) || [], nkC = bal.length && bal.every(b=>Number.isSafeInteger(b.balanceC)) ? bal.reduce((a,b)=>a+b.balanceC,0) : null;
   const banks = ((S.qbo && S.qbo.accounts) || []).filter(a => /bank/i.test(a.type || "") && a.balance != null && !/^nickel/i.test(a.name) && !/^cash$/i.test(a.name));
   const procL = finLedger().filter(r => r._st === "processing"), procC = procL.reduce((a, r) => a + Math.abs(r.amountC), 0);
   const R = pmMonthRoll(cur), moved = finMovedFor(cur), conf = finMovedFor(cur, true);
@@ -17148,7 +17151,7 @@ function pgMoney(){
   // the five numbers that matter, each with what it's made of
   const hero = elm("div", "mn-kpis");
   hero.innerHTML = `
-    <button class="mn-kpi" data-k="accts"><span class="label">Available cash</span><b class="num">${bal.length ? usd(nkC) : "—"}</b><small>In Nickel now${banks.length ? ` · banks ${usd(banks.reduce((a, b) => a + cents(b.balance), 0))} in the books` : ""}</small></button>
+    <button class="mn-kpi" data-k="accts"><span class="label">All Nickel balances</span><b class="num">${Number.isSafeInteger(nkC) ? usd(nkC) : "—"}</b><small>Includes funds held for others${banks.length ? ` · banks ${usd(banks.reduce((a, b) => a + cents(b.balance), 0))} in the books` : ""}</small></button>
     <button class="mn-kpi" data-k="owner"><span class="label">Owner funds to pay out</span><b class="num${ownerOpenC ? " gold" : ""}">${usd(ownerOpenC)}</b><small>${usd(holdC)} on hold · ${usd(sentC)} sent, not settled</small></button>
     <button class="mn-kpi" data-k="phd"><span class="label">PHD operating income · ${monthShort(cur)}</span><b class="num">${usd(R.netC)}</b><small>${usd(conf)} confirmed moved${moved > conf ? ` · ${usd(moved - conf)} awaiting confirmation` : ""}${R.netC - moved > 100 ? ` · ${usd(R.netC - moved)} not moved` : ""}</small></button>
     <button class="mn-kpi" data-k="pending"><span class="label">Awaiting settlement</span><b class="num">${usd(procC)}</b><small>${procL.length} Nickel payment${procL.length === 1 ? "" : "s"} in flight</small></button>
@@ -17158,12 +17161,13 @@ function pgMoney(){
     else if(k === "pending"){ S.ui.mnTab = "ledger"; S.ui.mnLf = "processing"; render(); } else { const n = document.querySelector(".mn-att"); if(n) n.scrollIntoView({behavior:"smooth", block:"start"}); } });
   v.appendChild(hero);
 
-  // accounts: live (Nickel) and from the books (QuickBooks), labelled as such
+  if(S.ui.mode==="pm") window.rentalInsights?.cash(v);
+  // Accounts from the most recent Nickel and QuickBooks snapshots.
   if(S.ui.mnAccts){
     const c = elm("div", "card mn-accts");
-    c.innerHTML = `<div class="card-h"><h3>Accounts</h3><span class="muted" style="margin-left:auto;font-size:12px">Nickel balances are live · bank balances are QuickBooks book balances as of its last sync</span></div>
+    c.innerHTML = `<div class="card-h"><h3>Accounts</h3><span class="muted" style="margin-left:auto;font-size:12px">Nickel balances reflect the last sync · bank balances are QuickBooks book balances as of its last sync</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Account</th><th>Source</th><th class="r">Balance</th></tr></thead><tbody>
-      ${bal.map(b => `<tr><td>${esc(b.name)}${b.last4 ? ` <span class="muted">··${esc(b.last4)}</span>` : ""}</td><td><span class="st st-green"><i></i>Nickel · live</span></td><td class="r num">${usd(b.balanceC)}</td></tr>`).join("")}
+      ${bal.map(b => `<tr><td>${esc(b.name)}${b.last4 ? ` <span class="muted">··${esc(b.last4)}</span>` : ""}</td><td><span class="st st-green"><i></i>Nickel · synced</span></td><td class="r num">${Number.isSafeInteger(b.balanceC) ? usd(b.balanceC) : "—"}</td></tr>`).join("")}
       ${banks.map(a => `<tr><td>${esc(a.name)}</td><td><span class="st st-grey"><i></i>QuickBooks · books</span></td><td class="r num">${usd(cents(a.balance))}</td></tr>`).join("")}</tbody></table></div>`;
     v.appendChild(c);
   }
